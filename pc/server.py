@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import multiprocessing as mp
 import os
 import queue
+import shutil
 import socket
 import ssl
 import sys
@@ -30,20 +32,120 @@ _as_complex = None
 
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) \
     else os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = os.path.join(APP_DIR, "data")
-LOG_DIR = os.path.join(APP_DIR, "logs")
-CONFIG_FILE = os.path.join(APP_DIR, "config.json")
+# 可写数据目录：%APPDATA%\MoVo PC（安装到 Program Files 时安装目录不可写）
+_USER_DATA = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                          "MoVo PC")
+DATA_DIR = os.path.join(_USER_DATA, "data")
+LOG_DIR = os.path.join(_USER_DATA, "logs")
+CONFIG_FILE = os.path.join(_USER_DATA, "config.json")
+
+
+def _migrate_old_data():
+    """旧版本把配置/证书写在安装目录，一次性迁移到用户数据目录。"""
+    try:
+        if not os.path.exists(CONFIG_FILE) \
+                and os.path.isfile(os.path.join(APP_DIR, "config.json")):
+            os.makedirs(_USER_DATA, exist_ok=True)
+            shutil.copy2(os.path.join(APP_DIR, "config.json"), CONFIG_FILE)
+        old_data = os.path.join(APP_DIR, "data")
+        if os.path.isdir(old_data) and not os.path.isdir(DATA_DIR):
+            shutil.copytree(old_data, DATA_DIR)
+    except Exception:
+        pass
+
+
+_migrate_old_data()
+
+
+def _audio_worker(cmd_q, targets, ready_ev):
+    """音频输出子进程：把 PortAudio 原生崩溃隔离在子进程里。
+
+    targets = [(显示名, 设备索引或None)]
+    命令：None=退出，bytes=写入 48kHz int16 单声道 PCM。
+    """
+    streams = []
+    try:
+        import sounddevice as sd
+        import numpy as np
+        for _name, dev in targets:
+            try:
+                st = sd.OutputStream(samplerate=48000, channels=1,
+                                     dtype="int16", blocksize=0, device=dev)
+                st.start()
+                streams.append(st)
+            except Exception:
+                pass
+        ready_ev.set()
+        if not streams:
+            return
+        while True:
+            item = cmd_q.get()
+            if item is None:
+                break
+            buf = np.frombuffer(item, dtype=np.int16).reshape(-1, 1)
+            for st in streams:
+                try:
+                    st.write(buf)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+    finally:
+        for st in streams:
+            try:
+                st.stop()
+                st.close()
+            except Exception:
+                pass
 
 
 def get_local_ip():
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    """返回最适合二维码的本机局域网 IP。
+
+    策略：枚举本机所有 IPv4，按网段打分排序，
+    优先真实局域网（192.168 > 10.x > 172.16-31），
+    排除回环/链路本地，避免 VPN / 虚拟网卡抢了默认路由导致二维码 IP 错误。
+    """
+    cfg = load_config()
+    if cfg.get("ip"):
+        return str(cfg["ip"])          # 手动指定的 IP 优先
+
+    cands = set()
     try:
-        s.connect(("8.8.8.8", 80))
-        return s.getsockname()[0]
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            cands.add(info[4][0])
     except Exception:
-        return "127.0.0.1"
+        pass
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    probe_ip = None
+    try:
+        s.connect(("8.8.8.8", 80))     # 不发包，仅取默认路由出口 IP
+        probe_ip = s.getsockname()[0]
+        cands.add(probe_ip)
+    except Exception:
+        pass
     finally:
         s.close()
+
+    def score(ip, is_probe=False):
+        if ip.startswith("127.") or ip.startswith("169.254."):
+            return 99
+        base = 3
+        if ip.startswith("192.168."):
+            base = 0                   # 家用/办公路由器最常见
+        elif ip.startswith("10."):
+            base = 1
+        elif ip.split(".")[0] == "172" and len(ip.split(".")) > 1 \
+                and ip.split(".")[1].isdigit() and 16 <= int(ip.split(".")[1]) <= 31:
+            base = 2                   # 多为 VPN / 虚拟网卡
+        if ip.endswith(".1"):
+            base += 10                 # x.x.x.1 多为虚拟网卡网关地址
+        if is_probe and base < 2:
+            base -= 0.5                # 系统真实默认路由出口（非 VPN 时）加权
+        return base
+
+    ranked = sorted(cands, key=lambda ip: score(ip, ip == probe_ip))
+    return ranked[0] if ranked else "127.0.0.1"
 
 
 def load_config():
@@ -115,6 +217,11 @@ class TextServer:
         self._mic_rate = 44100
         self._pump_thread = None
         self._pump_stop = threading.Event()
+        # 音频输出子进程（隔离 PortAudio 原生崩溃）
+        self._audio_child = None
+        self._audio_q = None
+        self._audio_ready = None
+        self._audio_targets = None
         self._streams = []              # 打开的输出流
         self._df_model = None           # DeepFilterNet 懒加载
         self._df_state = None
@@ -422,6 +529,24 @@ class TextServer:
             if model_dir is None:
                 self._log("❌ 找不到 DeepFilterNet3 模型目录，降噪不可用")
                 return False
+            # 模型目录必须可写（df 库会在其中写 enhance.log）；
+            # 装在 Program Files 时复制一份到用户数据目录
+            probe = os.path.join(model_dir, ".wtest")
+            try:
+                with open(probe, "w") as f:
+                    f.write("ok")
+                os.remove(probe)
+            except Exception:
+                try:
+                    local_dir = os.path.join(DATA_DIR, "models",
+                                             "DeepFilterNet3")
+                    if not os.path.isdir(local_dir):
+                        os.makedirs(os.path.dirname(local_dir), exist_ok=True)
+                        shutil.copytree(model_dir, local_dir)
+                    model_dir = local_dir
+                    self._log("📦 降噪模型已复制到用户数据目录（安装目录不可写）")
+                except Exception as e:
+                    self._log(f"⚠️ 模型目录不可写且复制失败，降噪将受限: {e}")
             self._df_model, self._df_state, _ = init_df(
                 model_base_dir=model_dir, log_level="ERROR")
             self._df_model.eval()
@@ -456,6 +581,37 @@ class TextServer:
             pass
         return None
 
+    def _start_audio_child(self, targets):
+        """启动（或重启）音频输出子进程。"""
+        ctx = mp.get_context("spawn")
+        self._stop_audio_child()
+        self._audio_targets = targets
+        self._audio_q = ctx.Queue()
+        self._audio_ready = ctx.Event()
+        self._audio_child = ctx.Process(
+            target=_audio_worker,
+            args=(self._audio_q, targets, self._audio_ready),
+            daemon=True)
+        self._audio_child.start()
+        if not self._audio_ready.wait(timeout=8):
+            self._log("⚠️ 音频子进程打开输出超时")
+
+    def _stop_audio_child(self):
+        try:
+            if self._audio_q is not None:
+                self._audio_q.put(None)
+        except Exception:
+            pass
+        try:
+            if self._audio_child is not None:
+                self._audio_child.join(timeout=2)
+                if self._audio_child.is_alive():
+                    self._audio_child.terminate()
+        except Exception:
+            pass
+        self._audio_child = None
+        self._audio_q = None
+
     def _set_mic(self, on, rate=44100):
         """手机端工作模式切换：开/关音频接收与输出路由。"""
         if not on:
@@ -464,11 +620,7 @@ class TextServer:
             if self._pump_thread and self._pump_thread.is_alive():
                 self._pump_thread.join(timeout=1.5)
             self._pump_thread = None
-            for st in self._streams:
-                try:
-                    st.stop(); st.close()
-                except Exception:
-                    pass
+            self._stop_audio_child()
             self._streams = []
             self._mic_buf.clear()
             self._log("🎙 麦克风接收：关")
@@ -476,11 +628,6 @@ class TextServer:
 
         if self._mic_active and self._mic_rate == rate:
             # 仅开关项变化：重建输出流即可
-            for st in self._streams:
-                try:
-                    st.stop(); st.close()
-                except Exception:
-                    pass
             self._streams = []
         else:
             if self._mic_active:
@@ -505,23 +652,20 @@ class TextServer:
             self._log("⚠️ 监听关且未装 CABLE，声音将无处输出，已自动回退本机扬声器")
 
         use_df = self.denoise and self._init_denoiser()
+
+        # 记录输出设备清单（远程定位音频崩溃用）
         try:
-            for name, dev in targets:
-                st = sd.OutputStream(samplerate=48000, channels=1,
-                                     dtype="int16", blocksize=0,
-                                     latency="low", device=dev)
-                st.start()
-                self._streams.append(st)
-                self._log(f"🎙 输出→{name} (48kHz{' +降噪' if use_df else ''})")
-        except Exception as e:
-            self._log(f"❌ 输出流启动失败: {e}")
-            for st in self._streams:
-                try:
-                    st.stop(); st.close()
-                except Exception:
-                    pass
-            self._streams = []
-            return
+            outs = [f"{i}:{d.get('name')}({d.get('max_output_channels')}ch)"
+                    for i, d in enumerate(sd.query_devices())
+                    if d.get("max_output_channels", 0) > 0]
+            self._log("🔊 输出设备: " + (" | ".join(outs) if outs else "无"))
+        except Exception:
+            pass
+
+        # 在子进程中打开输出流：PortAudio 原生崩溃只死子进程，主程序存活
+        self._start_audio_child(targets)
+        for name, dev in targets:
+            self._log(f"🎙 输出→{name} (48kHz{' +降噪' if use_df else ''})")
 
         self._pump_stop = threading.Event()
         self._pump_thread = threading.Thread(
@@ -567,8 +711,11 @@ class TextServer:
             else:
                 out48 = chunk48
             out16 = np.clip(out48, -32768, 32767).astype(np.int16)
-            for st in self._streams:
-                try:
-                    st.write(out16.reshape(-1, 1))
-                except Exception:
-                    pass
+            # 子进程存活检查：PortAudio 原生崩溃只死子进程，这里自动重启
+            if self._audio_child is None or not self._audio_child.is_alive():
+                self._log("⚠️ 音频子进程崩溃，自动重启输出...")
+                self._start_audio_child(self._audio_targets or [])
+            try:
+                self._audio_q.put(out16.tobytes())
+            except Exception:
+                pass
