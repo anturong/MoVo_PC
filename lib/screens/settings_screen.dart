@@ -46,7 +46,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
         children: [
-          // ── 实时预览 ──
+          // ── 工作模式（常用，置顶）──
+          _sectionTitle('工作模式'),
+          SwitchListTile(
+            value: _s.micMode,
+            onChanged: (v) => _update(_s.copyWith(micMode: v)),
+            activeColor: const Color(0xFF4ECCA3),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('麦克风模式',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: const Text(
+                '开=手机当电脑麦克风，说话实时从电脑扬声器播出；'
+                '关=文字转发（打字/语音转文字发到电脑）。'
+                '需已连接，电脑扬声器勿太靠近手机以免啸叫',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+
+          _sectionTitle('PC 剪贴板'),
+          SwitchListTile(
+            value: _s.clipboardSync,
+            onChanged: (v) => _update(_s.copyWith(clipboardSync: v)),
+            activeColor: const Color(0xFF4ECCA3),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('自动同步电脑剪贴板',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: const Text(
+                '电脑上复制的内容自动推送到手机并写入剪贴板（需已连接）',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+
+          const SizedBox(height: 20),
+
+          // ── 点阵样式（实时预览）──
+          _sectionTitle('点阵样式'),
           LcdPanel(
             statusText: '开启键盘',
             history: const ['你好 ⏎', 'test123 ⏎'],
@@ -55,9 +87,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             dotSpacing: _s.dotSpacing,
             textScale: _s.textScale,
           ),
-          const SizedBox(height: 20),
-
-          _sectionTitle('点阵样式'),
+          const SizedBox(height: 16),
           _slider(
             label: '圆点大小',
             value: _s.dotRadius,
@@ -98,36 +128,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const Padding(
             padding: EdgeInsets.only(top: 4),
             child: Text('停止打字后经过该延时自动发送到 PC',
-                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
-          ),
-
-          const SizedBox(height: 20),
-
-          _sectionTitle('工作模式'),
-          SwitchListTile(
-            value: _s.micMode,
-            onChanged: (v) => _update(_s.copyWith(micMode: v)),
-            activeColor: const Color(0xFF4ECCA3),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('麦克风模式',
-                style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: const Text(
-                '开=手机当电脑麦克风，说话实时从电脑扬声器播出；'
-                '关=文字转发（打字/语音转文字发到电脑）。'
-                '需已连接，电脑扬声器勿太靠近手机以免啸叫',
-                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
-          ),
-
-          _sectionTitle('PC 剪贴板'),
-          SwitchListTile(
-            value: _s.clipboardSync,
-            onChanged: (v) => _update(_s.copyWith(clipboardSync: v)),
-            activeColor: const Color(0xFF4ECCA3),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('自动同步电脑剪贴板',
-                style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: const Text(
-                '电脑上复制的内容自动推送到手机并写入剪贴板（需已连接）',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
