@@ -1,4 +1,4 @@
-"""无界面启动 MoVo PC 端服务（测试用）。"""
+"""无界面启动 MoVo-Input PC 端服务（测试用）。"""
 import sys
 import time
 
