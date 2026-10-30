@@ -10,7 +10,10 @@ if getattr(sys, 'frozen', False):
 else:
     _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
-CERT_DIR = os.path.join(_APP_DIR, "data")
+# 证书写入用户可写目录（安装到 Program Files 时安装目录不可写）
+_USER_DATA = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                          "MoVo PC")
+CERT_DIR = os.path.join(_USER_DATA, "data")
 CERT_FILE = os.path.join(CERT_DIR, "cert.pem")
 KEY_FILE = os.path.join(CERT_DIR, "key.pem")
 
