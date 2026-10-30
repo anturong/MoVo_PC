@@ -1,0 +1,763 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:record/record.dart';
+import 'package:uuid/uuid.dart';
+import 'package:web_socket_channel/io.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+import '../ime/ime_policy.dart';
+import '../models/machine.dart';
+import '../services/app_log.dart';
+import '../services/settings.dart';
+import '../services/storage.dart';
+import '../version.dart';
+import '../widgets/lcd_panel.dart';
+import 'debug_screen.dart';
+import 'machine_screen.dart';
+import 'qr_scanner_screen.dart';
+import 'settings_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  static const _ime = ImePolicy.standard();
+
+  final _storage = MachineStorage();
+  final _settingsStorage = SettingsStorage();
+  List<Machine> _machines = [];
+  Machine? _selected;
+
+  // 面板/发送设置
+  LcdSettings _settings = const LcdSettings();
+
+  // 连接
+  WebSocketChannel? _channel;
+  StreamSubscription? _wsSub;
+  bool _connected = false;
+  String _statusText = '未连接';
+
+  // 键入模式：点「开启键盘」后展开键盘，文字出现后自动发送
+  Timer? _autoSendTimer;
+
+  // 麦克风模式：手机当电脑麦克风，PCM 流直播到 PC
+  final _recorder = AudioRecorder();
+  StreamSubscription<Uint8List>? _micSub;
+  bool _micActive = false;
+
+  // 识别与输入
+  String _resultText = '开启键盘';
+  bool _resultIsError = false;
+  final List<String> _history = [];
+  final _draftCtrl = TextEditingController();
+  final _draftFocus = FocusNode();
+
+  // 调试模式（日志通过 WS 发到 PC）
+  bool _debugMode = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _draftCtrl.addListener(_onDraftChanged);
+    _loadMachines();
+    _loadSettings();
+  }
+
+  Future<void> _loadSettings() async {
+    final s = await _settingsStorage.load();
+    if (!mounted) return;
+    final old = _settings;
+    setState(() => _settings = s);
+    // 剪贴板同步开关：连接中就即时下发
+    if (_connected && old.clipboardSync != s.clipboardSync) {
+      _sendClipmon(s.clipboardSync);
+    }
+    // 工作模式切换：连接中立即切流
+    if (_connected && old.micMode != s.micMode) {
+      if (s.micMode) {
+        await _startMic();
+      } else {
+        _stopMic(notifyPc: true);
+      }
+    }
+  }
+
+  Future<void> _openSettings() async {
+    await Navigator.of(context).push<LcdSettings>(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(initial: _settings),
+      ),
+    );
+    await _loadSettings();
+  }
+
+  String get _autoSendHint {
+    final ms = _settings.autoSendMs;
+    final sec = ms % 1000 == 0 ? '${ms ~/ 1000}' : (ms / 1000).toStringAsFixed(1);
+    return '键入文字，停 $sec 秒自动发送到 PC';
+  }
+
+  void _setError(String msg) {
+    if (!mounted) return;
+    setState(() {
+      _resultIsError = true;
+      _resultText = msg;
+    });
+  }
+
+  void _setResult(String msg) {
+    if (!mounted) return;
+    setState(() {
+      _resultIsError = false;
+      _resultText = msg;
+    });
+  }
+
+  void _onDraftChanged() {
+    // 已连接时打字停 N 毫秒自动发送（设置页可调 500~2500ms）
+    if (!_connected) return;
+    if (_draftCtrl.text.trim().isEmpty) return;
+    // 中文输入法拼音组合中（未上屏）不计时，避免把拼音字母发出去
+    if (_draftCtrl.value.composing != TextRange.empty) return;
+    _autoSendTimer?.cancel();
+    _autoSendTimer = Timer(Duration(milliseconds: _settings.autoSendMs), () {
+      if (!mounted) return;
+      // 上屏后（组合已结束）才发送
+      if (_draftCtrl.value.composing != TextRange.empty) return;
+      _sendDraft(fromAutoSend: true);
+    });
+  }
+
+  Future<void> _loadMachines() async {
+    final list = await _storage.load();
+    if (!mounted) return;
+    setState(() {
+      _machines = list;
+      final last = _machines
+          .where((m) => m.lastConnected != null)
+          .toList()
+        ..sort((a, b) => b.lastConnected!.compareTo(a.lastConnected!));
+      if (last.isNotEmpty) _selected = last.first;
+    });
+  }
+
+  Future<void> _saveMachines() async {
+    await _storage.save(_machines);
+  }
+
+  void _updateLastConnected(Machine m) {
+    m.lastConnected = DateTime.now();
+    _saveMachines();
+  }
+
+  @override
+  void dispose() {
+    _autoSendTimer?.cancel();
+    _micSub?.cancel();
+    _recorder.stop();
+    _wsSub?.cancel();
+    _channel?.sink.close();
+    _draftCtrl.dispose();
+    _draftFocus.dispose();
+    super.dispose();
+  }
+
+  // ── 机器管理 ──
+
+  Future<void> _openMachineManager() async {
+    final result = await Navigator.of(context).push<Map<String, dynamic>>(
+      MaterialPageRoute(
+        builder: (_) => MachineScreen(
+          machines: _machines,
+          selectedId: _selected?.id,
+        ),
+      ),
+    );
+    if (result != null) {
+      final list = result['machines'] as List<Machine>;
+      final selectedId = result['selectedId'] as String?;
+      setState(() {
+        _machines = list;
+        _selected = list.cast<Machine?>().firstWhere(
+              (m) => m!.id == selectedId,
+              orElse: () => null,
+            );
+      });
+      _saveMachines();
+      if (_selected != null && !_connected) {
+        _connect();
+      }
+    }
+  }
+
+  // ── 二维码扫描 ──
+
+  Future<void> _openScanner() async {
+    final data = await Navigator.of(context).push<Map<String, Object>>(
+      MaterialPageRoute(builder: (_) => const QRScannerScreen()),
+    );
+    if (data == null) return;
+    final ip = data['ip'] as String;
+    final port = data['port'] as int;
+
+    final existing = _machines.cast<Machine?>().firstWhere(
+          (m) => m!.ip == ip && m.port == port,
+          orElse: () => null,
+        );
+    if (existing != null) {
+      setState(() => _selected = existing);
+      _connect();
+      return;
+    }
+
+    final machine = Machine(
+      id: const Uuid().v4(),
+      name: 'PC ($ip)',
+      ip: ip,
+      port: port,
+    );
+    setState(() {
+      _machines.add(machine);
+      _selected = machine;
+    });
+    _saveMachines();
+    _connect();
+  }
+
+  // ── WebSocket 连接 ──
+
+  Future<void> _toggleConnect() async {
+    if (_connected) {
+      _disconnect();
+      return;
+    }
+    if (_selected == null) {
+      _setError('ERR 请先添加或选择机器');
+      return;
+    }
+    await _connect();
+  }
+
+  void _disconnect() {
+    _stopMic(notifyPc: false);
+    _wsSub?.cancel();
+    _wsSub = null;
+    _channel?.sink.close();
+    _channel = null;
+    if (mounted) {
+      setState(() {
+        _connected = false;
+        _statusText = '已断开';
+      });
+    }
+  }
+
+  Future<void> _connect() async {
+    final m = _selected;
+    if (m == null) return;
+
+    setState(() => _statusText = '连接中...');
+    _sendDebugLog('Connecting to ${m.ip}:${m.port} ...');
+
+    try {
+      final httpClient = HttpClient()
+        ..badCertificateCallback = (_, __, ___) => true;
+      final ws = await WebSocket.connect(
+        'wss://${m.ip}:${m.port}/ws',
+        customClient: httpClient,
+      );
+      _channel = IOWebSocketChannel(ws);
+
+      _wsSub = _channel!.stream.listen(
+        (data) {
+          if (data is String) _onMessage(data);
+        },
+        onDone: () => _onDisconnected('连接已关闭'),
+        onError: (e) => _onDisconnected('连接错误: $e'),
+      );
+
+      _updateLastConnected(m);
+      _sendDebugLog('WS connected to ${m.ip}:${m.port}');
+      if (mounted) {
+        setState(() {
+          _connected = true;
+          _statusText = '已连接';
+        });
+        // 剪贴板同步开关已开：连接后立即让 PC 开始监听
+        if (_settings.clipboardSync) _sendClipmon(true);
+        // 麦克风模式：连接后立即开麦
+        if (_settings.micMode) await _startMic();
+      }
+    } catch (e) {
+      _sendDebugLog('WS connect failed: $e');
+      if (mounted) {
+        setState(() => _statusText = '连接失败');
+        _setError(_friendlyConnectError(e));
+      }
+    }
+  }
+
+  /// 把 socket 报错翻译成面板上的人话。
+  String _friendlyConnectError(Object e) {
+    final s = e.toString();
+    if (s.contains('Connection refused')) {
+      return 'ERR 电脑拒接：PC端服务没开？';
+    }
+    if (s.contains('TimedOut') || s.toLowerCase().contains('timeout')) {
+      return 'ERR 超时：IP不对或不在同一网络';
+    }
+    if (s.contains('Unreachable')) {
+      return 'ERR 网络不可达：检查 WiFi';
+    }
+    if (s.contains('Failed host lookup')) {
+      return 'ERR 找不到地址：检查 IP';
+    }
+    if (s.contains('certificate') || s.contains('handshake')) {
+      return 'ERR 握手失败：证书异常';
+    }
+    return 'ERR 连接失败';
+  }
+
+  void _onDisconnected(String reason) {
+    _sendDebugLog('WS disconnected: $reason');
+    _stopMic(notifyPc: false);
+    if (mounted) {
+      setState(() {
+        _connected = false;
+        _channel = null;
+        _statusText = reason;
+      });
+    }
+  }
+
+  void _onMessage(String data) {
+    try {
+      final msg = jsonDecode(data);
+      final type = msg['type'] ?? '';
+      final text = msg['text'] ?? '';
+
+      switch (type) {
+        case 'connected':
+          setState(() => _statusText = '已连接');
+        case 'partial':
+          setState(() => _resultText = text);
+        case 'final':
+          _sendDebugLog('Result: ${text.isNotEmpty ? text : "(empty)"}');
+          if (text.isNotEmpty) {
+            setState(() {
+              _resultIsError = false;
+              _resultText = text;
+              _history.insert(0, '$text ⏎');
+              if (_history.length > 50) _history.removeLast();
+            });
+          } else {
+            _setError('ERR 未识别到内容');
+          }
+        case 'from_pc':
+          _receiveFromPc(text);
+        case 'error':
+          _sendDebugLog('Server error: $text');
+          _setError('ERR $text');
+        case 'interlock':
+          _sendDebugLog('Interlock: $text');
+          _setError('ERR $text');
+      }
+    } catch (_) {}
+  }
+
+  // ── PC 剪贴板同步 ──
+
+  void _sendClipmon(bool on) {
+    if (!_connected || _channel == null) return;
+    _sendDebugLog('Clipmon ${on ? 'ON' : 'OFF'}');
+    try {
+      _channel!.sink.add(jsonEncode({'type': 'clipmon', 'on': on}));
+    } catch (_) {}
+  }
+
+  /// 收到 PC 推来的文字：液晶显示 PC> 前缀，进历史，并自动写入剪贴板。
+  void _receiveFromPc(String text) {
+    if (text.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: text));
+    _sendDebugLog('From PC (copied): $text');
+    if (mounted) {
+      setState(() {
+        _resultIsError = false;
+        _resultText = 'PC> $text';
+        _history.insert(0, 'PC> $text');
+        if (_history.length > 50) _history.removeLast();
+      });
+    }
+  }
+
+  /// 点历史条目 → 复制原文到剪贴板，液晶给确认。
+  void _copyHistory(String entry) {
+    var t = entry;
+    if (t.startsWith('PC> ')) t = t.substring(4);
+    if (t.endsWith(' ⏎')) t = t.substring(0, t.length - 2);
+    if (t.isEmpty) return;
+    Clipboard.setData(ClipboardData(text: t));
+    HapticFeedback.selectionClick();
+    _setResult('已复制 ✓');
+  }
+
+  // ── 麦克风模式 ──
+
+  static const _micSampleRate = 44100;
+
+  Future<void> _startMic() async {
+    if (_micActive) return;
+    if (!_connected || _channel == null) {
+      _setError('ERR 未连接：请先连接 PC');
+      return;
+    }
+    try {
+      final ok = await _recorder.hasPermission();
+      if (!ok) {
+        _setError('ERR 麦克风权限被拒');
+        return;
+      }
+      // 先让 PC 开播放流，再推音频
+      _channel!.sink.add(jsonEncode(
+          {'type': 'mic', 'on': true, 'rate': _micSampleRate}));
+      final stream = await _recorder.startStream(const RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: _micSampleRate,
+        numChannels: 1,
+        autoGain: true,
+        echoCancel: false,
+        noiseSuppress: true,
+      ));
+      _micSub = stream.listen((chunk) {
+        try {
+          _channel?.sink.add(chunk);
+        } catch (_) {}
+      });
+      _micActive = true;
+      _setResult('🎙 麦克风直播中');
+      _sendDebugLog('Mic ON ${_micSampleRate}Hz');
+    } catch (e) {
+      _setError('ERR 麦克风启动失败');
+      _sendDebugLog('Mic start failed: $e');
+    }
+  }
+
+  void _stopMic({bool notifyPc = true}) {
+    if (!_micActive && notifyPc) return;
+    _micSub?.cancel();
+    _micSub = null;
+    _recorder.stop();
+    _micActive = false;
+    if (notifyPc && _connected && _channel != null) {
+      try {
+        _channel!.sink.add(jsonEncode({'type': 'mic', 'on': false}));
+      } catch (_) {}
+      _sendDebugLog('Mic OFF');
+    }
+    if (mounted && _settings.micMode) {
+      _setResult(_connected ? '麦克风已停' : '未连接');
+    }
+  }
+
+  // ── 远端文字 ──
+
+  void _sendText(String text) {
+    if (!_connected || _channel == null) {
+      _setError('ERR 未连接：请先连接 PC');
+      return;
+    }
+    if (text.isEmpty) return;
+    _sendDebugLog('Text: $text');
+    try {
+      _channel!.sink.add(jsonEncode({'type': 'text', 'text': text}));
+    } catch (_) {}
+  }
+
+  void _sendDraft({bool fromAutoSend = false}) {
+    _autoSendTimer?.cancel();
+    _autoSendTimer = null;
+    final text = _draftCtrl.text.trim();
+    if (text.isEmpty) {
+      if (!fromAutoSend) _setError('ERR 输入框是空的');
+      return;
+    }
+    if (!_connected || _channel == null) {
+      _setError('ERR 未连接：请先连接 PC');
+      return;
+    }
+    _sendText(text);
+    final marked = '$text ⏎';
+    setState(() {
+      _resultIsError = false;
+      _resultText = marked;
+      _history.insert(0, marked);
+      if (_history.length > 50) _history.removeLast();
+    });
+    _draftCtrl.clear();
+    _draftFocus.requestFocus();
+  }
+
+  // ── 键盘键入模式 ──
+
+  void _openKeyboard() {
+    HapticFeedback.selectionClick();
+    _setResult(_connected
+        ? _autoSendHint
+        : '键入文字（未连接，连接后自动发送）');
+    _draftFocus.requestFocus();
+    // 模拟器/部分机型上 requestFocus 不会自动弹键盘，显式拉起输入法
+    Future.delayed(const Duration(milliseconds: 100), () {
+      if (!mounted) return;
+      SystemChannels.textInput.invokeMethod('TextInput.show');
+    });
+  }
+
+  void _sendDebugLog(String msg) {
+    AppLog.add(msg);
+    if (!_debugMode) return;
+    if (!_connected || _channel == null) return;
+    try {
+      _channel!.sink.add(jsonEncode({'type': 'debug_log', 'text': msg}));
+    } catch (_) {}
+  }
+
+  // ── UI ──
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: const Color(0xFF121212),
+      appBar: _buildAppBar(),
+      body: SafeArea(
+        child: Column(
+          children: [
+            _buildMachineRow(),
+            Expanded(
+              child: LcdPanel(
+                statusText: _resultText,
+                history: _history
+                    .where((h) => h != _resultText)
+                    .take(6)
+                    .toList(),
+                onTap: _settings.micMode ? _micTapHint : _openKeyboard,
+                onHistoryTap: _copyHistory,
+                dotRadius: _settings.dotRadius,
+                dotSpacing: _settings.dotSpacing,
+                textScale: _settings.textScale,
+                error: _resultIsError,
+              ),
+            ),
+            if (_settings.micMode) _buildMicBar() else _buildDraftRow(),
+            const SizedBox(
+              height: 14,
+              child: Center(
+                child: Text(
+                  'MoVo PC v${AppVersion.shortVersion}',
+                  style: TextStyle(fontSize: 10, color: Color(0xFF555555)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  PreferredSizeWidget _buildAppBar() {
+    return AppBar(
+      backgroundColor: const Color(0xFF1A1A2E),
+      title: GestureDetector(
+        onTap: _openSettings,
+        child: const Text('MoVo PC',
+            style: TextStyle(
+                fontWeight: FontWeight.bold, color: Color(0xFF4ECCA3))),
+      ),
+      centerTitle: false,
+      actions: [
+        IconButton(
+          icon: const Icon(Icons.qr_code_scanner, color: Colors.white70),
+          tooltip: '扫码连接',
+          onPressed: _openScanner,
+        ),
+        IconButton(
+          icon: const Icon(Icons.devices, color: Colors.white70),
+          tooltip: '机器管理',
+          onPressed: _openMachineManager,
+        ),
+        IconButton(
+          icon: Icon(
+            Icons.bug_report,
+            color: _debugMode ? const Color(0xFF4ECCA3) : Colors.white38,
+          ),
+          tooltip: _debugMode ? '调试模式已开（点击关闭）' : '调试模式（点击开关，长按日志）',
+          onPressed: () {
+            final wasOn = _debugMode;
+            setState(() => _debugMode = !_debugMode);
+            if (wasOn) {
+              if (_connected && _channel != null) {
+                try {
+                  _channel!.sink.add(jsonEncode(
+                      {'type': 'debug_log', 'text': 'Debug mode OFF'}));
+                } catch (_) {}
+              }
+            } else {
+              _sendDebugLog('Debug mode ON  v${AppVersion.version}');
+            }
+          },
+          onLongPress: () => Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const DebugScreen()),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMachineRow() {
+    final m = _selected;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 12, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              onTap: _openMachineManager,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    m?.name ?? '未选择机器（点此添加）',
+                    style: TextStyle(
+                      color: m != null ? Colors.white : const Color(0xFF9E9E9E),
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (m != null)
+                    Text('${m.ip}:${m.port}',
+                        style: const TextStyle(
+                            color: Color(0xFF757575), fontSize: 13)),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: _connected
+                  ? const Color(0xFF1B5E20)
+                  : const Color(0xFFB71C1C),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Text(_statusText,
+                style: const TextStyle(fontSize: 12, color: Colors.white)),
+          ),
+          IconButton(
+            icon: m == null
+                ? const Icon(Icons.add_link, color: Color(0xFF4ECCA3))
+                : Icon(
+                    _connected ? Icons.link_off : Icons.link,
+                    color: _connected ? Colors.red[300] : Colors.green[300],
+                  ),
+            tooltip: m == null
+                ? '手动添加机器'
+                : (_connected ? '断开连接' : '连接'),
+            onPressed: m == null
+                ? _openMachineManager
+                : _toggleConnect,
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _micTapHint() {
+    _setResult('🎙 麦克风模式（设置页可切回文字模式）');
+  }
+
+  /// 麦克风模式下的状态条：显示直播状态 + 开/停按钮。
+  Widget _buildMicBar() {
+    final active = _micActive;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
+      child: Row(
+        children: [
+          Icon(Icons.mic,
+              size: 20,
+              color: active ? const Color(0xFF4ECCA3) : const Color(0xFF555555)),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              active ? '手机麦克风 → 电脑扬声器' : '麦克风已停',
+              style: TextStyle(
+                  fontSize: 13,
+                  color: active ? Colors.white70 : const Color(0xFF757575)),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: () {
+              if (active) {
+                _stopMic();
+              } else {
+                _startMic();
+              }
+            },
+            icon: Icon(active ? Icons.stop : Icons.play_arrow, size: 18),
+            label: Text(active ? '停止' : '开始',
+                style: const TextStyle(fontSize: 13)),
+            style: TextButton.styleFrom(
+              foregroundColor: active ? Colors.red[300] : const Color(0xFF4ECCA3),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDraftRow() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: _draftCtrl,
+              focusNode: _draftFocus,
+              style: const TextStyle(fontSize: 15, color: Colors.white),
+              keyboardType: _ime.keyboardType,
+              autocorrect: _ime.autocorrect,
+              enableSuggestions: _ime.enableSuggestions,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _sendDraft(),
+              minLines: 1,
+              maxLines: 2,
+              decoration: InputDecoration(
+                hintText: _connected ? '键入文字，发送到 PC' : '未连接',
+                hintStyle:
+                    const TextStyle(fontSize: 13, color: Color(0xFF757575)),
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                  borderSide: const BorderSide(color: Color(0xFF333333)),
+                ),
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                filled: true,
+                fillColor: const Color(0xFF1A1A1A),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+}

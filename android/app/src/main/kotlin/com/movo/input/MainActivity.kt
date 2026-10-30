@@ -1,0 +1,215 @@
+package com.movo.input
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Bundle
+import android.provider.Settings
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.view.inputmethod.InputMethodManager
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private var pendingSpeech: MethodChannel.Result? = null
+    private var pendingLocale: String? = null
+    private var recognizer: SpeechRecognizer? = null
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "movo/speech")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "recognize" -> launchRecognizer(call.argument("locale"), result)
+                    else -> result.notImplemented()
+                }
+            }
+    }
+
+    private fun recognizerIntent(localeTag: String?): Intent =
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
+            )
+            if (!localeTag.isNullOrBlank()) {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, localeTag)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
+            }
+        }
+
+    private fun launchRecognizer(localeTag: String?, result: MethodChannel.Result) {
+        if (pendingSpeech != null) {
+            result.success(null)
+            return
+        }
+
+        val intent = recognizerIntent(localeTag)
+        if (intent.resolveActivity(packageManager) != null) {
+            pendingSpeech = result
+            try {
+                startActivityForResult(intent, REQ_SPEECH)
+            } catch (e: Exception) {
+                pendingSpeech = null
+                result.error("failed", e.message, null)
+            }
+            return
+        }
+
+        if (SpeechRecognizer.isRecognitionAvailable(this)) {
+            pendingLocale = localeTag
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                pendingSpeech = result
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
+            } else {
+                startHeadless(localeTag, result)
+            }
+            return
+        }
+
+        result.error("unavailable", diagnostics(), null)
+    }
+
+    private fun startHeadless(localeTag: String?, result: MethodChannel.Result) {
+        if (pendingSpeech != null) {
+            result.success(null)
+            return
+        }
+        val r = try {
+            SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (e: Exception) {
+            result.error("failed", e.message, null)
+            return
+        }
+        pendingSpeech = result
+        recognizer = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+            override fun onPartialResults(partialResults: Bundle?) {}
+
+            override fun onResults(results: Bundle?) {
+                val text = results
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                finishHeadless(text, null)
+            }
+
+            override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                    error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                ) {
+                    finishHeadless(null, null)
+                } else {
+                    finishHeadless(null, "recognizer_error=$error ${diagnostics()}")
+                }
+            }
+        })
+
+        val listenIntent = recognizerIntent(localeTag).apply {
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        try {
+            r.startListening(listenIntent)
+        } catch (e: Exception) {
+            finishHeadless(null, "start_failed=${e.message}")
+        }
+    }
+
+    private fun finishHeadless(text: String?, error: String?) {
+        try {
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        recognizer = null
+        val pending = pendingSpeech ?: return
+        pendingSpeech = null
+        when {
+            !text.isNullOrEmpty() -> pending.success(text)
+            error != null -> pending.error("failed", error, null)
+            else -> pending.success(null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_SPEECH) return
+        val pending = pendingSpeech ?: return
+        pendingSpeech = null
+        val spoken = if (resultCode == Activity.RESULT_OK) {
+            data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        } else {
+            null
+        }
+        pending.success(spoken)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_MIC) return
+        val pending = pendingSpeech ?: return
+        pendingSpeech = null
+        if (grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        ) {
+            startHeadless(pendingLocale, pending)
+        } else {
+            pending.error("permission", "RECORD_AUDIO denied", null)
+        }
+    }
+
+    override fun onDestroy() {
+        try {
+            recognizer?.destroy()
+        } catch (_: Exception) {
+        }
+        recognizer = null
+        super.onDestroy()
+    }
+
+    private fun diagnostics(): String {
+        val services = try {
+            packageManager
+                .queryIntentServices(Intent("android.speech.RecognitionService"), 0)
+                .mapNotNull { it.serviceInfo?.packageName }
+                .distinct()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val imes = try {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager)
+                .enabledInputMethodList
+                .map { it.packageName }
+                .distinct()
+        } catch (e: Exception) {
+            emptyList()
+        }
+        val secure = try {
+            Settings.Secure.getString(contentResolver, "voice_recognition_service")
+        } catch (e: Exception) {
+            null
+        }
+        return "services=[${services.joinToString(",")}] imes=[${imes.joinToString(",")}] secure=$secure"
+    }
+
+    private companion object {
+        const val REQ_SPEECH = 0x4D56
+        const val REQ_MIC = 0x4D57
+    }
+}

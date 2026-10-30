@@ -1,0 +1,6 @@
+aiohttp>=3.9
+cryptography>=41
+keyboard>=0.13.5
+pillow>=10
+qrcode>=7.4
+pystray>=0.19
