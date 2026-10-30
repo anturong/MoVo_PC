@@ -12,9 +12,16 @@
 
 - **文字转发**（默认模式）：手机上打字（含语音转文字），停顿自动发送，文字直接粘贴进电脑光标处
 - **电脑剪贴板同步**（设置页开关）：电脑上复制的内容自动推送到手机并写入手机剪贴板，液晶屏确认显示；点历史记录一键复制
-- **麦克风模式**（设置页开关）：手机变身为电脑的无线麦克风，说话实时从电脑扬声器播出（44.1kHz PCM 流，延迟约 0.2~0.4s）
+- **麦克风模式**（设置页开关）：手机变身为电脑的无线麦克风，44.1kHz PCM 流 + DeepFilterNet3 AI 降噪；声音送入 VB-CABLE 虚拟声卡，可直接被录音/会议软件当作麦克风使用（也可本机扬声器监听）
 - **液晶点阵屏**：黑底绿字圆点阵显示，点大小/间距/整体缩放可调，历史记录点击复制
 - **连接方式**：扫码（WSS 自签证书）或手动添加机器，多机器管理
+
+## 下载
+
+见 [Releases](https://github.com/anturong/MoVo_PC/releases)：Windows 安装版 / 免安装绿色版 / Android arm64 APK。
+
+> 麦克风模式需要 [VB-CABLE 虚拟声卡](https://vb-audio.com/Cable/)（第三方驱动，未随安装包分发）。
+> Windows 录音软件里选 **`CABLE Output`** 作为输入设备即可。
 
 ## 组成
 
@@ -32,6 +39,9 @@ pip install -r requirements.txt
 python app.py            # 托盘启动
 python run_headless.py   # 无界面调试
 ```
+
+配置、证书、日志、降噪模型统一写在 `%APPDATA%\MoVo PC\`（安装目录只读）。
+端口首次随机生成后固化，可在托盘菜单「设置端口」修改。
 
 PyInstaller 打包：
 
@@ -63,6 +73,13 @@ flutter build apk --release
 | 二进制帧 | 手机→PC | PCM 16bit 单声道音频流 |
 | `connected` / `partial` / `final` / `error` | 双向 | 状态与识别结果 |
 
+## 开发文档
+
+| 文档 | 内容 |
+|---|---|
+| [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
+| [`pc/DEBUG_NOTES.md`](pc/DEBUG_NOTES.md) | 真实故障排障实录：服务起不来、二维码 IP 错、音频驱动崩溃、降噪失效 |
+
 ## 版本
 
-当前 v1.0.8。
+当前 v1.0.9。
