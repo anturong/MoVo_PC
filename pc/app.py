@@ -1,5 +1,6 @@
 """MoVo PC 托盘入口：右键菜单显示状态/二维码，后台跑 WSS 服务。"""
 
+import ctypes
 import os
 import subprocess
 import sys
@@ -16,6 +17,33 @@ LOG_FILE = os.path.join(APP_DIR, "logs", "server.log")
 # PyInstaller 打包后资源在 _internal（sys._MEIPASS），源码运行在 pc/ 目录
 ICON_FILE = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(
     os.path.abspath(__file__))), "app_new.ico")
+# 安装器（Inno Setup）靠这个命名互斥量检测运行中的旧版本
+MUTEX_NAME = "MoVoPC-Mutex"
+
+
+def _create_app_mutex():
+    """创建进程互斥量，持有至进程退出（供安装器检测）。"""
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
+        except Exception:
+            pass
+
+
+def _update_firewall_rule(port):
+    """以管理员权限更新防火墙放行规则（会弹一次 UAC）。"""
+    if sys.platform != "win32":
+        return
+    cmd = (f'netsh advfirewall firewall delete rule name="MoVo PC" >nul 2>&1'
+           f'& netsh advfirewall firewall add rule name="MoVo PC" '
+           f'dir=in action=allow protocol=TCP localport={port}')
+    try:
+        subprocess.Popen(
+            ["powershell", "-NoProfile", "-Command",
+             f"Start-Process cmd -Verb RunAs -ArgumentList '/c {cmd}'"],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception:
+        pass
 
 
 def _load_tray_icon(running):
@@ -64,11 +92,49 @@ class TrayApp:
                                  enabled=False),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("显示二维码", self.show_qr, default=True),
+                pystray.MenuItem("本机播放", self._toggle_monitor,
+                                 checked=lambda i: self.server.monitor),
+                pystray.MenuItem("AI 降噪", self._toggle_denoise,
+                                 checked=lambda i: self.server.denoise),
+                pystray.MenuItem("送入虚拟声卡(CABLE)", self._toggle_cable,
+                                 checked=lambda i: self.server.cable_route),
+                pystray.MenuItem("设置端口…", self.set_port),
                 pystray.MenuItem("打开日志", self.open_log),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("退出", self.quit),
             ),
         )
+
+    def _toggle_monitor(self, _icon=None, _item=None):
+        self.server.set_monitor(not self.server.monitor)
+
+    def _toggle_denoise(self, _icon=None, _item=None):
+        self.server.set_denoise(not self.server.denoise)
+
+    def _toggle_cable(self, _icon=None, _item=None):
+        self.server.set_cable_route(not self.server.cable_route)
+
+    def set_port(self, _icon=None, _item=None):
+        threading.Thread(target=self._port_dialog, daemon=True).start()
+
+    def _port_dialog(self):
+        import tkinter as tk
+        from tkinter import simpledialog
+
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        port = simpledialog.askinteger(
+            "MoVo PC — 设置端口",
+            f"当前端口：{self.server.port}\n"
+            "输入新的端口号 (1024~65535)：\n"
+            "修改后需在手机上重新扫码连接。",
+            parent=root, minvalue=1024, maxvalue=65535,
+            initialvalue=self.server.port)
+        root.destroy()
+        if port and port != self.server.port:
+            self.server.change_port(port)
+            _update_firewall_rule(port)
 
     def _status_text(self):
         return "● 服务已启动" if self.server.running else "○ 服务未启动"
@@ -130,4 +196,5 @@ class TrayApp:
 
 
 if __name__ == "__main__":
+    _create_app_mutex()
     TrayApp().run()
