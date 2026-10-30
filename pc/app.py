@@ -13,7 +13,10 @@ import server as server_module
 
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) \
     else os.path.dirname(os.path.abspath(__file__))
-LOG_FILE = os.path.join(APP_DIR, "logs", "server.log")
+# 日志写入用户可写目录（与 server.py 的数据目录一致）
+_USER_DATA = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                          "MoVo PC")
+LOG_FILE = os.path.join(_USER_DATA, "logs", "server.log")
 # PyInstaller 打包后资源在 _internal（sys._MEIPASS），源码运行在 pc/ 目录
 ICON_FILE = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(
     os.path.abspath(__file__))), "app_new.ico")
@@ -196,5 +199,7 @@ class TrayApp:
 
 
 if __name__ == "__main__":
+    from multiprocessing import freeze_support
+    freeze_support()  # 音频输出子进程（PyInstaller 冻结环境必需）
     _create_app_mutex()
     TrayApp().run()
