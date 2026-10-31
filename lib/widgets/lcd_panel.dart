@@ -1,7 +1,9 @@
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+
+import 'wave_scope.dart';
 
 /// 液晶点阵风格显示面板。
 ///
@@ -33,6 +35,9 @@ class LcdPanel extends StatelessWidget {
   /// 第一行是否为错误信息（琥珀色显示）。
   final bool error;
 
+  /// 音频示波数据；非空时在状态文字下方显示点阵波形（麦克风模式）。
+  final ValueListenable<WaveFrame>? wave;
+
   const LcdPanel({
     super.key,
     required this.statusText,
@@ -43,6 +48,7 @@ class LcdPanel extends StatelessWidget {
     this.dotSpacing = 2.0,
     this.textScale = 1.0,
     this.error = false,
+    this.wave,
   });
 
   static const _glow = Color(0xFF5CFF8F);
@@ -114,6 +120,38 @@ class LcdPanel extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (wave != null) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      DotMask.apply(
+                        color: _dim,
+                        dotRadius: dotRadius,
+                        dotSpacing: dotSpacing,
+                        child: Text(
+                          'WAVE',
+                          style: TextStyle(
+                            fontFamily: 'JiangChengYuanTi',
+                            fontSize: 11 * textScale,
+                            height: 1.1,
+                            color: Colors.white,
+                            letterSpacing: 1.5,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: WaveScope(
+                          wave: wave!,
+                          dotRadius: dotRadius,
+                          dotSpacing: dotSpacing,
+                          height: (76 * textScale).clamp(56, 120).toDouble(),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 if (history.isNotEmpty) ...[
                   const SizedBox(height: 6),
                   Container(height: 1, color: const Color(0xFF143826)),

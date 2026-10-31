@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,6 +18,7 @@ import '../services/settings.dart';
 import '../services/storage.dart';
 import '../version.dart';
 import '../widgets/lcd_panel.dart';
+import '../widgets/wave_scope.dart';
 import 'debug_screen.dart';
 import 'machine_screen.dart';
 import 'qr_scanner_screen.dart';
@@ -52,6 +55,12 @@ class _HomeScreenState extends State<HomeScreen> {
   final _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _micSub;
   bool _micActive = false;
+
+  // 音频示波：直接从手机采到的 PCM 算，不依赖 PC 回传
+  final _wave = ValueNotifier<WaveFrame>(WaveFrame.silent);
+  int _waveLastMs = 0;
+  double _waveGain = 1.0;
+  static const _waveCols = 72;
 
   // 识别与输入
   String _resultText = '开启键盘';
@@ -167,6 +176,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _channel?.sink.close();
     _draftCtrl.dispose();
     _draftFocus.dispose();
+    _wave.dispose();
     super.dispose();
   }
 
@@ -440,6 +450,7 @@ class _HomeScreenState extends State<HomeScreen> {
         try {
           _channel?.sink.add(chunk);
         } catch (_) {}
+        _feedWave(chunk);
       });
       _micActive = true;
       _setResult('🎙 麦克风直播中');
@@ -456,6 +467,8 @@ class _HomeScreenState extends State<HomeScreen> {
     _micSub = null;
     _recorder.stop();
     _micActive = false;
+    _waveGain = 1.0;
+    _wave.value = WaveFrame.silent;
     if (notifyPc && _connected && _channel != null) {
       try {
         _channel!.sink.add(jsonEncode({'type': 'mic', 'on': false}));
@@ -465,6 +478,56 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted && _settings.micMode) {
       _setResult(_connected ? '麦克风已停' : '未连接');
     }
+  }
+
+  /// 把一段 PCM16LE 单声道数据压成 [_waveCols] 列峰值，喂给点阵示波器。
+  ///
+  /// 每列取该区间内绝对值最大的采样（保留符号），画出来就是真实波形；
+  /// 附带自动增益，正常说话音量就能铺满整个高度，音量骤增时立即回落防削顶。
+  void _feedWave(Uint8List chunk) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (now - _waveLastMs < 40) return; // 上限约 25fps，省电
+    _waveLastMs = now;
+
+    final n = chunk.length ~/ 2;
+    if (n < _waveCols) return;
+    final data = ByteData.sublistView(chunk);
+    final cols = Float32List(_waveCols);
+    var sumSq = 0.0;
+    var framePeak = 0.0;
+
+    final per = n / _waveCols;
+    for (var i = 0; i < _waveCols; i++) {
+      final start = (i * per).floor();
+      final end = math.min(n, ((i + 1) * per).floor());
+      var peak = 0.0;
+      for (var k = start; k < end; k++) {
+        final v = data.getInt16(k * 2, Endian.little) / 32768.0;
+        if (v.abs() > peak.abs()) peak = v;
+        sumSq += v * v;
+      }
+      cols[i] = peak;
+      if (peak.abs() > framePeak) framePeak = peak.abs();
+    }
+
+    // 显示自动增益（只影响显示，不影响送给 PC 的原始音频）
+    if (framePeak > 0.002) {
+      final target = math.min(14.0, 0.88 / framePeak);
+      _waveGain = target < _waveGain
+          ? target
+          : _waveGain * 0.75 + target * 0.25;
+    } else {
+      _waveGain = (_waveGain * 0.92).clamp(1.0, 14.0);
+    }
+
+    final prev = _wave.value.cols;
+    final out = Float32List(_waveCols);
+    for (var i = 0; i < _waveCols; i++) {
+      final scaled = (cols[i] * _waveGain).clamp(-1.0, 1.0);
+      final p = i < prev.length ? prev[i] : 0.0;
+      out[i] = scaled * 0.7 + p * 0.3; // 轻微平滑，避免逐帧跳动太碎
+    }
+    _wave.value = WaveFrame(cols: out, rms: math.sqrt(sumSq / n));
   }
 
   // ── 远端文字 ──
@@ -545,7 +608,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 statusText: _resultText,
                 history: _history
                     .where((h) => h != _resultText)
-                    .take(6)
+                    .take(_settings.micMode ? 3 : 6)
                     .toList(),
                 onTap: _settings.micMode ? _micTapHint : _openKeyboard,
                 onHistoryTap: _copyHistory,
@@ -553,6 +616,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 dotSpacing: _settings.dotSpacing,
                 textScale: _settings.textScale,
                 error: _resultIsError,
+                wave: _settings.micMode ? _wave : null,
               ),
             ),
             if (_settings.micMode) _buildMicBar() else _buildDraftRow(),
