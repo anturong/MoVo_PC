@@ -22,6 +22,8 @@
 - **df 库会在模型目录里写 enhance.log** → 装在 Program Files 必崩 → 启动前探测模型目录可写性，不可写就 copytree 到 `%APPDATA%\MoVo PC\models`（server.py `_init_denoiser`）
 - **音频输出放子进程**（`multiprocessing` spawn）：PortAudio 原生崩溃（c0000005 in libportaudio64bit.dll）只死子进程，主程序检测 `child.is_alive()` 自动重启（server.py `_audio_worker`）
 - 冻结环境用 multiprocessing **必须**在入口最先调 `multiprocessing.freeze_support()`（app.py `__main__`）
+- **v1.26 起：Qt 与 torch 必须分开打包**。`MoVo PC.spec` 绝不收集 PySide6（否则 isolate 子进程 import torch 子模块时崩 0xC0000409）；悬浮窗用 `ClipWindow.spec` 单独打成单文件 `MoVo 剪贴板.exe`，打包后复制到 `dist/MoVo PC/`，ISCC 递归带进安装包。托盘按路径直接拉起该 exe，主程序不 import Qt。
+- Flutter 构建需 `JAVA_HOME=D:\jdk-17.0.20.1+1`；若报 `NoClassDefFoundError: build_xxx$_run_closure1`，是 `%USERPROFILE%\.gradle\caches\8.10.2\groovy-dsl` 脚本缓存损坏，把它 `mv` 成带时间戳的旧名（别删）让 Gradle 重建即可。
 
 ## 三、Inno Setup
 
@@ -73,8 +75,8 @@ mv "dist/MoVo PC" "dist/MoVo PC.oldN"          # 不能删只能挪
 python310 -m PyInstaller "MoVo PC.spec" --noconfirm   # ~3min
 ISCC installer.iss                              # ~3min
 # .13 静默升级（SSH）
-scp installer/new/MoVoPC-Setup-1.0.9.exe anturong@172.16.219.13:
-ssh ... 'C:\Users\anturong\MoVoPC-Setup-1.0.9.exe /VERYSILENT /NORESTART /SUPPRESSMSGBOXES'
+scp installer/new/MoVoPC-Setup-1.0.10.exe anturong@172.16.219.13:
+ssh ... 'C:\Users\anturong\MoVoPC-Setup-1.0.10.exe /VERYSILENT /NORESTART /SUPPRESSMSGBOXES'
 # 端口配置在 %APPDATA%\MoVo PC\config.json（cd /d 进去 type 重定向）
 # 启动：schtasks /run /tn MoVoStart
 ```

@@ -15,6 +15,7 @@ from datetime import datetime
 from aiohttp import web
 
 import cert as cert_module
+import clip_history
 import input_ops
 
 try:
@@ -208,6 +209,7 @@ class TextServer:
         self._clip_stop = threading.Event()
         self._clip_last = None          # 上次看到的剪贴板内容
         self._suppress = set()          # 刚粘贴过的文字，避免回环推送
+        self._clip_history = clip_history.ClipHistory()
         # 麦克风模式（手机当电脑麦克风/送话器）
         self.monitor = bool(cfg.get("monitor", False))    # 本机扬声器播放
         self.denoise = bool(cfg.get("denoise", True))     # AI 降噪
@@ -389,7 +391,11 @@ class TextServer:
                 self._ws = None
             self._clip_stop.set()
             self._set_mic(False)
-            self._log("📱 手机已断开")
+            try:
+                code = ws.close_code
+            except Exception:
+                code = None
+            self._log(f"📱 手机已断开（close_code={code}）")
         return ws
 
     async def _on_message(self, data):
@@ -402,6 +408,7 @@ class TextServer:
                 return
             # 这次粘贴会临时改写剪贴板，监听线程要跳过，避免回环
             self._suppress.add(text)
+            self._clip_history.add(text, "手机")
             try:
                 await loop.run_in_executor(None, input_ops.paste_text, text)
                 self._log(f"⌨️ 文字: {text}")
@@ -474,6 +481,7 @@ class TextServer:
                 self._suppress.discard(text)
                 continue
             self._clip_last = text
+            self._clip_history.add(text, "PC")
             if self._push({"type": "from_pc", "text": text}):
                 preview = text[:60] + ("…" if len(text) > 60 else "")
                 self._log(f"📋 剪贴板→手机: {preview}")

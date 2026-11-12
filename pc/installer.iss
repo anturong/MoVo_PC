@@ -2,7 +2,7 @@
 ; Auto-close old version on upgrade / keep user config / firewall allow / optional autostart
 
 #define MyAppName "MoVo PC"
-#define MyAppVersion "1.0.9"
+#define MyAppVersion "1.0.10"
 #define MyAppExeName "MoVo PC.exe"
 
 [Setup]

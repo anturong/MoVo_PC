@@ -48,6 +48,11 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _connected = false;
   String _statusText = '未连接';
 
+  // 意外断线自动重连（指数退避，用户主动断开不触发）
+  Timer? _reconnectTimer;
+  int _reconnectAttempt = 0;
+  bool _manualDisconnect = false;
+
   // 键入模式：点「开启键盘」后展开键盘，文字出现后自动发送
   Timer? _autoSendTimer;
 
@@ -169,6 +174,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _reconnectTimer?.cancel();
     _autoSendTimer?.cancel();
     _micSub?.cancel();
     _recorder.stop();
@@ -257,6 +263,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _disconnect() {
+    _manualDisconnect = true;
+    _reconnectTimer?.cancel();
+    _reconnectAttempt = 0;
     _stopMic(notifyPc: false);
     _wsSub?.cancel();
     _wsSub = null;
@@ -272,8 +281,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _connect() async {
     final m = _selected;
-    if (m == null) return;
+    if (m == null || !mounted) return;
 
+    _manualDisconnect = false;
+    _reconnectTimer?.cancel();
     setState(() => _statusText = '连接中...');
     _sendDebugLog('Connecting to ${m.ip}:${m.port} ...');
 
@@ -296,6 +307,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
       _updateLastConnected(m);
       _sendDebugLog('WS connected to ${m.ip}:${m.port}');
+      _reconnectAttempt = 0;
+      _reconnectTimer?.cancel();
       if (mounted) {
         setState(() {
           _connected = true;
@@ -312,6 +325,7 @@ class _HomeScreenState extends State<HomeScreen> {
         setState(() => _statusText = '连接失败');
         _setError(_friendlyConnectError(e));
       }
+      _scheduleReconnect();
     }
   }
 
@@ -346,6 +360,22 @@ class _HomeScreenState extends State<HomeScreen> {
         _statusText = reason;
       });
     }
+    _scheduleReconnect();
+  }
+
+  /// 意外断线后指数退避重连：1s → 2s → 4s → 8s → 上限 10s。
+  /// 用户主动点「断开连接」不重连；连接成功后计数归零。
+  void _scheduleReconnect() {
+    _reconnectTimer?.cancel();
+    if (_manualDisconnect || _selected == null || !mounted) return;
+    _reconnectAttempt += 1;
+    final seconds = math.min(1 << math.min(_reconnectAttempt - 1, 4), 10);
+    setState(() => _statusText = '断线重连中… ${seconds}s');
+    _sendDebugLog('Auto reconnect in ${seconds}s (attempt $_reconnectAttempt)');
+    _reconnectTimer = Timer(Duration(seconds: seconds), () {
+      if (!mounted || _manualDisconnect || _connected) return;
+      _connect();
+    });
   }
 
   void _onMessage(String data) {

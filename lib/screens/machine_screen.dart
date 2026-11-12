@@ -19,12 +19,30 @@ class _MachineScreenState extends State<MachineScreen> {
   late List<Machine> _machines;
   String? _selectedId;
   final _storage = MachineStorage();
+  // 返回时把最新列表回传主页；默认拦截系统返回，避免丢结果
+  bool _canPop = false;
+  bool _resultSent = false;
 
   @override
   void initState() {
     super.initState();
     _machines = widget.machines.map((m) => m.copy()).toList();
     _selectedId = widget.selectedId;
+  }
+
+  /// 统一返回出口：先把拦截放开，再在下一帧带结果 pop，
+  /// 否则 canPop=false 会把这次 pop 也拦下来，形成死循环。
+  void _popWithResult([String? selectedId]) {
+    if (_resultSent || !mounted) return;
+    _resultSent = true;
+    setState(() => _canPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      Navigator.of(context).pop(<String, dynamic>{
+        'machines': _machines,
+        'selectedId': selectedId ?? _selectedId,
+      });
+    });
   }
 
   Future<void> _save() async {
@@ -205,10 +223,9 @@ class _MachineScreenState extends State<MachineScreen> {
   @override
   Widget build(BuildContext context) {
     return PopScope(
-      canPop: true,
+      canPop: _canPop,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        Navigator.of(context).pop(_machines);
+        if (!didPop) _popWithResult();
       },
       child: Scaffold(
         backgroundColor: const Color(0xFF121212),
@@ -244,10 +261,7 @@ class _MachineScreenState extends State<MachineScreen> {
                             : const Color(0xFF1E1E1E),
                         margin: const EdgeInsets.only(bottom: 8),
                         child: ListTile(
-                          onTap: () => Navigator.of(context).pop({
-                            'machines': _machines,
-                            'selectedId': m.id,
-                          }),
+                          onTap: () => _popWithResult(m.id),
                           title: Text(m.name,
                               style: const TextStyle(
                                   color: Colors.white,

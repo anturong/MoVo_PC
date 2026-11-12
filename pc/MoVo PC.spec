@@ -3,7 +3,9 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('app_new.ico', '.'), ('models', 'models')]
 binaries = []
-hiddenimports = ['server', 'input_ops', 'cert', 'numpy', 'sounddevice', 'df', 'df.enhance', 'df.deepfilternet3']
+hiddenimports = ['server', 'input_ops', 'cert', 'numpy', 'sounddevice', 'df', 'df.enhance', 'df.deepfilternet3',
+                 'clip_history']
+# 注意：PySide6 不进主 exe（见 ClipWindow.spec），避免 Qt 与 torch 的打包冲突
 tmp_ret = collect_all('df')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 

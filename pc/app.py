@@ -10,6 +10,9 @@ import pystray
 from PIL import Image, ImageDraw, ImageOps
 
 import server as server_module
+import ui_theme as ui
+
+ui.enable_dpi()
 
 APP_DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) \
     else os.path.dirname(os.path.abspath(__file__))
@@ -82,6 +85,7 @@ ICON_RUNNING = _load_tray_icon(True)
 
 class TrayApp:
     def __init__(self):
+        self._clip_proc = None          # 历史剪贴板悬浮窗子进程
         self.server = server_module.TextServer(
             on_log=lambda _m: None, on_status=self._on_status)
         self.icon = pystray.Icon(
@@ -95,6 +99,8 @@ class TrayApp:
                                  enabled=False),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("显示二维码", self.show_qr, default=True),
+                pystray.MenuItem("历史剪贴板", self._toggle_clip_window,
+                                 checked=lambda i: self._clip_proc_alive()),
                 pystray.MenuItem("本机播放", self._toggle_monitor,
                                  checked=lambda i: self.server.monitor),
                 pystray.MenuItem("AI 降噪", self._toggle_denoise,
@@ -117,27 +123,108 @@ class TrayApp:
     def _toggle_cable(self, _icon=None, _item=None):
         self.server.set_cable_route(not self.server.cable_route)
 
+    # ── 历史剪贴板悬浮窗 ──────────────────────────────────────────────
+
+    def _clip_proc_alive(self):
+        return self._clip_proc is not None and self._clip_proc.poll() is None
+
+    def _toggle_clip_window(self, _icon=None, _item=None):
+        """菜单勾选 = 拉起独立 Qt 窗口；取消勾选 = 关掉它。"""
+        if self._clip_proc_alive():
+            try:
+                self._clip_proc.terminate()
+            except Exception:
+                pass
+            self._clip_proc = None
+            return
+        if getattr(sys, "frozen", False):
+            # 打包版：悬浮窗是独立的单文件 exe。主程序绝不 import PySide6，
+            # 否则打包时 Qt 与 DeepFilterNet 的 torch 会在隔离进程里冲突。
+            args = [os.path.join(APP_DIR, "MoVo 剪贴板.exe")]
+            flags = 0
+        else:
+            args = [sys.executable,
+                    os.path.join(APP_DIR, "clipboard_window.py")]
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            self._clip_proc = subprocess.Popen(
+                args, cwd=APP_DIR, creationflags=flags)
+        except Exception:
+            self._clip_proc = None
+
+    # ── 设置端口 ──────────────────────────────────────────────────────
+
     def set_port(self, _icon=None, _item=None):
         threading.Thread(target=self._port_dialog, daemon=True).start()
 
     def _port_dialog(self):
         import tkinter as tk
-        from tkinter import simpledialog
 
         root = tk.Tk()
-        root.withdraw()
+        ui.setup_root(root, "MoVo PC — 设置端口", 390, 268)
         root.attributes("-topmost", True)
-        port = simpledialog.askinteger(
-            "MoVo PC — 设置端口",
-            f"当前端口：{self.server.port}\n"
-            "输入新的端口号 (1024~65535)：\n"
-            "修改后需在手机上重新扫码连接。",
-            parent=root, minvalue=1024, maxvalue=65535,
-            initialvalue=self.server.port)
-        root.destroy()
+
+        head = tk.Frame(root, bg=ui.BG)
+        head.pack(fill="x", padx=ui.PAD_L, pady=(ui.PAD_L, ui.PAD_M))
+        ui.label(head, "设置端口", size=15, bold=True).pack(anchor="w")
+        ui.label(head, "修改后需在手机上重新扫码连接",
+                 size=10, color=ui.TEXT_SUB).pack(anchor="w", pady=(2, 0))
+
+        card = ui.surface(root, pad=ui.PAD_M)
+        card.pack(fill="x", padx=ui.PAD_L)
+
+        row1 = tk.Frame(card, bg=ui.SURFACE)
+        row1.pack(fill="x")
+        ui.label(row1, "当前端口", size=10, color=ui.TEXT_SUB,
+                 bg=ui.SURFACE).pack(side="left")
+        ui.label(row1, str(self.server.port), size=11, bold=True,
+                 mono=True, bg=ui.SURFACE).pack(side="right")
+
+        row2 = tk.Frame(card, bg=ui.SURFACE)
+        row2.pack(fill="x", pady=(ui.PAD_M, 0))
+        ui.label(row2, "新端口", size=10, color=ui.TEXT_SUB,
+                 bg=ui.SURFACE).pack(side="left")
+        var = tk.StringVar(value=str(self.server.port))
+        ent = ui.entry(row2, textvariable=var, width=12, mono=True)
+        ent.pack(side="right")
+        ent.focus_set()
+        ent.select_range(0, "end")
+
+        err = ui.label(root, "端口范围 1024~65535", size=10,
+                       color=ui.TEXT_WEAK)
+        err.pack(fill="x", padx=ui.PAD_L, pady=(ui.PAD_S, 0))
+
+        result = {"port": None}
+
+        def _ok():
+            try:
+                port = int(var.get().strip())
+            except ValueError:
+                err.configure(text="请输入 1024~65535 之间的整数",
+                              fg=ui.DANGER)
+                return
+            if not (1024 <= port <= 65535):
+                err.configure(text="端口需在 1024~65535 之间", fg=ui.DANGER)
+                return
+            result["port"] = port
+            root.destroy()
+
+        btns = tk.Frame(root, bg=ui.BG)
+        btns.pack(fill="x", padx=ui.PAD_L, pady=(ui.PAD_S, ui.PAD_L))
+        ui.button(btns, "取消", root.destroy).pack(side="right")
+        ui.button(btns, "确定", _ok, primary=True).pack(
+            side="right", padx=(0, ui.PAD_S))
+        root.bind("<Return>", lambda _e: _ok())
+        root.bind("<Escape>", lambda _e: root.destroy())
+        ui.fit_window(root, 390, 240)
+        root.mainloop()
+
+        port = result["port"]
         if port and port != self.server.port:
             self.server.change_port(port)
             _update_firewall_rule(port)
+
+    # ── 托盘状态 ──────────────────────────────────────────────────────
 
     def _status_text(self):
         return "● 服务已启动" if self.server.running else "○ 服务未启动"
@@ -155,6 +242,8 @@ class TrayApp:
         except Exception:
             pass
 
+    # ── 扫码连接 ──────────────────────────────────────────────────────
+
     def show_qr(self, _icon=None, _item=None):
         threading.Thread(target=self._qr_window, daemon=True).start()
 
@@ -162,31 +251,117 @@ class TrayApp:
         import tkinter as tk
 
         import qrcode
-        from PIL import ImageTk
 
         url = f"https://{self.server.ip}:{self.server.port}"
-        img = qrcode.make(url).resize((280, 280))
         root = tk.Tk()
-        root.title("MoVo PC — 扫码连接")
-        root.resizable(False, False)
-        photo = ImageTk.PhotoImage(img)
-        label = tk.Label(root, image=photo)
-        label.image = photo
-        label.pack(padx=16, pady=(16, 8))
-        tk.Label(root, text=url, font=("Segoe UI", 12)).pack(pady=(0, 16))
-        root.attributes("-topmost", True)
+        ui.setup_root(root, "MoVo PC — 扫码连接", 370, 500)
+
+        head = tk.Frame(root, bg=ui.BG)
+        head.pack(fill="x", padx=ui.PAD_L, pady=(ui.PAD_L, ui.PAD_M))
+        left = tk.Frame(head, bg=ui.BG)
+        left.pack(side="left")
+        ui.label(left, "MoVo PC", size=16, bold=True).pack(anchor="w")
+        ui.label(left, "扫码连接手机", size=10,
+                 color=ui.TEXT_SUB).pack(anchor="w", pady=(2, 0))
+        right = tk.Frame(head, bg=ui.BG)
+        right.pack(side="right")
+        ui.status_dot(right, self.server.running, bg=ui.BG).pack(
+            side="left", padx=(0, 6))
+        ui.label(right, "服务已启动" if self.server.running else "服务未启动",
+                 size=10, color=ui.TEXT_SUB).pack(side="left")
+
+        ui.divider(root).pack(fill="x", padx=ui.PAD_L)
+
+        img = qrcode.make(url)
+        photo, _w, _h = ui.qr_photo(img, box=240, parent=root)
+        qr_label = tk.Label(root, image=photo, bg=ui.BG, bd=0)
+        qr_label.image = photo
+        qr_label.pack(pady=(ui.PAD_L, ui.PAD_M))
+
+        addr = ui.surface(root, pad=ui.PAD_M)
+        addr.pack(fill="x", padx=ui.PAD_L, pady=(0, ui.PAD_S))
+        ui.label(addr, "连接地址", size=10, color=ui.TEXT_SUB,
+                 bg=ui.SURFACE).pack(anchor="w")
+        ui.label(addr, url, size=11, mono=True,
+                 bg=ui.SURFACE).pack(anchor="w", pady=(3, 0))
+
+        ui.label(root, "在手机 MoVo 中扫码添加机器", size=10,
+                 color=ui.TEXT_WEAK).pack(pady=(ui.PAD_S, 0))
+
+        def _copy():
+            root.clipboard_clear()
+            root.clipboard_append(url)
+
+        btns = tk.Frame(root, bg=ui.BG)
+        btns.pack(fill="x", padx=ui.PAD_L, pady=ui.PAD_L)
+        ui.button(btns, "关闭", root.destroy).pack(side="right")
+        ui.button(btns, "复制地址", _copy, primary=True).pack(
+            side="right", padx=(0, ui.PAD_S))
+        ui.fit_window(root, 370, 520)
         root.mainloop()
 
+    # ── 运行日志 ──────────────────────────────────────────────────────
+
     def open_log(self, _icon=None, _item=None):
-        if not os.path.exists(LOG_FILE):
-            os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
-            open(LOG_FILE, "a", encoding="utf-8").close()
-        if sys.platform == "win32":
-            os.startfile(LOG_FILE)
-        else:
-            subprocess.Popen(["xdg-open", LOG_FILE])
+        threading.Thread(target=self._log_window, daemon=True).start()
+
+    def _log_window(self):
+        import tkinter as tk
+
+        root = tk.Tk()
+        ui.setup_root(root, "MoVo PC — 运行日志", 780, 520, resizable=True)
+
+        head = tk.Frame(root, bg=ui.BG)
+        head.pack(fill="x", padx=ui.PAD_L, pady=(ui.PAD_L, ui.PAD_S))
+        ui.label(head, "运行日志", size=15, bold=True).pack(side="left")
+        src = ui.label(head, "", size=9, color=ui.TEXT_WEAK)
+        src.pack(side="left", padx=ui.PAD_M)
+
+        frame, txt = ui.scrolled_text(root, height=20, width=88)
+        frame.pack(fill="both", expand=True, padx=ui.PAD_L,
+                   pady=(0, ui.PAD_S))
+
+        def _resolve_log():
+            # 打包版可能写在安装目录，用户数据目录那份才是源码版路径；
+            # 两份都在时取最后写入时间最新的那份。
+            installed = os.path.join(APP_DIR, "logs", "server.log")
+            found = []
+            for p in (LOG_FILE, installed):
+                try:
+                    if os.path.exists(p) and os.path.getsize(p) > 0:
+                        found.append((os.path.getmtime(p), p))
+                except OSError:
+                    pass
+            return max(found)[1] if found else LOG_FILE
+
+        def refresh():
+            path = _resolve_log()
+            src.configure(text=path)
+            try:
+                with open(path, "r", encoding="utf-8",
+                          errors="replace") as f:
+                    lines = f.readlines()
+                content = "".join(lines[-400:]) or "（暂无日志）"
+            except Exception as e:
+                content = f"读取失败：{e}"
+            ui.set_text(txt, content)
+
+        btns = tk.Frame(root, bg=ui.BG)
+        btns.pack(fill="x", padx=ui.PAD_L, pady=(0, ui.PAD_L))
+        ui.button(btns, "关闭", root.destroy).pack(side="right")
+        ui.button(btns, "刷新", refresh, primary=True).pack(
+            side="right", padx=(0, ui.PAD_S))
+        refresh()
+        ui.fit_window(root, 780, 480)
+        root.mainloop()
 
     def quit(self, _icon=None, _item=None):
+        if self._clip_proc_alive():
+            try:
+                self._clip_proc.terminate()
+            except Exception:
+                pass
+            self._clip_proc = None
         try:
             self.server.stop()
         except Exception:
