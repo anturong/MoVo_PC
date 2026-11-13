@@ -23,7 +23,6 @@ from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-ole32 = ctypes.WinDLL("ole32")
 
 WM_PASTE = 0x0302
 GA_ROOT = 2
@@ -35,6 +34,20 @@ INPUT_KEYBOARD = 1
 KEYEVENTF_KEYUP = 0x0002
 
 CF_UNICODETEXT = 13
+GMEM_MOVEABLE = 0x0002
+
+# 句柄类返回值必须显式声明成 64 位，否则 ctypes 默认按 int(32 位) 截断，
+# GlobalLock 拿到的就是坏指针（表现为「剪贴板读出来是空」的假象）。
+user32.GetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.restype = wintypes.HANDLE
+user32.SetClipboardData.argtypes = (wintypes.UINT, wintypes.HANDLE)
+kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+kernel32.GlobalAlloc.argtypes = (wintypes.UINT, ctypes.c_size_t)
+kernel32.GlobalLock.restype = ctypes.c_void_p
+kernel32.GlobalLock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalUnlock.argtypes = (wintypes.HGLOBAL,)
+kernel32.GlobalFree.restype = wintypes.HANDLE
+kernel32.GlobalFree.argtypes = (wintypes.HGLOBAL,)
 
 
 _EDIT_PREFIXES = ("EDIT", "TEXTBOX")
@@ -116,18 +129,45 @@ def _clipboard_text():
         user32.CloseClipboard()
 
 
-def flush_clipboard():
-    """把本进程持有的“惰性”剪贴板数据真正写进系统剪贴板。
+def set_clipboard_text(text):
+    """用纯 Win32 把文本写进系统剪贴板（CF_UNICODETEXT，同步落地）。
 
-    Qt 只把 IDataObject 交给 OLE，数据是随用随取的：目标进程收到 WM_PASTE
-    回调取数据时要反过来调回我们进程，而这时我们正卡在 SendMessage 里，
-    于是谁都动不了，结果是“粘贴成功但屏幕上没字”。OleFlushClipboard 会
-    让 OLE 当场把数据渲染成真实内存块，目标进程就不再需要回调我们。
+    为什么不直接用 QApplication.clipboard().setText：
+    Qt 在 Windows 上走 OLE 惰性渲染，只登记一个 IDataObject，真正的数据
+    要等有人来取时才回调我们进程渲染。拖放刚结束、线程还挂在 OLE 拖放
+    循环尾巴上时，这个回调要么失败要么互等，结果目标收到 WM_PASTE 也
+    只能粘出空内容（日志里 clip=0 就是这个）。直接 SetClipboardData
+    写成真实内存块，谁来取都能立刻拿到。
     """
-    try:
-        return ole32.OleFlushClipboard() == 0
-    except Exception:
+    if text is None:
+        text = ""
+    buf = ctypes.create_unicode_buffer(text)
+    size = ctypes.sizeof(buf)
+
+    for _ in range(6):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.03)
+    else:
         return False
+    try:
+        user32.EmptyClipboard()
+        handle = kernel32.GlobalAlloc(GMEM_MOVEABLE, size)
+        if not handle:
+            return False
+        ptr = kernel32.GlobalLock(handle)
+        if not ptr:
+            kernel32.GlobalFree(handle)
+            return False
+        ctypes.memmove(ptr, buf, size)
+        kernel32.GlobalUnlock(handle)
+        # 成功后所有权交给系统，不能再 GlobalFree
+        if not user32.SetClipboardData(CF_UNICODETEXT, handle):
+            kernel32.GlobalFree(handle)
+            return False
+        return True
+    finally:
+        user32.CloseClipboard()
 
 
 def _focused_child(hwnd):

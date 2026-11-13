@@ -33,6 +33,10 @@
   - 编排顺序：目标线程焦点控件 `WM_PASTE`（记事本/Edit/RichEdit/WinForms 全吃，不打扰前台）→ 抢前台 + `SendInput` Ctrl+V → 顶层窗口 `WM_PASTE` → 全失败降级成「已复制，按 Ctrl+V」。
   - 用 `GetAsyncKeyState(VK_LBUTTON)` 区分「真的放下」和「Esc 取消」：Esc 取消时左键仍按着，此时粘贴会打进用户没瞄准的窗口。
   - **本机自动化测试的坑**：Qt 的 `w.x()` / `mapToGlobal()` 是逻辑像素，`SetCursorPos` / `GetWindowRect` 是物理像素，150% 缩放下差 1.5 倍 —— 合成鼠标全落在面板外（`WindowFromPoint` 命中 Chrome）却看起来「拖放没生效」。换算要 `GetWindowRect` 取物理矩形再按 `dpr` 折算。另外程序直接调 `_start_drag()` 时，若光标下存在有效 OLE 目标，`QDrag.exec` 的原生循环会一直挂着（`mouse_event` 结束不了它），这条只能靠真机手动拖一次确认。
+- **v1.26.4 / v1.26.5 兜底真正粘出字（两次连环坑）**：
+  - v1.26.4：拖放结束时目标窗口不在前台，`GetGUIThreadInfo` 拿到的 `hwndFocus` 为空，`WM_PASTE` 被发给记事本**顶层窗口**（只有编辑控件才处理），`SendMessage` 照样返回成功 → 日志假 `ok=True`。修法 = `EnumChildWindows` 翻出 `Edit` 子控件直接发。
+  - v1.26.5：日志里 `clip=0` 不是打印问题，是真没数据。原因两层：① Qt 的 `clipboard().setText()` 在 Windows 上是 OLE 惰性渲染，拖放刚结束时目标来取数据会回调我们进程，而我们正卡在 `SendMessage` 里 → 粘出空；② `GetClipboardData` / `GlobalAlloc` 没声明 `restype`，ctypes 默认按 32 位 int 截断句柄，`GlobalLock` 拿到坏指针。修法 = `drag_fallback.set_clipboard_text()` 用 `OpenClipboard/EmptyClipboard/GlobalAlloc/SetClipboardData(CF_UNICODETEXT)` 同步写成真实内存块，并给所有句柄类 API 显式声明 64 位 `restype/argtypes`。`OleFlushClipboard` 那条路已废弃（Qt 不调用 `OleSetClipboard`，flus 必失败）。
+  - 自动化验证口径：直接对着一个**非前台**的空白记事本调 `set_clipboard_text()` + `paste_into()`，再用 `WM_GETTEXT` 读回，能读到全文才算过。
 - **PC 打包前必须清掉宿主注入的 Tcl/Tk 环境变量**：`env -u TCL_LIBRARY -u TK_LIBRARY -u _PYI_APPLICATION_HOME_DIR -u TCL_ROOT python -m PyInstaller "MoVo PC.spec" --noconfirm`。这些变量常指向 WorkBuddy 自身 PyInstaller 的临时 `_MEIxxx` 目录，会让 `hook-tkinter` 误判 `tkinter installation is broken. It will be excluded from the application`，主 exe 一启动就 `ModuleNotFoundError: No module named 'tkinter'`（源码预览不报，只有打包版暴露）。打包后检查日志里有无该 WARNING，并确认 `_internal` 里有 `_tkinter.pyd` / `tcl8.6` / `tk8.6`。
 
 ## 三、Inno Setup

@@ -227,12 +227,11 @@ class HistoryRow(QFrame):
             return
 
         text = self.text
-        QApplication.clipboard().setText(text)
-        # 让 OLE 当场把数据渲染成真实内存块：目标进程粘的时候就不用再回调
-        # 我们这个正要发 SendMessage 的线程（失败也无所谓，Qt 照常懒加载）
-        drag_fallback.flush_clipboard()
+        # 必须用 Win32 直接写：Qt 的 OLE 惰性渲染在拖放刚结束时取不到数据，
+        # 目标收到 WM_PASTE 也只会粘出空内容（历史日志里 clip=0 全是这个）。
+        wrote = drag_fallback.set_clipboard_text(text)
         ok, info = drag_fallback.auto_paste([int(self.window().winId())])
-        _drag_log(f"fallback ok={ok} {info} "
+        _drag_log(f"fallback ok={ok} {info} wrote={wrote} "
                   f"clip={len(drag_fallback._clipboard_text() or '')}")
         self._on_copy(text, prefix="拖放未生效，已自动粘贴：" if ok
                       else "拖放未生效，已复制，按 Ctrl+V：")
