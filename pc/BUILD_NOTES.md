@@ -27,6 +27,12 @@
 - **v1.26.1 悬浮窗（PySide6）两个坑**：
   - 跨进程拖放到其它软件文本框失效：只给 `drag.exec(Qt.CopyAction)` 太窄，Word/输入框常协商 `MoveAction` 直接返回 `IgnoreAction`；且 Windows OLE 需要 `setPixmap()` 的可见拖拽图像。修法 = 显式 pixmap + hotspot、`CopyAction | MoveAction`（默认 Copy）、`exec` 结果写 `%APPDATA%\MoVo PC\logs\clipboard_drag.log` 便于区分「没启动」还是「被目标拒绝」、`IgnoreAction` 时兜底写系统剪贴板 + 顶部提示。拖放期间必须冻结 800ms 轮询的 `_rebuild()`，否则 QDrag 源 widget 被 `deleteLater` 会让 DoDragDrop 崩。
   - 一屏固定 8 条做按行吸附：列表上下 margin 归零、末尾补 5px spacer，使总高 = N*(ROW_H+5)，滚动条每格正好一条；窗口高度写死，不随条数增长。滚轮用 `QPropertyAnimation` 驱动 `verticalScrollBar.value`（OutCubic 250ms），不要改 `QScrollArea` 默认滚轮。
+- **v1.26.3 拖放兜底（`drag_fallback.py`）**：
+  - 只兜 `IgnoreAction` 不够：记事本这类目标会回 `MoveAction` 但屏幕上什么都没发生，日志里连拖 8 次全是 `exec=DropAction.MoveAction` 而一次兜底都没触发。修法 = `IgnoreAction` 和 `MoveAction` 一并按失败处理。
+  - 粘贴前先 `ole32.OleFlushClipboard()`。Qt 只把 `IDataObject` 交给 OLE，数据惰性取；目标进程收到 `WM_PASTE` 要回调我们进程，而我们正卡在 `SendMessageTimeoutW` 里，结果「返回成功但屏幕上没字」。
+  - 编排顺序：目标线程焦点控件 `WM_PASTE`（记事本/Edit/RichEdit/WinForms 全吃，不打扰前台）→ 抢前台 + `SendInput` Ctrl+V → 顶层窗口 `WM_PASTE` → 全失败降级成「已复制，按 Ctrl+V」。
+  - 用 `GetAsyncKeyState(VK_LBUTTON)` 区分「真的放下」和「Esc 取消」：Esc 取消时左键仍按着，此时粘贴会打进用户没瞄准的窗口。
+  - **本机自动化测试的坑**：Qt 的 `w.x()` / `mapToGlobal()` 是逻辑像素，`SetCursorPos` / `GetWindowRect` 是物理像素，150% 缩放下差 1.5 倍 —— 合成鼠标全落在面板外（`WindowFromPoint` 命中 Chrome）却看起来「拖放没生效」。换算要 `GetWindowRect` 取物理矩形再按 `dpr` 折算。另外程序直接调 `_start_drag()` 时，若光标下存在有效 OLE 目标，`QDrag.exec` 的原生循环会一直挂着（`mouse_event` 结束不了它），这条只能靠真机手动拖一次确认。
 - **PC 打包前必须清掉宿主注入的 Tcl/Tk 环境变量**：`env -u TCL_LIBRARY -u TK_LIBRARY -u _PYI_APPLICATION_HOME_DIR -u TCL_ROOT python -m PyInstaller "MoVo PC.spec" --noconfirm`。这些变量常指向 WorkBuddy 自身 PyInstaller 的临时 `_MEIxxx` 目录，会让 `hook-tkinter` 误判 `tkinter installation is broken. It will be excluded from the application`，主 exe 一启动就 `ModuleNotFoundError: No module named 'tkinter'`（源码预览不报，只有打包版暴露）。打包后检查日志里有无该 WARNING，并确认 `_internal` 里有 `_tkinter.pyd` / `tcl8.6` / `tk8.6`。
 
 ## 三、Inno Setup

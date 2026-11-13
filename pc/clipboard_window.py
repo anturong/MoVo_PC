@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect,
                               QVBoxLayout, QWidget)
 
 from clip_history import FEATURE_SOURCE, ClipHistory
+import drag_fallback
 import ui_state
 
 # 与本版 PC 界面统一的设计 token
@@ -209,11 +210,32 @@ class HistoryRow(QFrame):
             self._on_drag_state(False)
         _drag_log(f"exec={result} chars={len(self.text)} "
                   f"formats={','.join(mime.formats())}")
+        self._handle_drop_result(result)
 
-        # 目标拒绝时给一条无损兜底：文字已进系统剪贴板，直接 Ctrl+V 即可
-        if result == Qt.IgnoreAction:
-            QApplication.clipboard().setText(self.text)
-            self._on_copy(self.text, prefix="拖放未生效，已复制：")
+    def _handle_drop_result(self, result):
+        """目标没吃下拖放时兜底：写剪贴板 + 直接把 Ctrl+V 打进落点窗口。
+
+        IgnoreAction = 明确拒绝；MoveAction 对只读源毫无意义——记事本这类
+        目标会回它但屏上什么都没发生，所以一并当失败处理。
+        抽成独立方法便于单测（不依赖真实 OLE 拖放）。
+        """
+        if result not in (Qt.IgnoreAction, Qt.MoveAction):
+            return
+        # Esc 取消拖放时左键还按着，此时粘贴会打进用户没瞄准的窗口
+        if drag_fallback.left_button_down():
+            _drag_log("cancel: 左键仍按下（Esc 取消），不粘贴")
+            return
+
+        text = self.text
+        QApplication.clipboard().setText(text)
+        # 让 OLE 当场把数据渲染成真实内存块：目标进程粘的时候就不用再回调
+        # 我们这个正要发 SendMessage 的线程（失败也无所谓，Qt 照常懒加载）
+        drag_fallback.flush_clipboard()
+        ok, info = drag_fallback.auto_paste([int(self.window().winId())])
+        _drag_log(f"fallback ok={ok} {info} "
+                  f"clip={len(drag_fallback._clipboard_text() or '')}")
+        self._on_copy(text, prefix="拖放未生效，已自动粘贴：" if ok
+                      else "拖放未生效，已复制，按 Ctrl+V：")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -359,7 +381,7 @@ class ClipWindow(QWidget):
         self._scroll.setWidget(self._list_host)
         outer.addWidget(self._scroll, 1)
 
-        foot = QLabel("滚轮浏览   ·   按住条目拖到任意文本框   ·   单击复制")
+        foot = QLabel("滚轮浏览   ·   拖到文本框（不支持拖放的自动粘贴）   ·   单击复制")
         foot.setFixedHeight(26)
         foot.setAlignment(Qt.AlignCenter)
         foot.setFont(QFont(FONT_UI, 8))

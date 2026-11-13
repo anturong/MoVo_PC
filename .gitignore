@@ -54,3 +54,10 @@ __pycache__/
 # 本地构建产物与原始字体压缩包
 编译完的/
 assets/fonts/江城圆体（先保存，再下载）.zip
+
+# PC 端本地打包产物（PyInstaller / Inno Setup）
+pc/build/
+pc/dist/
+pc/installer/
+pc/models/
+
