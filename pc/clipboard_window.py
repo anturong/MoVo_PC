@@ -227,10 +227,13 @@ class HistoryRow(QFrame):
             return
 
         text = self.text
+        # 落点现在就取：拖放结束后鼠标可能已经移开
+        target = drag_fallback.window_at_cursor()
         # 必须用 Win32 直接写：Qt 的 OLE 惰性渲染在拖放刚结束时取不到数据，
         # 目标收到 WM_PASTE 也只会粘出空内容（历史日志里 clip=0 全是这个）。
         wrote = drag_fallback.set_clipboard_text(text)
-        ok, info = drag_fallback.auto_paste([int(self.window().winId())])
+        ok, info = drag_fallback.paste_into(
+            target, [int(self.window().winId())], text)
         _drag_log(f"fallback ok={ok} {info} wrote={wrote} "
                   f"clip={len(drag_fallback._clipboard_text() or '')}")
         self._on_copy(text, prefix="拖放未生效，已自动粘贴：" if ok

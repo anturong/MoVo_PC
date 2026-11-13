@@ -100,8 +100,10 @@ class TrayApp:
                 pystray.MenuItem(lambda _i: self._addr_text(), None,
                                  enabled=False),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("显示二维码", self.show_qr, default=True),
+                pystray.MenuItem("显示二维码", self.show_qr),
+                # 二维码只在第一次配对时扫一回，托盘图标点一下默认给剪贴板更顺手
                 pystray.MenuItem("历史剪贴板", self._toggle_clip_window,
+                                 default=True,
                                  checked=lambda i: self._clip_proc_alive()),
                 pystray.MenuItem("本机播放", self._toggle_monitor,
                                  checked=lambda i: self.server.monitor),

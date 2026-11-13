@@ -3,7 +3,12 @@
 ; 文件必须保存为 UTF-8 with BOM，否则 ISCC 会按 ANSI 读中文导致乱码
 
 #define MyAppName "MoVo PC"
-#define MyAppVersion "1.26.5"
+; 打包产物目录（默认 dist\MoVo PC，可用 /DPayloadDir= 覆盖，
+; 这样就能输出到新目录、不用先删掉旧的 dist）
+#ifndef PayloadDir
+  #define PayloadDir "dist\MoVo PC"
+#endif
+#define MyAppVersion "1.26.6"
 #define MyAppPublisher "anturong"
 #define MyAppExeName "MoVo PC.exe"
 
@@ -18,8 +23,8 @@ AppSupportURL=https://github.com/anturong/MoVo_PC/issues
 AppUpdatesURL=https://github.com/anturong/MoVo_PC/releases
 AppComments=手机变电脑输入法 / 麦克风，MoVo PC 端服务与历史剪贴板
 AppContact=anturong
-VersionInfoVersion=1.26.5.0
-VersionInfoProductVersion=1.26.5.0
+VersionInfoVersion=1.26.6.0
+VersionInfoProductVersion=1.26.6.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=MoVo PC 安装程序（手机输入法 PC 端）
@@ -57,7 +62,7 @@ ButtonFinish=完成(&F)
 ButtonCancel=取消
 ClickNext=点击「下一步」继续，或点击「取消」退出安装。
 WelcomeLabel1=欢迎使用 MoVo PC 安装向导
-WelcomeLabel2=本向导将把 MoVo PC 1.26.5 安装到您的电脑。%n%nMoVo PC 是手机变电脑输入法 / 麦克风的 PC 端服务，搭配手机端 App 使用。%n%n安装前建议先关闭正在运行的 MoVo PC，向导会自动处理。%n%n继续前请确认本软件来自 anturong 的 MoVo_PC 仓库。
+WelcomeLabel2=本向导将把 MoVo PC 1.26.6 安装到您的电脑。%n%nMoVo PC 是手机变电脑输入法 / 麦克风的 PC 端服务，搭配手机端 App 使用。%n%n安装前建议先关闭正在运行的 MoVo PC，向导会自动处理。%n%n继续前请确认本软件来自 anturong 的 MoVo_PC 仓库。
 SelectDirLabel3=安装程序将把 MoVo PC 安装到以下文件夹。
 SelectDirBrowseLabel=要安装到其它文件夹，请点击「浏览」并选择该文件夹。
 ReadyLabel1=安装程序已准备就绪，即将把 MoVo PC 安装到您的电脑。
@@ -108,10 +113,10 @@ Name: "startup"; Description: "开机时自动启动 MoVo PC"; GroupDescription:
 
 [Files]
 ; Program files (exclude user data so upgrades keep it)
-Source: "dist\MoVo PC\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: "config.json,data,data\*"
+Source: "{#PayloadDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion; Excludes: "config.json,data,data\*"
 ; User config: keep existing on upgrade (port / toggles / paired devices)
-Source: "dist\MoVo PC\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
-Source: "dist\MoVo PC\data\*"; DestDir: "{app}\data"; Flags: onlyifdoesntexist recursesubdirs
+Source: "{#PayloadDir}\config.json"; DestDir: "{app}"; Flags: onlyifdoesntexist
+Source: "{#PayloadDir}\data\*"; DestDir: "{app}\data"; Flags: onlyifdoesntexist recursesubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -322,13 +327,13 @@ begin
   BrandW2 := MakeBrand(WizardForm.WizardBitmapImage.Parent,
     'P C   S E R V I C E', 9, False, True, 144, 20);
   BrandW3 := MakeBrand(WizardForm.WizardBitmapImage.Parent,
-    'v 1.26.5  -  anturong', 10, True, False, 266, 22);
+    'v 1.26.6  -  anturong', 10, True, False, 266, 22);
   BrandF1 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
     'MoVo PC', 18, True, False, 112, 30);
   BrandF2 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
     'P C   S E R V I C E', 9, False, True, 144, 20);
   BrandF3 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
-    'v 1.26.5  -  anturong', 10, True, False, 266, 22);
+    'v 1.26.6  -  anturong', 10, True, False, 266, 22);
   BrandF1.Visible := False;
   BrandF2.Visible := False;
   BrandF3.Visible := False;
