@@ -8,7 +8,7 @@
 #ifndef PayloadDir
   #define PayloadDir "dist\MoVo PC"
 #endif
-#define MyAppVersion "1.26.6"
+#define MyAppVersion "1.26.7"
 #define MyAppPublisher "anturong"
 #define MyAppExeName "MoVo PC.exe"
 
@@ -23,8 +23,8 @@ AppSupportURL=https://github.com/anturong/MoVo_PC/issues
 AppUpdatesURL=https://github.com/anturong/MoVo_PC/releases
 AppComments=手机变电脑输入法 / 麦克风，MoVo PC 端服务与历史剪贴板
 AppContact=anturong
-VersionInfoVersion=1.26.6.0
-VersionInfoProductVersion=1.26.6.0
+VersionInfoVersion=1.26.7.0
+VersionInfoProductVersion=1.26.7.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=MoVo PC 安装程序（手机输入法 PC 端）
@@ -41,7 +41,11 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
+; 关掉 RestartManager：它关不掉 PyInstaller onefile 的「引导器 + 真身」父子进程对，
+; 只会报 "unable to automatically close all applications" 然后整单回滚。
+; 旧进程改在 [Code] PrepareToInstall 里用 taskkill /T 硬关。
 CloseApplications=no
+RestartApplications=no
 ; 以下页面一律不禁用，安装进度条完整保留
 DisableWelcomePage=no
 DisableDirPage=no
@@ -62,7 +66,7 @@ ButtonFinish=完成(&F)
 ButtonCancel=取消
 ClickNext=点击「下一步」继续，或点击「取消」退出安装。
 WelcomeLabel1=欢迎使用 MoVo PC 安装向导
-WelcomeLabel2=本向导将把 MoVo PC 1.26.6 安装到您的电脑。%n%nMoVo PC 是手机变电脑输入法 / 麦克风的 PC 端服务，搭配手机端 App 使用。%n%n安装前建议先关闭正在运行的 MoVo PC，向导会自动处理。%n%n继续前请确认本软件来自 anturong 的 MoVo_PC 仓库。
+WelcomeLabel2=本向导将把 MoVo PC 1.26.7 安装到您的电脑。%n%nMoVo PC 是手机变电脑输入法 / 麦克风的 PC 端服务，搭配手机端 App 使用。%n%n安装前建议先关闭正在运行的 MoVo PC，向导会自动处理。%n%n继续前请确认本软件来自 anturong 的 MoVo_PC 仓库。
 SelectDirLabel3=安装程序将把 MoVo PC 安装到以下文件夹。
 SelectDirBrowseLabel=要安装到其它文件夹，请点击「浏览」并选择该文件夹。
 ReadyLabel1=安装程序已准备就绪，即将把 MoVo PC 安装到您的电脑。
@@ -129,7 +133,7 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Allow inbound traffic for this program (port-agnostic, survives port changes)
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""MoVo PC"""; Flags: runhidden
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""MoVo PC"" dir=in action=allow program=""{app}\{#MyAppExeName}"" enable=yes"; Flags: runhidden
-Filename: "{app}\{#MyAppExeName}"; Description: "启动 MoVo PC"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "启动 MoVo PC"; Flags: nowait postinstall
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""MoVo PC"""; Flags: runhidden; RunOnceId: "DelFirewall"
@@ -327,13 +331,13 @@ begin
   BrandW2 := MakeBrand(WizardForm.WizardBitmapImage.Parent,
     'P C   S E R V I C E', 9, False, True, 144, 20);
   BrandW3 := MakeBrand(WizardForm.WizardBitmapImage.Parent,
-    'v 1.26.6  -  anturong', 10, True, False, 266, 22);
+    'v 1.26.7  -  anturong', 10, True, False, 266, 22);
   BrandF1 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
     'MoVo PC', 18, True, False, 112, 30);
   BrandF2 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
     'P C   S E R V I C E', 9, False, True, 144, 20);
   BrandF3 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
-    'v 1.26.6  -  anturong', 10, True, False, 266, 22);
+    'v 1.26.7  -  anturong', 10, True, False, 266, 22);
   BrandF1.Visible := False;
   BrandF2.Visible := False;
   BrandF3.Visible := False;
@@ -384,16 +388,15 @@ var
   ResultCode: Integer;
 begin
   Result := '';
-  // 1. Silently kill any running instance (no popup)
-  //    悬浮窗是独立 exe，不杀会占住文件导致升级时替换失败、且旧窗口还留在桌面
-  Exec(ExpandConstant('{cmd}'),
-    '/C taskkill /IM "MoVo PC.exe" /F >nul 2>&1',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // 纯 ASCII 通配符，避免 cmd /C 的 OEM 代码页把中文进程名弄成乱码
-  Exec(ExpandConstant('{cmd}'),
-    '/C taskkill /IM "MoVo *.exe" /F >nul 2>&1',
-    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(800);
+  // 1. 静默结束旧进程
+  //    悬浮窗是独立 exe，不杀会占住文件导致升级时替换失败、且旧窗口还留在桌面。
+  //    必须直接调 taskkill.exe：走 cmd 时是 OEM 代码页，中文进程名会乱码；
+  //    而且 "MoVo *.exe" 这种通配符匹配不到「MoVo 剪贴板.exe」。/T 连子进程一起收。
+  Exec(ExpandConstant('{sys}\taskkill.exe'),
+    '/F /T /IM "MoVo PC.exe"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'),
+    '/F /T /IM "MoVo 剪贴板.exe"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(900);
   // 2. Wipe old version, keep config.json + data
   CleanOldInstall;
 end;

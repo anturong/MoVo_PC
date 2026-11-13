@@ -30,12 +30,47 @@ MUTEX_NAME = "MoVoPC-Mutex"
 
 
 def _create_app_mutex():
-    """创建进程互斥量，持有至进程退出（供安装器检测）。"""
-    if sys.platform == "win32":
-        try:
-            ctypes.windll.kernel32.CreateMutexW(None, False, MUTEX_NAME)
-        except Exception:
-            pass
+    """创建进程互斥量，持有至进程退出。
+
+    返回 (handle, already_running)。已经有一个实例时 already_running=True——
+    以前这里只创建不判断，导致桌面重复点击会起第二个实例：抢不到 18892 端口，
+    还会把自己的剪贴板窗口锁在门外，用户看到的就是「打不开 / 不好用」。
+    """
+    if sys.platform != "win32":
+        return None, False
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        handle = k32.CreateMutexW(None, False, MUTEX_NAME)
+        return handle, ctypes.get_last_error() == 183  # ERROR_ALREADY_EXISTS
+    except Exception:
+        return None, False
+
+
+def _kill_stale_clip_windows():
+    """清掉上一次运行/安装残留的剪贴板进程。
+
+    剪贴板窗口有单实例锁（MoVoClipWindow-Singleton-v1），安装时主程序被关掉，
+    但它的子进程可能活下来占着锁，新实例拉起的窗口会立刻自己退出 → 面板不出现。
+    """
+    if sys.platform != "win32":
+        return
+    try:
+        subprocess.run(["taskkill", "/F", "/IM", "MoVo 剪贴板.exe"],
+                       capture_output=True, creationflags=0x08000000, timeout=8)
+    except Exception:
+        pass
+
+
+def _warn_already_running():
+    """已有实例时给一句提示，别让人以为点了没反应。"""
+    try:
+        ctypes.windll.user32.MessageBoxW(
+            None,
+            "MoVo PC 已经在运行了。\n\n请到任务栏右下角的托盘里操作"
+            "（单击图标 = 历史剪贴板，右键 = 更多菜单）。",
+            "MoVo PC", 0x00000040)
+    except Exception:
+        pass
 
 
 def _update_firewall_rule(port):
@@ -385,6 +420,7 @@ class TrayApp:
         self.icon.stop()
 
     def run(self):
+        _kill_stale_clip_windows()
         self.server.start()
         # 首次运行预置 5 条功能说明（只写一次；放在拉起窗口之前，
         # 保证悬浮窗第一次加载就能看到，不用等 800ms 轮询）
@@ -402,5 +438,8 @@ class TrayApp:
 if __name__ == "__main__":
     from multiprocessing import freeze_support
     freeze_support()  # 音频输出子进程（PyInstaller 冻结环境必需）
-    _create_app_mutex()
+    _mutex, _already = _create_app_mutex()
+    if _already:
+        _warn_already_running()
+        sys.exit(0)
     TrayApp().run()

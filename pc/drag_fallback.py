@@ -69,6 +69,19 @@ user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
 
 _EDIT_PREFIXES = ("EDIT", "TEXTBOX")
 
+_TRACE = []
+
+
+def _t(msg):
+    """记一句调试轨迹，由调用方 take_trace() 取走写进日志。"""
+    _TRACE.append(msg)
+
+
+def take_trace():
+    out = " ".join(_TRACE)
+    del _TRACE[:]
+    return out
+
 
 def _is_edit_like(cls):
     """Win32 里编辑框的类名五花八门：Edit / RichEdit20W / RichEditD2DPT /
@@ -336,6 +349,7 @@ def paste_into(hwnd, own_hwnds=(), text=None):
 
     cls = _class_name(hwnd)
     info = f"{cls}|{_title(hwnd)[:24]}"
+    _t(f"fg0={int(user32.GetForegroundWindow() == hwnd)}")
 
     # 1) 编辑控件：先直接发 WM_PASTE 试试（目标本来就有焦点时最快）
     edit = _focused_child(hwnd)
@@ -348,13 +362,16 @@ def paste_into(hwnd, own_hwnds=(), text=None):
             set_clipboard_text(text)
         _send_wm_paste(edit)
         time.sleep(0.08)
+        _t(f"p1={int(_read_text(edit) != before)}")
         if _read_text(edit) != before:
             return True, f"wm_paste:{_class_name(edit)}|{_title(hwnd)[:24]}"
 
         # 关键：目标窗口不是系统前台时，WM_PASTE 会返回成功但**一个字都进不去**。
         # 只能先把目标切到前台（我们刚拖完还是前台进程，这一步有权限），
         # 再试 WM_PASTE，最后退到 Ctrl+V，每步都读回校验。
-        if _force_foreground(hwnd):
+        forced = _force_foreground(hwnd)
+        _t(f"fg1={int(forced)}")
+        if forced:
             time.sleep(0.12)
             # 先用落点那一下把插入符定到用户松手的位置（否则多行文本会贴到开头）
             _click_in(edit)
@@ -362,12 +379,14 @@ def paste_into(hwnd, own_hwnds=(), text=None):
                 set_clipboard_text(text)
             _send_wm_paste(edit)
             time.sleep(0.1)
+            _t(f"p2={int(_read_text(edit) != before)}")
             if _read_text(edit) != before:
                 return True, f"focus+wm_paste:{_class_name(edit)}|{_title(hwnd)[:24]}"
             if text is not None:
                 set_clipboard_text(text)
             _send_ctrl_v()
             time.sleep(0.12)
+            _t(f"cv={int(_read_text(edit) != before)}")
             if _read_text(edit) != before:
                 return True, f"focus+ctrl-v:{_class_name(edit)}|{_title(hwnd)[:24]}"
         return False, f"failed:{info}"
@@ -378,7 +397,9 @@ def paste_into(hwnd, own_hwnds=(), text=None):
     deep_cls = _class_name(deep) if deep else ""
     in_target = bool(deep) and user32.GetAncestor(deep, GA_ROOT) == hwnd
 
-    if _force_foreground(hwnd):
+    forced = _force_foreground(hwnd)
+    _t(f"fg2={int(forced)}")
+    if forced:
         time.sleep(0.12)
         if text is not None:
             set_clipboard_text(text)

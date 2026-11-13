@@ -235,7 +235,8 @@ class HistoryRow(QFrame):
         ok, info = drag_fallback.paste_into(
             target, [int(self.window().winId())], text)
         _drag_log(f"fallback ok={ok} {info} wrote={wrote} "
-                  f"clip={len(drag_fallback._clipboard_text() or '')}")
+                  f"clip={len(drag_fallback._clipboard_text() or '')} "
+                  f"trace[{drag_fallback.take_trace()}]")
         self._on_copy(text, prefix="拖放未生效，已自动粘贴：" if ok
                       else "拖放未生效，已复制，按 Ctrl+V：")
 
