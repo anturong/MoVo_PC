@@ -205,6 +205,27 @@ def _force_foreground(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
 
+def _find_edit_child(hwnd):
+    """在目标窗口里翻出第一个可见的编辑控件。
+
+    为什么需要：目标窗口不是前台时（拖放刚结束，前台还在我们面板上），
+    它所属线程的 hwndFocus 是空的，`_focused_child` 拿不到东西；
+    而 WM_PASTE 只有编辑控件自己会处理，发给记事本顶层窗口（Notepad 类）
+    毫无反应——SendMessage 却一样返回成功，于是造成「粘贴成功但没字」。
+    """
+    found = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def _cb(child, _lparam):
+        if user32.IsWindowVisible(child) and _is_edit_like(_class_name(child)):
+            found.append(child)
+            return False  # 找到一个就够，停止枚举
+        return True
+
+    user32.EnumChildWindows(hwnd, _cb, 0)
+    return found[0] if found else 0
+
+
 def paste_into(hwnd, own_hwnds=()):
     """把系统剪贴板内容粘到 hwnd。返回 (ok, 说明字符串)。"""
     if not hwnd:
@@ -215,12 +236,13 @@ def paste_into(hwnd, own_hwnds=()):
     cls = _class_name(hwnd)
     info = f"{cls}|{_title(hwnd)[:24]}"
 
-    # 1) 目标线程的焦点控件直接吃 WM_PASTE，不打扰前台，最稳
-    child = _focused_child(hwnd)
-    if child:
-        child_cls = _class_name(child)
-        if _is_edit_like(child_cls) and _send_wm_paste(child):
-            return True, f"wm_paste:{child_cls}"
+    # 1) 编辑控件直接吃 WM_PASTE，不打扰前台，最稳。
+    #    先看目标线程的焦点控件；没有焦点（窗口不在前台）就自己翻子窗口。
+    edit = _focused_child(hwnd)
+    if not edit or not _is_edit_like(_class_name(edit)):
+        edit = _find_edit_child(hwnd)
+    if edit and _send_wm_paste(edit):
+        return True, f"wm_paste:{_class_name(edit)}|{_title(hwnd)[:24]}"
 
     # 2) 抢前台 + Ctrl+V
     if _force_foreground(hwnd):
@@ -228,7 +250,7 @@ def paste_into(hwnd, own_hwnds=()):
         if _send_ctrl_v():
             return True, f"ctrlc-v:{info}"
 
-    # 3) 最后一搏：给顶层窗口本身发 WM_PASTE
+    # 3) 最后一搏：给顶层窗口本身发 WM_PASTE（多数窗口不处理，留作兜底）
     if _send_wm_paste(hwnd):
         return True, f"wm_paste-root:{info}"
     return False, f"failed:{info}"
