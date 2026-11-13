@@ -4,18 +4,62 @@
 
 ## 截图
 
-| 主页（液晶点阵屏） | 设置页 | 麦克风模式 |
+| 主页（液晶点阵屏） | 设置页 | 麦克风模式 | 蓝牙键盘页（软件 B） |
+|---|---|---|---|
+| ![主页](screenshots/01-home.png) | ![设置](screenshots/02-settings.png) | ![麦克风](screenshots/03-mic.png) | ![蓝牙键盘](screenshots/04-bluetooth-keyboard.png) |
+
+## 两个软件，一个 APK
+
+MoVo 里打包了**互不依赖的两套东西**，请分开理解：
+
+| | 软件 A：MoVo PC | 软件 B：蓝牙键盘 |
 |---|---|---|
-| ![主页](screenshots/01-home.png) | ![设置](screenshots/02-settings.png) | ![麦克风](screenshots/03-mic.png) |
+| 用途 | 手机当电脑的输入工具（语音/文字/麦克风） | **手机当电视的蓝牙键盘** |
+| 链路 | WiFi / WSS → PC 服务 | 经典蓝牙 HID → 电视 |
+| 依赖 | PC 端 `server.py`、端口、IP | 无 PC、无网络、无端口 |
+
+软件 B 是独立新增的横屏键盘页，**现有 MoVo 界面一行未改**，也不复用软件 A 的连接服务。
 
 ## 功能
 
+- **蓝牙键盘模式（软件 B）**：手机注册成经典蓝牙 HID 键盘，直接给电视发方向键 / 确认 / 返回 / 输入 / 音量。SDP 只注册「键盘 ID1 + Consumer ID2」两个集合，不用 combo 四集合描述符 —— 这是绕开 Bluke 在电视上被整包拒收的关键。入口 `openBtKeyboard(context)` / 路由 `/bt`。详见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)
 - **文字转发**（默认模式）：手机上打字（含语音转文字），停顿自动发送，文字直接粘贴进电脑光标处
 - **电脑剪贴板同步**（设置页开关）：电脑上复制的内容自动推送到手机并写入手机剪贴板，液晶屏确认显示；点历史记录一键复制
 - **麦克风模式**（设置页开关）：手机变身为电脑的无线麦克风，44.1kHz PCM 流 + DeepFilterNet3 AI 降噪；声音送入 VB-CABLE 虚拟声卡，可直接被录音/会议软件当作麦克风使用（也可本机扬声器监听）
 - **液晶点阵屏**：黑底绿字圆点阵显示，点大小/间距/整体缩放可调，历史记录点击复制
 - **音频示波**：麦克风模式下点阵屏实时显示本机采集的音频波形，带显示自动增益，一眼看出收音是否正常
 - **连接方式**：扫码（WSS 自签证书）或手动添加机器，多机器管理
+
+## 键盘码是怎么来的：电视端 adb 探析
+
+> **这一版的导航键码不是猜的，也不是从 Bluke 源码照抄的，是用电视的 adb 只读反推出来的。**
+> 完整实录见 **[ADB_KEYCODE_PROBE.md](ADB_KEYCODE_PROBE.md)**（本次提交的重点说明）。
+
+给华为智慧屏 KANT-350C「主卧的智慧屏」开了 adb 之后，用四条命令把整条链路拆开：
+
+```bash
+adb connect 192.168.3.61:5555
+adb shell dumpsys bluetooth_manager | grep -A6 'Profile: HidHostService'  # 蓝牙 HID 主机状态
+adb shell dumpsys input | grep -iE 'Device|Path|KeyLayoutFile'            # 输入设备枚举
+adb shell getevent -i                                                      # 遥控器的 Linux keycode 位图
+adb shell cat /system/usr/keylayout/Generic.kl                            # keycode → Android 键
+```
+
+再对照 Linux 主线 `drivers/hid/hid-input.c` 的 Consumer usage 映射表，三段拼成
+**HID usage → Linux `KEY_*` → Android keycode** 完整对照表（`reports/huawei_KANT-350C.md` 第 4 节）。
+
+三个被实测推翻的猜测：
+
+1. 「电视不充当经典蓝牙 HID 主机」→ 错，有 `HidHostService`，原装遥控器 `HDRC-BV1` 就是 `bus=0x0005` 蓝牙 HID。
+2. 「Bluke 无反应是方向键/回车键码不对」→ 错。手机 MAC 在 `mInputDevices` 里是 `: 0`（配对成功但 HID 未连接），原装遥控器是 `: 2`。**HID 通道压根没建立，发什么键都不动**。
+3. 「键盘箭头和 Consumer 遥控语义得试出来」→ 错。键盘 `0x4F–0x52` 与 Consumer `0x042–0x045` 在内核里都落到同一组 `DPAD_*`，**完全等价**。
+
+另一个反直觉结论：键盘 `0x28` Enter 在这台电视只产生 `ENTER`（不是 `DPAD_CENTER`），`0x29` Esc 只产生 `ESCAPE`（不是 `BACK`）；而华为原装遥控器的位图里没有 `KEY_SELECT(353)`，确认键走的是键盘 `KEY_ENTER(28)` —— 所以「兼容」方案按这台实机 1:1 复刻。
+
+工具已沉淀为 `tools/tv_hid_probe.py`（纯 Python + adb，**无需 root**）：
+`dump` 生成报告 / `watch` 实时抓按键与 HID 状态 / `keys` 抄原装遥控器实际 keycode。
+小米电视换 serial 直接复用。被 SELinux 挡住的厂商 keylayout 与 sysfs 描述符不影响结论，
+因为 `getevent -i` 位图 + `Generic.kl` + 内核源码已经足够反推。
 
 ## 下载
 
@@ -83,7 +127,9 @@ flutter build apk --release
 
 ## 版本
 
-当前 v1.26.9（PC 端 1.26.9；手机端 versionCode 13）。
+当前 **v1.28.0**（手机端新增蓝牙键盘模式；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+
+- **v1.28.0：手机当电视的蓝牙键盘（软件 B 首版）**。独立横屏键盘页 + 弹出式触控板，右下角倒 T 方向键，三套导航报文逻辑；原生 `BluetoothHidDevice` 只注册键盘 + Consumer 两集合，带 CAPS/NUM LED 回传。**键码全部由电视端 adb 只读探析反推**，不是猜测也不是照抄 Bluke —— 证据链见 [ADB_KEYCODE_PROBE.md](ADB_KEYCODE_PROBE.md)，实测报告 `reports/huawei_KANT-350C.md`，复用工具 `tools/tv_hid_probe.py`。现有 MoVo 界面与 PC 端代码一行未改。已知未完成：电视侧 `HidHostService` 手机 MAC 状态仍为 `0`，端到端按键未打通；小米电视未实测。
 
 - v1.26：PC 端界面统一美化；新增历史剪贴板悬浮窗（16 条、可拖放到其它软件）；修复机器管理删除后复活；断线自动重连；断联原因写入日志。
 - v1.26.1：PC 端版本号与手机端对齐 1.26.0；安装向导全中文 + 功能介绍横幅（5 条轮换，手写板打头）+ 左侧品牌真文字（完整保留安装进度条）；PC 端口恢复 18892 并给老配置加就地迁移；历史剪贴板默认开启且记住手动关闭、预置 5 条功能说明、固定一屏 8 条 + 滚轮平滑动效、修复跨进程拖放。

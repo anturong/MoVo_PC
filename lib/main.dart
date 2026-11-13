@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'bt/bt_keyboard_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/qr_scanner_screen.dart';
 
@@ -21,6 +22,10 @@ class MoVoInputApp extends StatelessWidget {
       home: const HomeScreen(),
       routes: {
         '/qr': (_) => const QRScannerScreen(),
+        // 软件 B 的路由契约。现有界面不变；用户按钮仍可用 openBtKeyboard(context)。
+        // 这条路由同时供 adb 现场直达：
+        //   adb shell am start -n com.movo.input/.MainActivity --es route /bt
+        '/bt': (_) => const BtKeyboardScreen(),
       },
     );
   }

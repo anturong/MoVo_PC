@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>极简 5 行 + 触控板，排得下</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%230d1014'/%3E%3Crect x='4' y='9' width='17' height='13' rx='2' fill='%23e6ded1'/%3E%3Crect x='23' y='9' width='6' height='13' rx='2' fill='%23555f68'/%3E%3C/svg%3E">
+<style>
+:root{
+  --mm:7px;
+  --paper:#0d1014;
+  --text:#e9ecef;
+  --sub:#8b939b;
+  --line:rgba(255,255,255,.09);
+  --cap:#e6ded1;
+  --capink:#3a3128;
+  --fn:#4b3627;
+  --fnink:#efe4d3;
+  --acc:#d9a05b;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;background:var(--paper);color:var(--text);
+  font-family:"Segoe UI Variable Text","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1000px;margin:0 auto;padding:48px 20px 64px}
+h1{font-size:clamp(24px,4vw,38px);line-height:1.22;margin:0 0 14px;font-weight:600;letter-spacing:-.01em}
+.lede{margin:0;max-width:60ch;font-size:15.5px;color:#c2c8ce;line-height:1.7}
+
+.phonewrap{overflow-x:auto;overflow-y:hidden;padding:2px 0 6px;margin-top:34px}
+.phone{
+  position:relative;width:calc(136 * var(--mm));height:calc(60 * var(--mm));margin:0 auto;
+  background:#05080b;border-radius:calc(3.4 * var(--mm));
+  box-shadow:0 20px 44px -24px rgba(0,0,0,.95),0 0 0 1px rgba(255,255,255,.07);
+}
+.screen{
+  position:absolute;inset:calc(1.2 * var(--mm));border-radius:calc(2.4 * var(--mm));
+  background:#141a20;overflow:hidden;
+}
+.kb{position:absolute}
+
+.k{
+  position:absolute;display:flex;align-items:center;justify-content:center;
+  border-radius:calc(.55 * var(--mm));
+  background:var(--cap);color:var(--capink);
+  box-shadow:0 calc(.35 * var(--mm)) 0 #a89e8d,0 1px 2px rgba(0,0,0,.35);
+  overflow:hidden;transition:transform .08s,box-shadow .08s;
+}
+.k.fn{background:var(--fn);color:var(--fnink);box-shadow:0 calc(.35 * var(--mm)) 0 #2a1d14,0 1px 2px rgba(0,0,0,.4)}
+.k.ac{background:var(--acc);color:#2c2115;box-shadow:0 calc(.35 * var(--mm)) 0 #a97b40,0 1px 2px rgba(0,0,0,.4)}
+.k:hover{transform:translateY(-1px)}
+.k .t{font-size:calc(1.55 * var(--mm));line-height:1;white-space:nowrap}
+.k .t.sm{font-size:calc(1.25 * var(--mm))}
+.k .l{position:absolute;left:calc(.6 * var(--mm));top:calc(.45 * var(--mm));font-size:calc(1.05 * var(--mm));color:#6b5f4f}
+
+.pad{position:absolute}
+.padbtns{display:flex;gap:calc(.7 * var(--mm));height:calc(3.6 * var(--mm))}
+.padbtn{flex:1;background:#3b454e;border-radius:calc(.6 * var(--mm));box-shadow:inset 0 1px 0 rgba(255,255,255,.12)}
+.surf{
+  margin-top:calc(1 * var(--mm));height:calc(38 * var(--mm));
+  background:#1b2229;border:1px solid rgba(255,255,255,.14);border-radius:calc(1.4 * var(--mm));
+  box-shadow:inset 0 2px 12px rgba(0,0,0,.55);position:relative;
+}
+.surf span{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  font-size:calc(1.6 * var(--mm));color:#79838d;white-space:nowrap;
+}
+.tag{position:absolute;font-size:calc(1.5 * var(--mm));color:#79838d}
+
+.fig{margin-top:calc(1.5 * var(--mm));left:calc(1.5 * var(--mm));display:flex;gap:calc(1.2 * var(--mm));align-items:baseline}
+
+.stats{
+  margin-top:30px;display:grid;grid-template-columns:1fr;gap:1px;background:var(--line);
+  border:1px solid var(--line);border-radius:3px;overflow:hidden;
+}
+@media (min-width:720px){ .stats{grid-template-columns:repeat(3,1fr)} }
+.stat{background:#141819;padding:16px 18px}
+.stat b{display:block;font-size:22px;font-weight:600;letter-spacing:-.01em}
+.stat span{display:block;margin-top:4px;font-size:12.5px;color:var(--sub)}
+
+.note{margin-top:26px;font-size:14.5px;color:#b3bbc3;line-height:1.8;border-left:2px solid var(--acc);padding-left:14px}
+footer{margin-top:44px;font-size:12.5px;color:#6f787f;line-height:1.8}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>极简 5 行 + 触控板<br>排得下，而且比全键盘宽松</h1>
+  <p class="lede">砍掉 F 行、导航键和方向键簇之后，键盘只剩 5 行：垂直方向省下 1u，横向仍是 15 列。所以键距没变，但触控板从 37 × 32 长到 40 × 38，底部还多出一条拇指区。</p>
+
+  <div class="phonewrap">
+    <div class="phone">
+      <div class="screen">
+        <div class="kb" id="kb"></div>
+        <div class="pad" id="pad">
+          <div class="padbtns"><i class="padbtn"></i><i class="padbtn"></i><i class="padbtn"></i></div>
+          <div class="surf"><span>触控面 40 × 38 mm</span></div>
+          <div class="tag" style="left:0;top:calc(43.5*var(--mm))">三键在面上方 · 拇指区 20 mm</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b>6.0 mm</b><span>键距（15 列宽 90 mm 决定，不随行数变）</span></div>
+    <div class="stat"><b>90 × 30 mm</b><span>极简键盘：15u × 5u，比全键盘矮 6 mm</span></div>
+    <div class="stat"><b>40 × 38 mm</b><span>触控面，比全键盘方案的 37 × 32 大 28%</span></div>
+  </div>
+
+  <p class="note">结论：排版上完全放得下，真正的取舍不在「能不能」，而在「少一行是否更顺手」——失去 F 行与方向键，等于把所有快捷键退回给功能层和手势；换来的是更大的触控面和更低的误触率。</p>
+
+  <footer>
+    键位按 Bluke 极简布局（无 F 行、无导航键、无方向键簇）绘制；尺寸由 136 × 60 mm 屏幅与 15 列推算，为估算值。<br>
+    绘图比例 1 mm = 7 px。
+  </footer>
+
+</div>
+
+<script>
+(function(){
+  var MM = 7, U = 6 * MM, UW = 15, UH = 5;
+  var kb = document.getElementById("kb");
+  kb.style.left = (0.6*MM) + "px";
+  kb.style.top  = (9*MM) + "px";
+  kb.style.width  = (UW*U) + "px";
+  kb.style.height = (UH*U) + "px";
+
+  var pad = document.getElementById("pad");
+  pad.style.left = (0.6*MM + 90*MM + 2.4*MM) + "px";
+  pad.style.top  = (9*MM) + "px";
+  pad.style.width = (40*MM) + "px";
+
+  var GAP = Math.max(1, Math.round(U*0.045));
+  var ROWS = [];
+  function K(x,y,w,h,label,kind){
+    ROWS.push({x:x,y:y,w:w,h:h,t:label,kind:kind||""});
+  }
+
+  /* 第 1 行：Esc + 1–0 + - = \ ` */
+  K(0,0,1,1,"Esc","ac");
+  var D = ["1","2","3","4","5","6","7","8","9","0"];
+  var DS = ["!","@","#","$","%","^","&","*","(",")"];
+  for(var i=0;i<10;i++){ K(1+i,0,1,1,D[i],"",""); }
+  K(11,0,1,1,"-"); K(12,0,1,1,"="); K(13,0,1,1,"\\"); K(14,0,1,1,"`","","");
+
+  /* 第 2 行：Tab + q..p + [ ] + Backspace */
+  K(0,1,1.5,1,"Tab","fn");
+  var Q = "qwertyuiop";
+  for(var q=0;q<10;q++){ K(1.5+q,1,1,1,Q.charAt(q)); }
+  K(11.5,1,1,1,"["); K(12.5,1,1,1,"]");
+  K(13.5,1,1.5,1,"Backspace","fn");
+
+  /* 第 3 行：Ctrl + a..l + ; ' + Enter */
+  K(0,2,1.5,1,"Ctrl","fn");
+  var A = "asdfghjkl";
+  for(var a=0;a<9;a++){ K(1.5+a,2,1,1,A.charAt(a)); }
+  K(10.5,2,1,1,";"); K(11.5,2,1,1,"'");
+  K(12.5,2,2.5,1,"Enter","ac");
+
+  /* 第 4 行：Shift + z..m + , . / + Shift + Fn */
+  K(0,3,2.25,1,"Shift","fn");
+  var Z = "zxcvbnm";
+  for(var z=0;z<7;z++){ K(2.25+z,3,1,1,Z.charAt(z)); }
+  K(9.25,3,1,1,","); K(10.25,3,1,1,"."); K(11.25,3,1,1,"/");
+  K(12.25,3,1.75,1,"Shift","fn");
+  K(14,3,1,1,"Fn","fn");
+
+  /* 第 5 行：Alt Win Space Win Alt，两侧留空 */
+  K(1.25,4,1.5,1,"Alt","fn"); K(2.75,4,1.5,1,"Win","fn");
+  K(4.25,4,6.5,1,"","");
+  K(10.75,4,1.5,1,"Win","fn"); K(12.25,4,1.5,1,"Alt","fn");
+
+  ROWS.forEach(function(d){
+    var el = document.createElement("div");
+    el.className = "k" + (d.kind ? " " + d.kind : "");
+    el.style.left = (d.x*U + GAP) + "px";
+    el.style.top  = (d.y*U + GAP) + "px";
+    el.style.width  = (d.w*U - GAP*2) + "px";
+    el.style.height = (d.h*U - GAP*2) + "px";
+    if(d.t){
+      var t = document.createElement("div");
+      t.className = "t" + (d.t.length > 2 ? " sm" : "");
+      t.textContent = d.t;
+      /* 按实际宽度收字号，避免长词被裁 */
+      var avail = d.w*U - GAP*2 - 4;
+      var fs = Math.min(U*0.30, avail/(Math.max(1,d.t.length)*0.60));
+      t.style.fontSize = fs.toFixed(1) + "px";
+      el.appendChild(t);
+    }
+    kb.appendChild(el);
+  });
+})();
+</script>
+</body>
+</html>

@@ -19,6 +19,7 @@ class MainActivity : FlutterActivity() {
     private var pendingSpeech: MethodChannel.Result? = null
     private var pendingLocale: String? = null
     private var recognizer: SpeechRecognizer? = null
+    private var btHid: BluetoothHidController? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        btHid = BluetoothHidController(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     private fun recognizerIntent(localeTag: String?): Intent =
@@ -162,6 +164,7 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        btHid?.onRequestPermissionsResult(requestCode, grantResults)
         if (requestCode != REQ_MIC) return
         val pending = pendingSpeech ?: return
         pendingSpeech = null
@@ -175,6 +178,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        btHid?.dispose()
+        btHid = null
         try {
             recognizer?.destroy()
         } catch (_: Exception) {

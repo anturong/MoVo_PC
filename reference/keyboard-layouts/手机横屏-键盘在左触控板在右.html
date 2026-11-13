@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>手机横屏：键盘在左，触控板在右</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%230d1014'/%3E%3Crect x='5' y='7' width='22' height='12' rx='2' fill='%232c3138'/%3E%3Crect x='5' y='21' width='22' height='5' rx='1.5' fill='%232c3138'/%3E%3Ccircle cx='16' cy='14' r='2.6' fill='%23e2231a'/%3E%3C/svg%3E">
+<style>
+:root{
+  --paper:#0d1014;
+  --panel:#151919;
+  --key:#2c3138;
+  --key-hi:#3c424b;
+  --line:rgba(255,255,255,.09);
+  --red:#e2231a;
+  --text:#e7eaed;
+  --sub:#98a0a8;
+  --mm:7px;
+}
+*{box-sizing:border-box}
+body{
+  margin:0;background:var(--paper);color:var(--text);
+  font-family:"Segoe UI Variable Text","Segoe UI",system-ui,"Microsoft YaHei",sans-serif;
+  font-size:16px;line-height:1.65;-webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1000px;margin:0 auto;padding:0 20px 72px}
+
+.head{padding:44px 0 22px;border-bottom:1px solid var(--line)}
+.kicker{font-size:13px;letter-spacing:.1em;color:var(--sub);margin:0 0 14px}
+.kicker b{color:var(--red);font-weight:600;letter-spacing:0}
+h1{font-size:clamp(26px,4.4vw,40px);line-height:1.24;letter-spacing:-.01em;margin:0 0 16px;font-weight:600}
+.lede{margin:0;max-width:62ch;color:#c3c9cf;font-size:15.5px}
+.meta{margin:14px 0 0;font-size:13px;color:var(--sub)}
+.meta span::before{content:"·";margin:0 9px;color:#4c545c}
+.meta span:first-child::before{content:"";margin:0}
+
+h2{font-size:20px;margin:0;font-weight:600;letter-spacing:.01em}
+.figbar{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:52px 0 6px;flex-wrap:wrap}
+.hint{font-size:13.5px;color:var(--sub);margin:0 0 14px}
+.ctrls{display:flex;gap:8px;flex-wrap:wrap}
+.btn{
+  font:inherit;font-size:13px;padding:7px 13px;border-radius:3px;cursor:pointer;
+  background:#1d2226;color:#cdd3d9;border:1px solid rgba(255,255,255,.14);
+  transition:background .15s,border-color .15s,color .15s;
+}
+.btn:hover{background:#252b30;color:#fff}
+.btn[aria-pressed="true"]{border-color:rgba(226,35,26,.7);color:#fff;background:#241a1a}
+.btn:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+
+.phonewrap{overflow-x:auto;overflow-y:hidden;padding:4px 0 10px}
+.phone{
+  position:relative;width:calc(136 * var(--mm));height:calc(60 * var(--mm));
+  margin:0 auto;background:#05080b;border-radius:calc(3.4 * var(--mm));
+  box-shadow:0 22px 48px -24px rgba(0,0,0,.95),inset 0 1px 0 rgba(255,255,255,.06),
+             0 0 0 1px rgba(255,255,255,.07);
+}
+.screen{
+  position:absolute;inset:calc(1.2 * var(--mm));
+  border-radius:calc(2.4 * var(--mm));background:#0f1216;overflow:hidden;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.05);
+}
+.notch{
+  position:absolute;left:calc(-1.6 * var(--mm));top:50%;transform:translateY(-50%);
+  width:calc(3.2 * var(--mm));height:calc(24 * var(--mm));border-radius:calc(2 * var(--mm));
+  background:#05080b;z-index:3;
+}
+
+/* 键盘块 */
+.stage{position:absolute;left:calc(.8 * var(--mm));top:calc(.8 * var(--mm));}
+.key{
+  position:absolute;background:var(--key);border-radius:calc(.7 * var(--mm));
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  overflow:hidden;cursor:default;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.09),inset 0 -1px 0 rgba(0,0,0,.45);
+  transition:background .1s;
+}
+.key:hover{background:var(--key-hi);box-shadow:inset 0 0 0 1px rgba(226,35,26,.65)}
+.key .lg{font-size:9px;line-height:1.1;color:#dfe4e9;white-space:nowrap}
+.key .sb{font-size:calc(1.45 * var(--mm));line-height:1.15;color:#8e98a2;white-space:nowrap;display:none}
+.phone.sublab .key .sb{display:block}
+
+/* 右侧触控板列 */
+.side{position:absolute;left:calc(95.8 * var(--mm));top:calc(.8 * var(--mm));width:calc(37 * var(--mm))}
+.padbtns{display:flex;gap:calc(.6 * var(--mm));height:calc(3.4 * var(--mm));margin-bottom:calc(1 * var(--mm))}
+.padbtn{flex:1;background:#333941;border-radius:calc(.6 * var(--mm));box-shadow:inset 0 1px 0 rgba(255,255,255,.1)}
+.pad{
+  height:calc(32 * var(--mm));background:#1b2025;
+  border:1px solid rgba(255,255,255,.13);border-radius:calc(1.6 * var(--mm));
+  position:relative;box-shadow:inset 0 2px 10px rgba(0,0,0,.6);
+}
+.pad::before{
+  content:"";position:absolute;inset:calc(1.2 * var(--mm));
+  border:1px dashed rgba(255,255,255,.13);border-radius:calc(1 * var(--mm));
+}
+.padtag{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  font-size:calc(1.9 * var(--mm));color:#7d868f;letter-spacing:.02em;white-space:nowrap;
+}
+.sidegr{font-size:calc(1.65 * var(--mm));line-height:1.5;color:#7d868f;margin-top:calc(2 * var(--mm))}
+.sidegr b{color:#b9c1c9;font-weight:600}
+
+/* 模式条 */
+.modes{
+  position:absolute;left:calc(.8 * var(--mm));top:calc(38.8 * var(--mm));
+  width:calc(90 * var(--mm));display:flex;gap:calc(1 * var(--mm));
+}
+.mode{
+  flex:1;height:calc(6 * var(--mm));display:flex;align-items:center;justify-content:center;
+  border:1px solid rgba(255,255,255,.12);border-radius:calc(.8 * var(--mm));
+  font-size:calc(1.9 * var(--mm));color:#9aa3ac;background:#171c21;
+}
+.mode.on{border-color:rgba(226,35,26,.65);color:#fff;background:#231a1a}
+
+.phonesub{
+  position:absolute;left:calc(.8 * var(--mm));top:calc(46.8 * var(--mm));
+  width:calc(90 * var(--mm));font-size:calc(1.65 * var(--mm));line-height:1.55;color:#78828b;
+}
+
+/* 标尺 */
+.ruler{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .15s}
+.phone.ruler-on .ruler{opacity:1}
+.tick{position:absolute;background:rgba(226,35,26,.55)}
+.tick.x{width:1px;top:0;height:100%}
+.tick.y{height:1px;left:0;width:100%}
+.ticklab{position:absolute;font-size:calc(1.5 * var(--mm));color:#f4574c;transform:translate(-50%,0);white-space:nowrap}
+
+.readout{
+  margin-top:16px;display:flex;gap:14px;align-items:baseline;flex-wrap:wrap;
+  border:1px solid var(--line);border-left:3px solid var(--red);background:var(--panel);
+  padding:12px 16px;border-radius:2px;min-height:58px;
+}
+.readout .rk{font-size:14px;font-weight:600;white-space:nowrap}
+.readout .rv{font-size:13.5px;color:#b9c0c6;flex:1;min-width:220px}
+
+.ledger{margin-top:56px;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:24px}
+.rows{margin-top:14px}
+.rowline{display:flex;justify-content:space-between;gap:18px;padding:11px 0;border-bottom:1px dashed rgba(255,255,255,.08);font-size:14px}
+.rowline span{color:#aeb6be}
+.rowline b{color:#fff;font-weight:600;white-space:nowrap}
+.ledger p{margin:16px 0 0;font-size:13.5px;color:var(--sub);line-height:1.8}
+
+.diffs{margin-top:56px}
+.dgrid{margin-top:8px;display:grid;grid-template-columns:1fr;gap:2px 40px;align-items:start}
+.card{border-top:1px solid var(--line);padding:16px 0 22px}
+.card h3{margin:0 0 8px;font-size:15.5px;font-weight:600;letter-spacing:.01em}
+.card p{margin:0;font-size:14px;color:#b3bbc3;line-height:1.78}
+
+footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);font-size:12.5px;color:var(--sub);line-height:1.85}
+
+@media (min-width:760px){
+  .dgrid{grid-template-columns:1fr 1fr}
+}
+@media (max-width:620px){
+  .wrap{padding:0 14px 56px}
+  .ledger{padding:18px 14px}
+  .rowline{font-size:13px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="head">
+    <p class="kicker">IBM / 联想 <b>ThinkPad</b> · 手机横屏排布推演</p>
+    <h1>键盘在左，触控板在右<br>一屏塞进 136 × 60 mm</h1>
+    <p class="lede">手机横屏的可视面积只有 136 × 60 mm 左右。要在这块面积里同时放下 84 键和一块能滑动光标的触控板，只能纵向切两列：左边 90 mm 给键盘，右边 37 mm 给触控板。代价是键距被压到 6 mm——能按准，但键帽上只放得下一个字符。</p>
+    <p class="meta"><span>US 布局 T14 / L14 / P14s</span><span>绘图比例 1 mm = 7 px</span><span>标识尺寸为估算值</span></p>
+  </header>
+
+  <section class="fig" aria-label="手机横屏排布">
+    <div class="figbar">
+      <h2>横屏一屏的排法</h2>
+      <div class="ctrls">
+        <button class="btn" id="btnSub" type="button" aria-pressed="false">显示键帽副字符</button>
+        <button class="btn" id="btnRuler" type="button" aria-pressed="false">显示毫米标尺</button>
+      </div>
+    </div>
+    <p class="hint">左列 84 键按 6 mm 键距等距排；右列自上而下是触控板三键、触控面、手势提示。鼠标移到键帽上，下方说明条会给出它在 ThinkPad 上的对应位置。</p>
+
+    <div class="phonewrap">
+      <div class="phone" id="phone">
+        <div class="screen">
+          <div class="notch" aria-hidden="true"></div>
+          <div class="stage" id="stage" aria-label="键盘区"></div>
+
+          <div class="side">
+            <div class="padbtns" aria-hidden="true">
+              <div class="padbtn"></div><div class="padbtn"></div><div class="padbtn"></div>
+            </div>
+            <div class="pad"><div class="padtag">触控面 37 × 32 mm</div></div>
+            <div class="sidegr"><b>三键</b>在触控面上方，拇指自然落在键上<br><b>双指滑动</b>滚动，<b>三指轻扫</b>切任务</div>
+          </div>
+
+          <div class="modes" aria-hidden="true">
+            <div class="mode on">键盘</div><div class="mode">触控板</div><div class="mode">手柄</div>
+          </div>
+
+          <div class="phonesub" aria-hidden="true">键盘与触控板同屏，模式条只切换右列面板，不整页替换。</div>
+
+          <div class="ruler" id="ruler" aria-hidden="true"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="readout">
+      <div class="rk" id="rk">键位说明</div>
+      <div class="rv" id="rv">把鼠标移到左侧任意键帽上，这里显示它在 ThinkPad 上的位置；键帽太小认不出时，用这根说明条。</div>
+    </div>
+  </section>
+
+  <section class="ledger" aria-label="尺寸核算">
+    <h2>这 60 mm 是怎么分掉的</h2>
+    <div class="rows">
+      <div class="rowline"><span>手机横屏可视（6.3 吋 19.5:9，去边框与刘海）</span><b>≈ 136 × 60 mm</b></div>
+      <div class="rowline"><span>右侧触控板列（三键 + 触控面 + 手势提示）</span><b>≈ 37 mm</b></div>
+      <div class="rowline"><span>中间留缝，避免拇指划到键盘最右列</span><b>≈ 6 mm</b></div>
+      <div class="rowline"><span>留给键盘的宽度：136 − 37 − 6 − 3（两侧留白）</span><b>≈ 90 mm</b></div>
+      <div class="rowline"><span>键盘 15 列等分后的键距 u</span><b>≈ 6.0 mm</b></div>
+      <div class="rowline"><span>扣掉键缝后的键帽边长</span><b>≈ 5.6 mm</b></div>
+      <div class="rowline"><span>两行字符清晰可读所需的最小键帽高度</span><b>≈ 7.5 mm</b></div>
+    </div>
+    <p>最后三行是矛盾所在：触控板要 37 mm，键盘就要从 9.3 mm 键距退到 6 mm；6 mm 键距下键帽只有 5.6 mm，而双行字符至少需要 7.5 mm 才读得清。所以这一屏只能是「主字符键盘」——数字行的 <b>!</b> <b>@</b> <b>#</b> 这类上档符号让位给长按 Shift，符号靠软键盘补。</p>
+  </section>
+
+  <section class="diffs" aria-label="取舍">
+    <h2>四处取舍，每一处都有代价</h2>
+    <div class="dgrid">
+      <div class="card">
+        <h3>触控板为什么放在右边</h3>
+        <p>横屏握持时右手拇指的活动区在右下角，触控面落在那里，滑动行程才够。放左边会被左掌根压住边缘，误触率明显更高；也因此键盘最右一列要和触控板之间留 6 mm 缝。</p>
+      </div>
+      <div class="card">
+        <h3>为什么键盘只能 6 mm 键距</h3>
+        <p>15 列的硬布局决定了：键距 × 15 就是键盘宽度。要让触控板拿到 37 mm，键盘最多 90 mm，除下来正好 6 mm。再想加宽键距，就只能砍列——砍掉方向键那一组的 2.5u。</p>
+      </div>
+      <div class="card">
+        <h3>副字符去哪了</h3>
+        <p>5.6 mm 的键帽上排两行字号不足 4 pt，实测比不显示更糟。所以默认只印主字符，副字符靠长按取。打开右上角「显示键帽副字符」可以看到它挤成什么样——那正是这一屏装不下两行的证据。</p>
+      </div>
+      <div class="card">
+        <h3>还剩的空间给了什么</h3>
+        <p>键盘高度 6u 只有 36 mm，60 mm 里剩下的 20 mm 给了模式条和提示行：键盘 / 触控板 / 手柄三段切换只换右列面板，不整页替换，避免每次切模式都重新找键位。</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    键位按 ThinkPad T14 / L14 / P14s 的 US 六行布局绘制，共 84 键；F9–F12 键帽图标随机型与驱动不同，此处只标位置。<br>
+    尺寸为按 15u × 6u 与 136 × 60 mm 屏幅推算的估算值，用于比较排布方案，不对应任一具体机型的实测数据。
+  </footer>
+
+</div>
+
+<script>
+(function(){
+  var MM = 7;              // 1 mm 对应的像素
+  var U  = 6 * MM;         // 键距 6 mm
+  var UW = 15, UH = 6;     // 15u × 6u
+
+  var stage = document.getElementById("stage");
+  stage.style.width  = (UW*U) + "px";
+  stage.style.height = (UH*U) + "px";
+
+  var KEYS = [];
+  function K(x,y,w,h,lg,sb,note){
+    KEYS.push({x:x,y:y,w:w,h:h,lg:lg,sb:sb||"",note:note||""});
+  }
+
+  /* 第 1 行：Esc + F1–F12 + 导航四键 */
+  K(0,0,1,1,"Esc","FnLock","左上角；FnLock 表示 Esc 带 Fn 锁定功能。");
+  var FN = ["静音","音量−","音量+","麦克风","亮度−","亮度+","投影","无线","","","",""];
+  for(var i=0;i<12;i++){
+    K(1+i*0.9,0,0.9,1,"F"+(i+1),"",(i<8? ("Fn 层热键：" + FN[i]) : "图标含义随机型与驱动不同，只标位置。"));
+  }
+  K(11.8,0,0.8,1,"Home","","紧贴 F12 右侧，而不是右侧竖排——这是 ThinkPad 的标志性排法。");
+  K(12.6,0,0.8,1,"End","","同样上顶到 F 行。");
+  K(13.4,0,0.8,1,"Insert","","在上顶行里，笔记本上很少见的位置。");
+  K(14.2,0,0.8,1,"Delete","","导航四键的最右一格，手指从 F12 顺势右移即可。");
+
+  /* 第 2 行 */
+  K(0,1,1,1,"`","~","反引号兼波浪号。");
+  for(var d=0;d<10;d++){
+    K(1+d,1,1,1,String((d+1)%10),"","数字行；上档符号在本屏不显示。");
+  }
+  K(11,1,1,1,"-","_","减号。");
+  K(12,1,1,1,"=","+","等号。");
+  K(13,1,2,1,"Backspace","","两格宽；手机上退格是最常用的键之一。");
+
+  /* 第 3 行 */
+  K(0,2,1.5,1,"Tab","","一格半；制表与焦点切换。");
+  var QW = "QWERTYUIOP";
+  for(var q=0;q<10;q++){ K(1.5+q,2,1,1,QW.charAt(q),"","主键区第一排字母。"); }
+  K(11.5,2,1,1,"[","{","左方括号。");
+  K(12.5,2,1,1,"]","}","右方括号。");
+  K(13.5,2,1.5,1,"\\","|","反斜杠，一格半宽。");
+
+  /* 第 4 行 */
+  K(0,3,1.75,1,"Caps","","大写锁定，1.75 格。");
+  var AS = "ASDFGHJKL";
+  for(var a=0;a<9;a++){ K(1.75+a,3,1,1,AS.charAt(a),"","字母区中排；G 与 H 之间是 TrackPoint 的位置。"); }
+  K(10.75,3,1,1,";",";","分号。");
+  K(11.75,3,1,1,"'","\"","单引号键。");
+  K(12.75,3,2.25,1,"Enter","","回车，2.25 格。");
+
+  /* 第 5 行 */
+  K(0,4,2.25,1,"Shift","","左 Shift，2.25 格；左下角是 Fn 而不是它。");
+  var ZX = "ZXCVBNM";
+  for(var z=0;z<7;z++){ K(2.25+z,4,1,1,ZX.charAt(z),"","字母区下排。"); }
+  K(9.25,4,1,1,",","<","逗号。");
+  K(10.25,4,1,1,".",">","句点。");
+  K(11.25,4,1,1,"/","?","斜杠。");
+  K(12.25,4,2.75,1,"Shift","","右 Shift，2.75 格，是全键盘里最宽的功能键。");
+
+  /* 第 6 行 */
+  K(0,5,1,1,"Fn","","最左下角是 Fn 而不是 Ctrl——老 ThinkPad 用户习惯的位置。");
+  K(1,5,1,1,"Ctrl","","紧贴 Fn 右侧，因此 Ctrl 比常见布局向内挪了一格。");
+  K(2,5,1,1,"Win","","Windows 键夹在 Ctrl 与 Alt 之间。");
+  K(3,5,1,1,"Alt","","空格左侧的 Alt。");
+  K(4,5,5.5,1,"Space","","空格键 5.5 格，是全键盘最宽的一格。");
+  K(9.5,5,1,1,"Alt","","空格右侧的 Alt。");
+  K(10.5,5,1,1,"PrtSc","","夹在 Alt 和 Ctrl 之间——截图键放在右手拇指够得到的位置。");
+  K(11.5,5,1,1,"Ctrl","","右下角 Ctrl。");
+  K(12.5,5,0.8333,0.5,"PgUp","","半高键，压在 ← 上方。");
+  K(13.3333,5,0.8333,0.5,"↑","","半高上方向键。");
+  K(14.1667,5,0.8333,0.5,"PgDn","","半高键，压在 → 上方。");
+  K(12.5,5.5,0.8333,0.5,"←","","半高左方向键。");
+  K(13.3333,5.5,0.8333,0.5,"↓","","半高下方向键。");
+  K(14.1667,5.5,0.8333,0.5,"→","","半高右方向键；方向区在这 2.5u 宽里叠成 3×2。");
+
+  /* 渲染键帽 */
+  var GAP = Math.max(1, Math.round(U*0.08));
+  var nodes = [];
+  KEYS.forEach(function(d){
+    var el = document.createElement("div");
+    el.className = "key";
+    el.style.left = (d.x*U + GAP/2) + "px";
+    el.style.top  = (d.y*U + GAP/2) + "px";
+    el.style.width  = (d.w*U - GAP) + "px";
+    el.style.height = (d.h*U - GAP) + "px";
+    var lg = document.createElement("div");
+    lg.className = "lg";
+    lg.textContent = d.lg;
+    var sb = document.createElement("div");
+    sb.className = "sb";
+    sb.textContent = d.sb;
+    el.appendChild(lg); el.appendChild(sb);
+    if(d.sb){ el.appendChild(sb); }
+    /* 窄键自适应字号，避免文字被键帽裁掉 */
+    if(d.lg){
+      var avail = d.w*U - GAP - 3;
+      var fs = Math.min(U*0.4, d.h*U*0.34, avail/(Math.max(1,d.lg.length)*0.62));
+      if(fs < 6) fs = 6;
+      lg.style.fontSize = fs.toFixed(1) + "px";
+    }
+    el._k = d; el._lg = lg;
+    stage.appendChild(el);
+    nodes.push(el);
+
+    el.addEventListener("mouseenter", function(){ show(d, el); });
+    el.addEventListener("click", function(){ show(d, el); });
+  });
+  nodes.forEach(function(el){
+    el.addEventListener("mouseleave", function(){ rest(); });
+  });
+
+  var rk = document.getElementById("rk"), rv = document.getElementById("rv");
+  var baseRk = rk.textContent, baseRv = rv.textContent;
+  function show(d, el){
+    rk.textContent = d.lg + (d.sb ? (" / " + d.sb) : "");
+    rv.textContent = d.note || "这一格在 ThinkPad 上的对应位置。";
+  }
+  function rest(){ rk.textContent = baseRk; rv.textContent = baseRv; }
+
+  /* 按钮：显示副字符 */
+  var phone = document.getElementById("phone");
+  var btnSub = document.getElementById("btnSub");
+  btnSub.addEventListener("click", function(){
+    var on = btnSub.getAttribute("aria-pressed") === "true";
+    btnSub.setAttribute("aria-pressed", String(!on));
+    phone.classList.toggle("sublab", !on);
+    btnSub.textContent = on ? "显示键帽副字符" : "恢复单字符";
+    rv.textContent = on
+      ? baseRv
+      : "现在每个键帽上挤进了两行字符：这正是 5.6 mm 键帽装不下双行标注的证据。";
+    rk.textContent = on ? baseRk : "副字符已强行显示";
+  });
+
+  /* 按钮：毫米标尺 */
+  var btnRuler = document.getElementById("btnRuler");
+  btnRuler.addEventListener("click", function(){
+    var on = btnRuler.getAttribute("aria-pressed") === "true";
+    btnRuler.setAttribute("aria-pressed", String(!on));
+    phone.classList.toggle("ruler-on", !on);
+    btnRuler.textContent = on ? "显示毫米标尺" : "隐藏毫米标尺";
+  });
+
+  /* 生成标尺：横向每 10 mm 一条，纵向每 10 mm 一条 */
+  var ruler = document.getElementById("ruler");
+  for(var mm=0; mm<=136; mm+=10){
+    var t = document.createElement("div");
+    t.className = "tick x";
+    t.style.left = (mm*MM) + "px";
+    ruler.appendChild(t);
+    if(mm % 20 === 0){
+      var lab = document.createElement("div");
+      lab.className = "ticklab";
+      if(mm === 0){ lab.style.left = "3px"; lab.style.transform = "none"; }
+      else { lab.style.left = (mm*MM) + "px"; }
+      lab.style.bottom = "4px";
+      lab.textContent = mm;
+      ruler.appendChild(lab);
+    }
+  }
+  for(var my=10; my<60; my+=10){
+    var ty = document.createElement("div");
+    ty.className = "tick y";
+    ty.style.top = (my*MM) + "px";
+    ruler.appendChild(ty);
+  }
+})();
+</script>
+</body>
+</html>
