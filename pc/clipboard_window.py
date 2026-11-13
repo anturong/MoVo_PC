@@ -20,6 +20,8 @@
 
 import os
 import sys
+import time
+import traceback
 from datetime import datetime
 
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QMimeData,
@@ -67,14 +69,14 @@ def _mix(c1, c2, t):
 
 
 def _drag_log(msg):
-    """拖放结果落盘，便于真机定位是没启动还是被目标拒绝。"""
+    """拖放 / 启动 / 异常全部落盘，避免"窗口突然没了"只能靠猜。"""
     try:
         d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                          "MoVo PC", "logs")
         os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, "clipboard_drag.log"), "a",
+        with open(os.path.join(d, "clip.log"), "a",
                   encoding="utf-8") as f:
-            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} [{os.getpid()}] {msg}\n")
     except Exception:
         pass
 
@@ -210,7 +212,10 @@ class HistoryRow(QFrame):
             self._on_drag_state(False)
         _drag_log(f"exec={result} chars={len(self.text)} "
                   f"formats={','.join(mime.formats())}")
-        self._handle_drop_result(result)
+        try:
+            self._handle_drop_result(result)
+        except Exception:
+            _drag_log("兜底粘贴异常:\n" + traceback.format_exc())
 
     def _handle_drop_result(self, result):
         """目标没吃下拖放时兜底：写剪贴板 + 直接把 Ctrl+V 打进落点窗口。
@@ -544,15 +549,48 @@ def _acquire_single_instance():
         return True
 
 
+def _prune_clip_log(days=30):
+    """剪贴板日志同样只留 30 天。"""
+    try:
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                         "MoVo PC", "logs")
+        path = os.path.join(d, "clip.log")
+        if not os.path.exists(path):
+            return
+        cutoff = datetime.fromtimestamp(
+            time.time() - days * 86400).strftime("%Y-%m-%d")
+        with open(path, encoding="utf-8", errors="replace") as f:
+            keep = [ln for ln in f if ln[:10] >= cutoff]
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def main():
+    _prune_clip_log()
+    _drag_log("剪贴板窗口进程启动")
     if not _acquire_single_instance():
+        _drag_log("已有窗口实例在跑（单实例锁被占），本进程退出")
         return 0
-    app = QApplication(sys.argv)
-    app.setQuitOnLastWindowClosed(True)
-    app.setFont(QFont(FONT_UI, 9))
-    win = ClipWindow()
-    win.show()
-    return app.exec()
+
+    sys.excepthook = lambda t, v, tb: _drag_log(
+        "未捕获异常:\n" + "".join(traceback.format_exception(t, v, tb)))
+    try:
+        app = QApplication(sys.argv)
+        app.setQuitOnLastWindowClosed(True)
+        app.setFont(QFont(FONT_UI, 9))
+        win = ClipWindow()
+        win.show()
+        _drag_log("窗口已显示，进入事件循环")
+        code = app.exec()
+        _drag_log(f"事件循环结束 code={code}")
+        return code
+    except BaseException:
+        _drag_log("主流程异常:\n" + traceback.format_exc())
+        raise
 
 
 if __name__ == "__main__":

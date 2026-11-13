@@ -65,3 +65,8 @@ pc/models/
 # PyInstaller 输出目录（按版本另开目录，避免删旧的 dist）
 pc/dist1266/
 pc/dist*/
+
+# PyInstaller 版本化输出目录
+pc/dist1267/
+pc/dist1268/
+pc/dist1269/

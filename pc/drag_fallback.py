@@ -96,9 +96,15 @@ class _KEYBDINPUT(ctypes.Structure):
                 ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
 
 
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+
 class _INPUT(ctypes.Structure):
     class _U(ctypes.Union):
-        _fields_ = [("ki", _KEYBDINPUT)]
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
 
     _anonymous_ = ("u",)
     _fields_ = [("type", wintypes.DWORD), ("u", _U)]
@@ -255,6 +261,25 @@ def _send_wm_paste(hwnd):
     return bool(ok)
 
 
+def _click_real():
+    """在当前光标位置发一次真实左键点击。
+
+    PostMessage 的假点击只能挪插入符，不会让编辑框拿到键盘焦点；
+    真点击才会——之后 WM_PASTE / Ctrl+V 才进得去字。
+    """
+    for flags in (0x0002, 0x0004):          # LEFTDOWN / LEFTUP
+        ev = _INPUT(type=0)                 # INPUT_MOUSE
+        ev.mi.dx = 0
+        ev.mi.dy = 0
+        ev.mi.mouseData = 0
+        ev.mi.dwFlags = flags
+        ev.mi.time = 0
+        ev.mi.dwExtraInfo = 0
+        arr = (_INPUT * 1)(ev)
+        user32.SendInput(1, arr, ctypes.sizeof(_INPUT))
+        time.sleep(0.05)
+
+
 def _send_ctrl_v():
     seq = []
     for vk, up in ((VK_CONTROL, False), (VK_V, False),
@@ -373,8 +398,9 @@ def paste_into(hwnd, own_hwnds=(), text=None):
         _t(f"fg1={int(forced)}")
         if forced:
             time.sleep(0.12)
-            # 先用落点那一下把插入符定到用户松手的位置（否则多行文本会贴到开头）
-            _click_in(edit)
+            # 先用落点那一下把插入符定到用户松手的位置（否则多行文本会贴到开头）。
+            # 用真点击：假点击不给键盘焦点，后面的 WM_PASTE / Ctrl+V 全都会被吞。
+            _click_real()
             if text is not None:
                 set_clipboard_text(text)
             _send_wm_paste(edit)

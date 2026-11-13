@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 import threading
+import time
+import traceback
 
 import pystray
 from PIL import Image, ImageDraw, ImageOps
@@ -22,11 +24,51 @@ APP_DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) \
 _USER_DATA = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                           "MoVo PC")
 LOG_FILE = os.path.join(_USER_DATA, "logs", "server.log")
+APP_LOG_FILE = os.path.join(_USER_DATA, "logs", "app.log")
+
+
+LOG_KEEP_DAYS = 30
+
+
+def _prune_logs(days=LOG_KEEP_DAYS):
+    """启动时清掉超过保留期的日志行（默认 30 天）。
+
+    行首是 "YYYY-MM-DD"，按字符串比较即可，不用解析时间。
+    """
+    cutoff = time.strftime("%Y-%m-%d",
+                           time.localtime(time.time() - days * 86400))
+    logdir = os.path.join(_USER_DATA, "logs")
+    for name in ("app.log", "clip.log", "clipboard_drag.log", "server.log"):
+        path = os.path.join(logdir, name)
+        try:
+            if not os.path.exists(path):
+                continue
+            with open(path, encoding="utf-8", errors="replace") as f:
+                keep = [ln for ln in f if ln[:10] >= cutoff]
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.writelines(keep)
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+
+def applog(msg):
+    """启动/退出/异常都记一行，排查"托盘突然没了"这种看不见的问题。"""
+    try:
+        os.makedirs(os.path.dirname(APP_LOG_FILE), exist_ok=True)
+        line = "%s [pid %d] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
+                                      os.getpid(), msg)
+        with open(APP_LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
 # PyInstaller 打包后资源在 _internal（sys._MEIPASS），源码运行在 pc/ 目录
 ICON_FILE = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(
     os.path.abspath(__file__))), "app_new.ico")
 # 安装器（Inno Setup）靠这个命名互斥量检测运行中的旧版本
 MUTEX_NAME = "MoVoPC-Mutex"
+APP_VERSION = "1.26.8"
 
 
 def _create_app_mutex():
@@ -420,7 +462,9 @@ class TrayApp:
         self.icon.stop()
 
     def run(self):
+        applog("run(): 清理残留剪贴板进程")
         _kill_stale_clip_windows()
+        applog("run(): 启动 WSS 服务")
         self.server.start()
         # 首次运行预置 5 条功能说明（只写一次；放在拉起窗口之前，
         # 保证悬浮窗第一次加载就能看到，不用等 800ms 轮询）
@@ -431,15 +475,41 @@ class TrayApp:
         # 默认开启悬浮窗；用户手动关过（X 或托盘取消勾选）就记住，
         # 下次启动不再自动弹；手动勾回来则恢复默认开启。
         if ui_state.get_clip_auto_open():
+            applog("run(): 拉起剪贴板悬浮窗")
             self._start_clip_window()
-        self.icon.run()
+        applog("run(): 进入托盘消息循环")
+        try:
+            self.icon.run()
+        finally:
+            applog("run(): 托盘消息循环结束，主进程即将退出")
 
 
 if __name__ == "__main__":
     from multiprocessing import freeze_support
     freeze_support()  # 音频输出子进程（PyInstaller 冻结环境必需）
+    def _hook(exc_type, exc, tb):
+        applog("未捕获异常:\n" + "".join(traceback.format_exception(exc_type, exc, tb)))
+
+    sys.excepthook = _hook
+    try:
+        threading.excepthook = lambda a: applog(
+            "线程异常 " + str(a.thread) + ": " + "".join(
+                traceback.format_exception(a.exc_type, a.exc_value, a.exc_traceback)))
+    except Exception:
+        pass
+
+    _prune_logs()
     _mutex, _already = _create_app_mutex()
+    applog("启动 v%s  frozen=%s 已有实例=%s" % (
+        APP_VERSION, getattr(sys, "frozen", False), _already))
     if _already:
+        applog("检测到已有实例，提示后退出")
         _warn_already_running()
         sys.exit(0)
-    TrayApp().run()
+    try:
+        TrayApp().run()
+    except BaseException:
+        applog("主流程异常:\n" + traceback.format_exc())
+        raise
+    finally:
+        applog("main() 结束")
