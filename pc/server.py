@@ -187,6 +187,14 @@ class TextServer:
         self.on_log = on_log or (lambda _msg: None)
         self.on_status = on_status or (lambda _running: None)
         cfg = load_config()
+        # v1.26.1：本机旧端口 18888 一次性改回 18892（手机端保存的地址）。
+        # 只在没有迁移标记时执行；用户之后手动设别的端口不会再被覆盖。
+        if int(cfg.get("port", 0) or 0) == 18888 \
+                and not cfg.get("port_migrated_18892"):
+            cfg["port"] = 18892
+            cfg["port_migrated_18892"] = True
+            save_config(cfg)
+            self._log("🔌 端口已从 18888 恢复为 18892（与手机端一致）")
         if port:
             self.port = int(port)
         elif "port" in cfg:

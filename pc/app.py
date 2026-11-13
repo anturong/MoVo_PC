@@ -9,6 +9,8 @@ import threading
 import pystray
 from PIL import Image, ImageDraw, ImageOps
 
+import clip_history
+import ui_state
 import server as server_module
 import ui_theme as ui
 
@@ -128,14 +130,9 @@ class TrayApp:
     def _clip_proc_alive(self):
         return self._clip_proc is not None and self._clip_proc.poll() is None
 
-    def _toggle_clip_window(self, _icon=None, _item=None):
-        """菜单勾选 = 拉起独立 Qt 窗口；取消勾选 = 关掉它。"""
+    def _start_clip_window(self):
+        """拉起独立 Qt 悬浮窗；已在运行则什么都不做。"""
         if self._clip_proc_alive():
-            try:
-                self._clip_proc.terminate()
-            except Exception:
-                pass
-            self._clip_proc = None
             return
         if getattr(sys, "frozen", False):
             # 打包版：悬浮窗是独立的单文件 exe。主程序绝不 import PySide6，
@@ -151,6 +148,23 @@ class TrayApp:
                 args, cwd=APP_DIR, creationflags=flags)
         except Exception:
             self._clip_proc = None
+
+    def _stop_clip_window(self):
+        if self._clip_proc_alive():
+            try:
+                self._clip_proc.terminate()
+            except Exception:
+                pass
+        self._clip_proc = None
+
+    def _toggle_clip_window(self, _icon=None, _item=None):
+        """菜单勾选/取消 = 开/关，并记住用户这次选择作为下次启动的默认值。"""
+        if self._clip_proc_alive():
+            self._stop_clip_window()
+            ui_state.set_clip_auto_open(False)
+            return
+        ui_state.set_clip_auto_open(True)
+        self._start_clip_window()
 
     # ── 设置端口 ──────────────────────────────────────────────────────
 
@@ -370,6 +384,16 @@ class TrayApp:
 
     def run(self):
         self.server.start()
+        # 首次运行预置 5 条功能说明（只写一次；放在拉起窗口之前，
+        # 保证悬浮窗第一次加载就能看到，不用等 800ms 轮询）
+        try:
+            clip_history.seed_features_once()
+        except Exception:
+            pass
+        # 默认开启悬浮窗；用户手动关过（X 或托盘取消勾选）就记住，
+        # 下次启动不再自动弹；手动勾回来则恢复默认开启。
+        if ui_state.get_clip_auto_open():
+            self._start_clip_window()
         self.icon.run()
 
 

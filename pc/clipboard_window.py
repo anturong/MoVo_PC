@@ -6,26 +6,33 @@
 
 交互：
 - 按住条目拖到 Word / 浏览器 / 任意文本框：QDrag + text/plain，走 Windows
-  OLE 拖放，跨进程原生可用
+  OLE 拖放，跨进程原生可用（拖拽预览图 + 放宽 drop actions + 失败兜底复制）
 - 单击条目：写入系统剪贴板（顶部给出「已复制」反馈）
+- 鼠标中键滚轮：一屏固定 8 条，平滑滚动浏览全部 16 条历史
 - 拖标题栏移动窗口，位置自动记忆；点 × 关闭进程
 
 数据来自 clip_history.py 落盘的 JSON，每 800ms 轮询一次；服务进程写、
-本进程只读，互不干扰。
+本进程只读，互不干扰。窗口高度固定，不随历史条数增长。
 
 下一版毛玻璃：本窗口已用 WA_TranslucentBackground + 自绘圆角背景，
 只需在 _apply_acrylic() 里启用 DWM 亚克力即可，不必重做界面。
 """
 
+import os
 import sys
+from datetime import datetime
 
-from PySide6.QtCore import QMimeData, QPoint, QSettings, Qt, QTimer
+from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QMimeData,
+                            QPoint, QPropertyAnimation, QSettings, Qt,
+                            QTimer, QVariantAnimation)
 from PySide6.QtGui import (QColor, QCursor, QDrag, QFont, QFontMetrics,
-                           QPainter, QPen)
-from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
-                              QPushButton, QScrollArea, QVBoxLayout, QWidget)
+                           QPainter, QPen, QPixmap)
+from PySide6.QtWidgets import (QApplication, QFrame, QGraphicsOpacityEffect,
+                              QHBoxLayout, QLabel, QPushButton, QScrollArea,
+                              QVBoxLayout, QWidget)
 
-from clip_history import MAX_ITEMS, ClipHistory
+from clip_history import FEATURE_SOURCE, ClipHistory
+import ui_state
 
 # 与本版 PC 界面统一的设计 token
 BG = "#E80F1418"          # 窗口底（AARRGGBB，半透明）
@@ -42,23 +49,56 @@ FONT_MONO = "Consolas"
 
 WIDTH = 348
 ROW_H = 48
-MIN_H = 218
-MAX_H = 560
+ROW_STEP = ROW_H + 5
+VISIBLE_ROWS = 8          # 一屏固定 8 条，16 条靠滚轮浏览
+LIST_H = VISIBLE_ROWS * ROW_STEP   # 424：可视区恰好 8 行，绝不露半行
+FIXED_H = 38 + 26 + LIST_H
+SCROLL_MS = 250           # 滚轮缓动时长
+
+
+def _mix(c1, c2, t):
+    """QColor 线性插值，用于悬停/进入动效。"""
+    t = max(0.0, min(1.0, float(t)))
+    return QColor(round(c1.red() + (c2.red() - c1.red()) * t),
+                  round(c1.green() + (c2.green() - c1.green()) * t),
+                  round(c1.blue() + (c2.blue() - c1.blue()) * t),
+                  round(c1.alpha() + (c2.alpha() - c1.alpha()) * t))
+
+
+def _drag_log(msg):
+    """拖放结果落盘，便于真机定位是没启动还是被目标拒绝。"""
+    try:
+        d = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                         "MoVo PC", "logs")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "clipboard_drag.log"), "a",
+                  encoding="utf-8") as f:
+            f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {msg}\n")
+    except Exception:
+        pass
 
 
 class HistoryRow(QFrame):
     """一条历史记录：可单击复制，也可按住拖到其它程序。"""
 
-    def __init__(self, index, item, on_copy, parent=None):
+    def __init__(self, index, item, on_copy, on_drag_state, parent=None):
         super().__init__(parent)
         self.text = item.get("text", "")
+        self._is_feature = item.get("source") == FEATURE_SOURCE
         self._on_copy = on_copy
+        self._on_drag_state = on_drag_state
         self._drag_start = None
         self._dragged = False
-        self._hover = False
+        self._hover_t = 0.0
+        self._flash_t = 0.0
         self.setFixedHeight(ROW_H)
         self.setCursor(Qt.PointingHandCursor)
         self.setAttribute(Qt.WA_StyledBackground, False)
+
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(160)
+        self._hover_anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._hover_anim.valueChanged.connect(self._set_hover)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 5, 10, 5)
@@ -67,7 +107,9 @@ class HistoryRow(QFrame):
         num = QLabel(f"{index:02d}")
         num.setFixedWidth(22)
         num.setFont(QFont(FONT_MONO, 10))
-        num.setStyleSheet(f"color:{MUTED};background:transparent;")
+        num.setStyleSheet(
+            f"color:{ACCENT if self._is_feature else MUTED};"
+            "background:transparent;")
         lay.addWidget(num)
 
         col = QVBoxLayout()
@@ -96,22 +138,82 @@ class HistoryRow(QFrame):
         grip.setStyleSheet(f"color:{BORDER};background:transparent;")
         lay.addWidget(grip)
 
+    def _set_hover(self, value):
+        self._hover_t = float(value)
+        self.update()
+
+    def _set_flash(self, value):
+        self._flash_t = float(value)
+        self.update()
+
     def paintEvent(self, _event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        color = QColor(CARD_HOVER if self._hover else CARD)
-        p.setBrush(color)
-        p.setPen(QPen(QColor(ACCENT if self._hover else BORDER), 1))
+        p.setBrush(_mix(QColor(CARD), QColor(CARD_HOVER), self._hover_t))
+        glow = max(self._hover_t, self._flash_t)
+        # 预置的功能说明常驻一圈淡绿描边，与真实剪贴板一眼分开
+        if self._is_feature:
+            glow = max(glow, 0.35)
+        p.setPen(QPen(_mix(QColor(BORDER), QColor(ACCENT), glow), 1))
         p.drawRoundedRect(1, 1, self.width() - 2, self.height() - 2, 8, 8)
         p.end()
 
     def enterEvent(self, _event):
-        self._hover = True
-        self.update()
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(1.0)
+        self._hover_anim.start()
+        super().enterEvent(_event)
 
     def leaveEvent(self, _event):
-        self._hover = False
-        self.update()
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(0.0)
+        self._hover_anim.start()
+        super().leaveEvent(_event)
+
+    def _drag_pixmap(self):
+        """Windows OLE 拖放必须有可见拖拽图像，否则 DoDragDrop 常被目标忽略。"""
+        w, h = 214, 34
+        pm = QPixmap(w, h)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(QColor("#F0182128"))
+        p.setPen(QPen(QColor(ACCENT), 1))
+        p.drawRoundedRect(1, 1, w - 2, h - 2, 7, 7)
+        preview = QFontMetrics(QFont(FONT_UI, 9)).elidedText(
+            self.text.replace("\n", " ").strip()[:40] or "(空白)",
+            Qt.ElideRight, w - 24)
+        p.setFont(QFont(FONT_UI, 9))
+        p.setPen(QColor(TEXT))
+        p.drawText(12, 22, preview)
+        p.end()
+        return pm
+
+    def _start_drag(self):
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setText(self.text)
+        drag.setMimeData(mime)
+        pix = self._drag_pixmap()
+        drag.setPixmap(pix)
+        drag.setHotSpot(QPoint(12, pix.height() // 2))
+
+        # 放宽 actions：不少目标（Word / 输入框）只协商 MoveAction，
+        # 只给 CopyAction 会直接返回 IgnoreAction；默认仍用 CopyAction。
+        self._on_drag_state(True)
+        try:
+            result = drag.exec(Qt.CopyAction | Qt.MoveAction, Qt.CopyAction)
+        finally:
+            self._on_drag_state(False)
+        _drag_log(f"exec={result} chars={len(self.text)} "
+                  f"formats={','.join(mime.formats())}")
+
+        # 目标拒绝时给一条无损兜底：文字已进系统剪贴板，直接 Ctrl+V 即可
+        if result == Qt.IgnoreAction:
+            QApplication.clipboard().setText(self.text)
+            self._on_copy(self.text, prefix="拖放未生效，已复制：")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -124,12 +226,7 @@ class HistoryRow(QFrame):
                 and (event.position().toPoint() - self._drag_start).manhattanLength() > 8
                 and not self._dragged):
             self._dragged = True
-            drag = QDrag(self)
-            mime = QMimeData()
-            mime.setText(self.text)
-            drag.setMimeData(mime)
-            drag.setHotSpot(QPoint(10, 10))
-            drag.exec(Qt.CopyAction)
+            self._start_drag()
             self._drag_start = None
             return
         super().mouseMoveEvent(event)
@@ -163,18 +260,46 @@ class TitleBar(QFrame):
         super().mouseMoveEvent(event)
 
 
+class SmoothScrollArea(QScrollArea):
+    """滚轮一格一条，用 QPropertyAnimation 缓动，不再生硬跳格。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._target = 0
+        self._anim = QPropertyAnimation(self.verticalScrollBar(), b"value", self)
+        self._anim.setDuration(SCROLL_MS)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+
+    def wheelEvent(self, event):
+        delta = event.angleDelta().y()
+        if not delta or getattr(self.window(), "_dragging", False):
+            event.ignore()
+            return
+        sb = self.verticalScrollBar()
+        base = (self._target if self._anim.state() == QAbstractAnimation.Running
+                else sb.value())
+        step = ROW_STEP if delta < 0 else -ROW_STEP
+        self._target = max(sb.minimum(), min(sb.maximum(), base + step))
+        self._anim.stop()
+        self._anim.setStartValue(sb.value())
+        self._anim.setEndValue(self._target)
+        self._anim.start()
+        event.accept()
+
+
 class ClipWindow(QWidget):
     def __init__(self):
         super().__init__()
         self._history = ClipHistory()
         self._signature = None
+        self._dragging = False
         self._settings = QSettings("MoVo", "ClipboardWindow")
 
         self.setWindowTitle("MoVo · 历史剪贴板")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
                             | Qt.Tool)
         self.setAttribute(Qt.WA_TranslucentBackground, True)
-        self.setFixedWidth(WIDTH)
+        self.setFixedSize(WIDTH, FIXED_H)   # 高度固定，不随条数增长
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -214,26 +339,27 @@ class ClipWindow(QWidget):
         tl.addWidget(close)
         outer.addWidget(self._title)
 
-        self._scroll = QScrollArea()
+        self._scroll = SmoothScrollArea()
         self._scroll.setWidgetResizable(True)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self._scroll.setStyleSheet(
             "QScrollArea{background:transparent;border:none;}"
-            "QScrollBar:vertical{background:transparent;width:6px;margin:2px;}"
+            "QScrollBar:vertical{background:transparent;width:5px;margin:2px;}"
             f"QScrollBar::handle:vertical{{background:{BORDER};"
-            "border-radius:3px;min-height:24px;}"
+            "border-radius:2px;min-height:22px;}"
             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical"
             "{height:0px;}")
         self._list_host = QWidget()
         self._list_host.setStyleSheet("background:transparent;")
         self._list = QVBoxLayout(self._list_host)
-        self._list.setContentsMargins(10, 2, 10, 6)
+        # 上下不留 margin，末尾补 5px spacer：列表总高恰为 N*ROW_STEP，
+        # 滚动条最大值 = (N-8)*ROW_STEP，滚轮一格一条、按行吸附，不露半行
+        self._list.setContentsMargins(10, 0, 10, 0)
         self._list.setSpacing(5)
-        self._list.addStretch(1)
         self._scroll.setWidget(self._list_host)
         outer.addWidget(self._scroll, 1)
 
-        foot = QLabel("按住条目拖到任意文本框   ·   单击复制")
+        foot = QLabel("滚轮浏览   ·   按住条目拖到任意文本框   ·   单击复制")
         foot.setFixedHeight(26)
         foot.setAlignment(Qt.AlignCenter)
         foot.setFont(QFont(FONT_UI, 8))
@@ -279,25 +405,66 @@ class ClipWindow(QWidget):
     def closeEvent(self, event):
         self._settings.setValue("pos", self.pos())
         self._settings.sync()
+        # 只有用户主动关窗口才会走到这里；主程序退出用的是 terminate
+        # 强杀（不发 WM_CLOSE），所以不会把「正常退出」误记成手动关闭。
+        ui_state.set_clip_auto_open(False)
         super().closeEvent(event)
 
-    def _on_copy(self, text):
+    def _set_dragging(self, on):
+        self._dragging = bool(on)
+
+    def _on_copy(self, text, prefix="已复制："):
         preview = text.replace("\n", " ")[:24]
-        self._hint.setText(f"已复制：{preview}")
+        self._hint.setText(f"{prefix}{preview}")
         self._hint.setFixedHeight(20)
         QTimer.singleShot(1600, lambda: (
             self._hint.setText(""), self._hint.setFixedHeight(0)))
 
     def _poll(self):
+        # 拖放期间绝不重建列表：QDrag 的源 widget 被删会让 DoDragDrop 崩
+        if self._dragging:
+            return
         items = self._history.load()
         sig = [(it.get("text"), it.get("ts")) for it in items]
         if sig != self._signature:
             self._rebuild(items)
 
+    def _animate_enter(self, row):
+        """新条目置顶淡入 + 描边高亮回落。"""
+        if row is None:
+            return
+        eff = QGraphicsOpacityEffect(row)
+        eff.setOpacity(0.0)
+        row.setGraphicsEffect(eff)
+        anim = QPropertyAnimation(eff, b"opacity", row)
+        anim.setDuration(280)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        def _clear_effect():
+            try:
+                row.setGraphicsEffect(None)
+            except RuntimeError:
+                pass            # 轮询期间条目已被重建
+        anim.finished.connect(_clear_effect)
+        anim.start()
+        row._enter_anim = anim          # 持有引用，防止被 GC 提前回收
+
+        flash = QVariantAnimation(row)
+        flash.setDuration(420)
+        flash.setEasingCurve(QEasingCurve.OutCubic)
+        flash.setStartValue(1.0)
+        flash.setEndValue(0.0)
+        flash.valueChanged.connect(row._set_flash)
+        flash.start()
+        row._flash_anim = flash
+
     def _rebuild(self, items=None):
         items = self._history.load() if items is None else items
-        self._signature = [(it.get("text"), it.get("ts")) for it in items]
-        self._count.setText(f"{len(items)} / {MAX_ITEMS}")
+        new_sig = [(it.get("text"), it.get("ts")) for it in items]
+        old_first = self._signature[0] if self._signature else None
+        self._signature = new_sig
+        self._count.setText(f"共 {len(items)} 条")
 
         while self._list.count():
             row = self._list.takeAt(0)
@@ -305,6 +472,7 @@ class ClipWindow(QWidget):
             if w is not None:
                 w.deleteLater()
 
+        first = None
         if not items:
             empty = QLabel("暂无剪贴板记录\n复制一段文字，或从手机发送，即会出现在这里")
             empty.setAlignment(Qt.AlignCenter)
@@ -314,14 +482,46 @@ class ClipWindow(QWidget):
             self._list.addWidget(empty)
         else:
             for i, item in enumerate(items, 1):
-                self._list.addWidget(HistoryRow(i, item, self._on_copy))
-        self._list.addStretch(1)
+                row = HistoryRow(i, item, self._on_copy, self._set_dragging)
+                self._list.addWidget(row)
+                if i == 1:
+                    first = row
+        spacer = QWidget()
+        spacer.setFixedHeight(5)
+        spacer.setStyleSheet("background:transparent;")
+        self._list.addWidget(spacer)
 
-        h = 38 + 26 + min(len(items), 9) * (ROW_H + 5) + 14
-        self.setFixedHeight(max(MIN_H, min(MAX_H, h)))
+        # 只在「第一条真的换了」时淡入，避免轮询抖动反复闪
+        if first is not None and (old_first is None or new_sig[0] != old_first):
+            def _enter_later():
+                try:
+                    self._animate_enter(first)
+                except RuntimeError:
+                    pass            # 800ms 内又来一条，旧 row 已 deleteLater
+            QTimer.singleShot(0, _enter_later)
+
+
+_MUTEX_HANDLE = None
+
+
+def _acquire_single_instance():
+    """避免主程序重启后残留旧窗口 + 新窗口重叠。句柄活到进程退出。"""
+    global _MUTEX_HANDLE
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        _MUTEX_HANDLE = k.CreateMutexW(
+            None, False, "MoVoClipWindow-Singleton-v1")
+        return k.GetLastError() != 183      # ERROR_ALREADY_EXISTS
+    except Exception:
+        return True
 
 
 def main():
+    if not _acquire_single_instance():
+        return 0
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(True)
     app.setFont(QFont(FONT_UI, 9))

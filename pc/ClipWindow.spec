@@ -11,7 +11,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=['clip_history', 'PySide6.QtCore', 'PySide6.QtGui',
+    hiddenimports=['clip_history', 'ui_state', 'PySide6.QtCore', 'PySide6.QtGui',
                    'PySide6.QtWidgets', 'shiboken6'],
     hookspath=[],
     hooksconfig={},
