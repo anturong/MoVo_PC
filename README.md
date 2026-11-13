@@ -122,6 +122,7 @@ flutter build apk --release
 
 | 文档 | 内容 |
 |---|---|
+| [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 收工交班：本次修订说明、现存问题清单、下一轮工作重点与环境速查 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
 | [`pc/DEBUG_NOTES.md`](pc/DEBUG_NOTES.md) | 真实故障排障实录：服务起不来、二维码 IP 错、音频驱动崩溃、降噪失效 |
 
@@ -129,7 +130,9 @@ flutter build apk --release
 
 当前 **v1.28.0**（手机端新增蓝牙键盘模式；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
 
-- **v1.28.0：手机当电视的蓝牙键盘（软件 B 首版）**。独立横屏键盘页 + 弹出式触控板，右下角倒 T 方向键，三套导航报文逻辑；原生 `BluetoothHidDevice` 只注册键盘 + Consumer 两集合，带 CAPS/NUM LED 回传。**键码全部由电视端 adb 只读探析反推**，不是猜测也不是照抄 Bluke —— 证据链见 [ADB_KEYCODE_PROBE.md](ADB_KEYCODE_PROBE.md)，实测报告 `reports/huawei_KANT-350C.md`，复用工具 `tools/tv_hid_probe.py`。现有 MoVo 界面与 PC 端代码一行未改。已知未完成：电视侧 `HidHostService` 手机 MAC 状态仍为 `0`，端到端按键未打通；小米电视未实测。
+- **v1.28.0 r1（修订版，版本号仍是 1.28.0，只加修订号：versionCode 2028→2029 / +14→+15）**：在华为「主卧的智慧屏」上端到端打通后，用 adb 实测校正键码。覆盖安装 + `am force-stop` 重拉 `/bt` 后，电视 `HidHostService.mInputDevices` 里手机 MAC 从 `0` 变 `2`，枚举出 `Device 6: OPPO Reno10 5G`（`/dev/input/event5`）；`getevent -l` 证实键盘集合有效（`0007001e → KEY_1`、`0007001a → KEY_W`），而 **Consumer `0x042–0x045` 在华为这版内核里一个事件都不产生**——首版把 `getevent -i` 的能力位图误当成事件映射，方向键和触控板因此全失效。据此把默认「遥控器」逻辑改回**键盘方向 `0x4F–0x52` + 键盘 Enter `0x28` + Consumer 返回/主页**（原装遥控器同款通道），全 Consumer 方案保留为备用逻辑；Esc 改发控制器返回；触控板随方向键一起恢复；字母数字键位与 HID 描述符一个字节未动。主界面右上角「小虫子」换成蓝牙图标（点开蓝牙页并展开触控板），调试模式收进「设置 > 调试」的 Switch。**键码依据全部来自电视端 adb 只读探析**（`dumpsys bluetooth_manager` / `dumpsys input` / `getevent -il` / `Generic.kl` / 内核 `hid-input.c`），证据链见 [ADB_KEYCODE_PROBE.md](ADB_KEYCODE_PROBE.md)，r1 实测与复验命令见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)。**PC 端依旧零改动。** 待办：小米电视未实测；华为端方向键键值待现场复验。
+
+- **v1.28.0：手机当电视的蓝牙键盘（软件 B 首版）**。独立横屏键盘页 + 弹出式触控板，右下角倒 T 方向键，三套导航报文逻辑；原生 `BluetoothHidDevice` 只注册键盘 + Consumer 两集合，带 CAPS/NUM LED 回传。键码由电视端 adb 只读探析反推，不是猜测也不是照抄 Bluke；实测报告 `reports/huawei_KANT-350C.md`，复用工具 `tools/tv_hid_probe.py`。现有 MoVo 界面与 PC 端代码一行未改。首版遗留（发布时手机 MAC 状态 `0`、端到端按键未打通）已在 r1 解决。
 
 - v1.26：PC 端界面统一美化；新增历史剪贴板悬浮窗（16 条、可拖放到其它软件）；修复机器管理删除后复活；断线自动重连；断联原因写入日志。
 - v1.26.1：PC 端版本号与手机端对齐 1.26.0；安装向导全中文 + 功能介绍横幅（5 条轮换，手写板打头）+ 左侧品牌真文字（完整保留安装进度条）；PC 端口恢复 18892 并给老配置加就地迁移；历史剪贴板默认开启且记住手动关闭、预置 5 条功能说明、固定一屏 8 条 + 滚轮平滑动效、修复跨进程拖放。

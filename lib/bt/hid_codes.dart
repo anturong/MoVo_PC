@@ -77,22 +77,27 @@ class HidAction {
 /// 导航键的「逻辑」方案：同一套界面、同一套键位，只切换这几个键发什么字节。
 /// 这不是三套布局，界面始终只有弹出式那一版。
 ///
-/// 依据（2026-11-13 用 adb 在「主卧的智慧屏」KANT-350C / Android 10 上实测，
-/// 原始证据见 reports/huawei_KANT-350C.md）：
-///  * 蓝牙栈有 HidHostService；自带遥控器 HDRC-BV1 是 bus=0x0005 的 HID 设备，
-///    声明了 KEY_UP/DOWN/LEFT/RIGHT(103/108/105/106)、KEY_ENTER(28)、
-///    KEY_BACK(158)、KEY_HOMEPAGE(172)。
+/// 依据一（adb 静态反推，2026-11-13，见 reports/huawei_KANT-350C.md）：
+///  * 电视「主卧的智慧屏」KANT-350C / Android 10 有 HidHostService，
+///    原装遥控器 HDRC-BV1 是 bus=0x0005 的蓝牙 HID 设备。
 ///  * Generic.kl：103/105/106/108 → DPAD_*，353 → DPAD_CENTER，158 → BACK，
 ///    172 → HOME，28 → ENTER（**不是** DPAD_CENTER），1 → ESCAPE（**不是** BACK）。
-///  * Linux hid-input.c：Consumer 0x042..0x045 → KEY_UP/DOWN/LEFT/RIGHT，
-///    0x041 → KEY_SELECT(353)，0x223 → KEY_HOMEPAGE，0x224 → KEY_BACK；
-///    键盘 0x4F..0x52 → 同一组 KEY_LEFT/RIGHT/UP/DOWN。
-///    所以两套方向键在 Android 上**等价**，都落到 DPAD。
-///  * 用户实测「回车也没用」的原因就是这个：键盘 0x28 只出 ENTER，
-///    电视焦点确认要的是 0x041 → DPAD_CENTER；键盘 0x29 出 ESCAPE 而非 BACK。
-///  * Bluke「全部键无反应」另有根因：HidHostService.mInputDevices 里手机
-///    HID 状态为 0（未连接），自带遥控器为 2（已连接）——配对成功但 HID 通道
-///    没建立，属于 combo 描述符 / SDP 缓存问题，不是键码问题。
+///  * 原装遥控器位图里有 KEY_ENTER(28) 却没有 KEY_SELECT(353)，
+///    说明这台电视的「确认」就是键盘 Enter。
+///
+/// 依据二（端到端实测，2026-11-13 17:49，HID 通道已连通 / 状态 2）：
+///  * 电视把手机枚举为 `Device 6: OPPO Reno10 5G`（bus=0005, event5）。
+///  * `getevent -l` 抓到键盘集合报文有效：`0007001e → KEY_1`、
+///    `0007001a → KEY_W`，数字字母都能输入（也会正常唤起百度电视输入法）。
+///  * **Consumer 0x042–0x045（Menu Up/Down/Left/Right）没有产生任何输入事件**，
+///    所以方向键和触控板滑动全都没反应。`getevent -i` 的位图里虽然列了
+///    KEY_UP(103)/KEY_BACK(158)/KEY_HOMEPAGE(172)/KEY_SELECT(353)，
+///    那是描述符 usage 范围 0x0000–0x03FF 声明出来的，不代表每个 usage
+///    在这台内核里都有事件映射 —— 这是上一版判断失误的地方。
+///  * 结论：默认方案改回「键盘方向 + 键盘 Enter + Consumer 返回/主页」，
+///    也就是原装遥控器实际走的那套；字母数字一个不动。
+///  * Consumer 0x0224(AC Back) / 0x0223(AC Home) 仍留给返回/主页，
+///    其它电视若也不认，可现场切到「纯键盘」方案。
 ///
 /// 描述符的 Consumer 集合 Logical Maximum = 0x03FF，0x0223/0x0224 在范围内，
 /// 无需改动即可发送。
@@ -105,10 +110,30 @@ class NavScheme {
   const NavScheme(this.id, this.label, this.hint, this.actions);
 }
 
+/// 默认方案：华为 KANT-350C 端到端实测可用。
+/// 方向、确认走已验证有效的键盘集合；返回/主页仍走 Consumer。
+/// 原装遥控器 HDRC-BV1 也是这一套（KEY_ENTER 而非 KEY_SELECT）。
 const NavScheme kNavRemote = NavScheme(
   'remote',
   '遥控器',
-  '默认：方向/确认/返回/主页全走电视遥控语义',
+  '默认（实机可用）：键盘方向 + Enter 确认 + 遥控返回/主页',
+  <String, HidAction>{
+    'up': HidAction.keyboard(0x52),
+    'down': HidAction.keyboard(0x51),
+    'left': HidAction.keyboard(0x50),
+    'right': HidAction.keyboard(0x4F),
+    'ok': HidAction.keyboard(0x28),
+    'back': HidAction.consumer(ConsumerUsage.acBack),
+    'home': HidAction.consumer(ConsumerUsage.acHome),
+  },
+);
+
+/// 备用方案：全 Consumer 遥控 usage。华为这台内核不认 0x042–0x045，
+/// 但别的电视（小米等）可能认，保留供现场切换验证。
+const NavScheme kNavHybrid = NavScheme(
+  'hybrid',
+  'Consumer',
+  '备用：全走 Consumer 遥控 usage（华为不认，留给其它电视试）',
   <String, HidAction>{
     'up': HidAction.consumer(ConsumerUsage.menuUp),
     'down': HidAction.consumer(ConsumerUsage.menuDown),
@@ -120,27 +145,11 @@ const NavScheme kNavRemote = NavScheme(
   },
 );
 
-const NavScheme kNavHybrid = NavScheme(
-  'hybrid',
-  '兼容',
-  '华为实机复刻：键盘方向 + Enter 确认 + 遥控返回/主页',
-  <String, HidAction>{
-    'up': HidAction.keyboard(0x52),
-    'down': HidAction.keyboard(0x51),
-    'left': HidAction.keyboard(0x50),
-    'right': HidAction.keyboard(0x4F),
-    // HDRC-BV1 声明了 KEY_ENTER(28) 却没声明 KEY_SELECT(353)，
-    // 说明华为自带遥控器的「确认」就是键盘 Enter。
-    'ok': HidAction.keyboard(0x28),
-    'back': HidAction.consumer(ConsumerUsage.acBack),
-    'home': HidAction.consumer(ConsumerUsage.acHome),
-  },
-);
-
+/// 纯键盘语义：给 PC / 输入框用，Esc 键在此方案下才真的发 ESCAPE。
 const NavScheme kNavKeyboard = NavScheme(
   'keyboard',
-  '键盘',
-  '仅 PC / 输入框：Enter 不是 DPAD_CENTER、Esc 不是 BACK',
+  '纯键盘',
+  '仅 PC / 输入框：方向键与 Enter/Esc 都是标准键盘语义',
   <String, HidAction>{
     'up': HidAction.keyboard(0x52),
     'down': HidAction.keyboard(0x51),

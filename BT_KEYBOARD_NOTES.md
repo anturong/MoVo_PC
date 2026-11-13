@@ -6,6 +6,59 @@
 > 并据此推翻了「键码不对」「电视不是 HID 主机」等猜测。实测报告在
 > `reports/huawei_KANT-350C.md`，可复用工具是 `tools/tv_hid_probe.py`。
 
+## 修订 1（1.28.0 r1，2026-11-13 傍晚）：端到端实测后的键码校正
+
+### 先打通了连接
+- 手机覆盖安装 1.28.0 / versionCode 2028（`adb install -r -g` 授权），
+  重新 `am force-stop` + `am start --es route /bt` → HID 注册成功
+  （「已注册，等待主机连接」），电视 `HidHostService.mInputDevices` 里
+  手机 MAC 从 **0 变成 2**，页面显示「已连接 · 主卧的智慧屏」。
+- 电视枚举出 `Device 6: OPPO Reno10 5G`（bus=0005、/dev/input/event5、
+  Classes `0x80000123`、Generic.kl、无厂商 .idc）。
+  **HID 通道问题已解决**，此前「全键无反应」是状态 0（通道没建），不是键码。
+- 手机开了无线 adb（`adb tcpip 5555` → `192.168.3.220:5555`），跨房间也能抓日志。
+
+### 实测推翻了上一版的键码判断（重要）
+- `getevent -l` 抓到**键盘集合报文有效**：
+  `MSC_SCAN 0007001e → KEY_1`、`0007001a → KEY_W`。数字字母能用；
+  外接键盘 + 输入框焦点会正常唤起百度电视输入法
+  （`com.baidu.input_baidutv`），这属于预期行为，不是键码错。
+- **Consumer 0x042–0x045（Menu Up/Down/Left/Right）在这台华为电视内核里
+  没有产生任何输入事件** → 方向键、弹出式触控板滑动（复用同一组
+  `_tapNav`）全部无效。
+- 上一版把 `getevent -i` 位图里列有 KEY_UP(103)/KEY_BACK(158)/
+  KEY_HOMEPAGE(172)/KEY_SELECT(353) 当成「每个 Consumer usage 都能出事件」，
+  是误判：那只是描述符 usage 范围 `0x0000–0x03FF` 声明出来的能力位图，
+  不代表内核对每个 usage 都做了事件映射。
+
+### 修订内容
+1. 默认「遥控器」方案改回**键盘方向 0x4F–0x52 + 键盘 Enter 0x28 +
+   Consumer 返回 0x0224 / 主页 0x0223**（原装遥控器 HDRC-BV1 同款）。
+2. 原来的全 Consumer 方案保留为「Consumer」备用逻辑，供小米电视现场切换；
+   「纯键盘」逻辑不变。
+3. `Esc` 键改发 `navRole: back`（控制器的返回），不再是键盘 ESCAPE；
+   只有切到「纯键盘」时才真发 0x29。
+4. 字母数字键位与 HID 描述符**一个字节没动**，输入能力保留。
+5. 触控板随方向键一起恢复（它调用的就是同一组导航动作）。
+6. 主界面右上角第三个「小虫子」（测 bug 时的调试模式图标）换成**蓝牙标志**，
+   点击直接进蓝牙键盘页并展开弹出式触控板；调试模式收进
+   「设置 > 调试」用 Switch 开启，长按查看日志的入口也移进设置页。
+7. 版本：**versionName 保持 1.28.0**，只加修订号 r1
+   （pubspec `+14→+15`、versionCode `2028→2029`、APK 名带 rev1）。
+   PC 端依旧零改动。
+
+### 现场复验命令
+```bash
+# 电视侧：确认手机 MAC 状态是 2，并抓按键原始事件
+adb -s 192.168.3.61:5555 shell "dumpsys bluetooth_manager | grep -A 6 'Profile: HidHostService'"
+adb -s 192.168.3.61:5555 shell "timeout 15 getevent -l -t /dev/input/event5"
+# 期望：方向键出现 00070052 → KEY_UP / 00070051 → KEY_DOWN 等键盘 usage 事件
+#      （不再是没有任何事件的 Consumer 0x042）
+# 手机侧：重新拉起页面（必须 force-stop，initialRoute 只在引擎创建时读）
+adb -s 192.168.3.220:5555 shell "am force-stop com.movo.input"
+MSYS_NO_PATHCONV=1 adb -s 192.168.3.220:5555 shell "am start -n com.movo.input/.MainActivity --es route /bt"
+```
+
 ## 定位
 
 MoVo 里其实是**两个软件打包在一起**：

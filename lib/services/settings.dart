@@ -22,6 +22,10 @@ class LcdSettings {
   /// 工作模式：false=文字转发（默认），true=麦克风模式（手机当电脑麦克风）。
   final bool micMode;
 
+  /// 调试模式：日志通过 WS 发到 PC。
+  /// 原主界面右上角「小虫子」图标已按用户要求收进设置页，用 Switch 开启。
+  final bool debugMode;
+
   const LcdSettings({
     this.dotRadius = 0.78,
     this.dotSpacing = 2.0,
@@ -29,6 +33,7 @@ class LcdSettings {
     this.autoSendMs = 2000,
     this.clipboardSync = false,
     this.micMode = false,
+    this.debugMode = false,
   });
 
   LcdSettings copyWith({
@@ -38,6 +43,7 @@ class LcdSettings {
     int? autoSendMs,
     bool? clipboardSync,
     bool? micMode,
+    bool? debugMode,
   }) {
     return LcdSettings(
       dotRadius: dotRadius ?? this.dotRadius,
@@ -46,6 +52,7 @@ class LcdSettings {
       autoSendMs: autoSendMs ?? this.autoSendMs,
       clipboardSync: clipboardSync ?? this.clipboardSync,
       micMode: micMode ?? this.micMode,
+      debugMode: debugMode ?? this.debugMode,
     );
   }
 
@@ -56,6 +63,7 @@ class LcdSettings {
         'autoSendMs': autoSendMs,
         'clipboardSync': clipboardSync,
         'micMode': micMode,
+        'debugMode': debugMode,
       };
 
   factory LcdSettings.fromJson(Map<String, dynamic> j) => LcdSettings(
@@ -65,6 +73,7 @@ class LcdSettings {
         autoSendMs: (j['autoSendMs'] as num?)?.toInt() ?? 2000,
         clipboardSync: j['clipboardSync'] as bool? ?? false,
         micMode: j['micMode'] as bool? ?? false,
+        debugMode: j['debugMode'] as bool? ?? false,
       );
 
   static const Map<String, double> limits = {

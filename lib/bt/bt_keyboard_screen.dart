@@ -12,7 +12,10 @@ import 'key_layouts.dart';
 /// 软件 B 的唯一界面：独立横屏蓝牙键盘页（弹出式触控板版）。
 /// 不 import 软件 A 的任何界面、WS 服务或设置。
 class BtKeyboardScreen extends StatefulWidget {
-  const BtKeyboardScreen({super.key});
+  /// 从主界面蓝牙图标进来时直接展开弹出式触控板；/bt 路由直达则不展开。
+  final bool initialPadOpen;
+
+  const BtKeyboardScreen({super.key, this.initialPadOpen = false});
 
   @override
   State<BtKeyboardScreen> createState() => _BtKeyboardScreenState();
@@ -42,6 +45,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   @override
   void initState() {
     super.initState();
+    _padOpen = widget.initialPadOpen;
     // 页面自己负责横屏：无论从 openBtKeyboard() 还是 /bt 路由进来都一致。
     SystemChrome.setPreferredOrientations(<DeviceOrientation>[
       DeviceOrientation.landscapeLeft,

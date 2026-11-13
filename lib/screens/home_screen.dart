@@ -11,6 +11,7 @@ import 'package:uuid/uuid.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../bt/bt_mode.dart';
 import '../ime/ime_policy.dart';
 import '../models/machine.dart';
 import '../services/app_log.dart';
@@ -19,7 +20,6 @@ import '../services/storage.dart';
 import '../version.dart';
 import '../widgets/lcd_panel.dart';
 import '../widgets/wave_scope.dart';
-import 'debug_screen.dart';
 import 'machine_screen.dart';
 import 'qr_scanner_screen.dart';
 import 'settings_screen.dart';
@@ -89,7 +89,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final s = await _settingsStorage.load();
     if (!mounted) return;
     final old = _settings;
-    setState(() => _settings = s);
+    setState(() {
+      _settings = s;
+      // 调试模式开关已移入设置页，返回主页时同步回来。
+      _debugMode = s.debugMode;
+    });
     // 剪贴板同步开关：连接中就即时下发
     if (_connected && old.clipboardSync != s.clipboardSync) {
       _sendClipmon(s.clipboardSync);
@@ -686,29 +690,13 @@ class _HomeScreenState extends State<HomeScreen> {
           tooltip: '机器管理',
           onPressed: _openMachineManager,
         ),
+        // 第三个图标原来是测 bug 用的小虫子（调试模式开关）。
+        // 按用户要求：改成蓝牙标志，作为软件 B 的入口，点开直接弹出触控板；
+        // 调试模式收进「设置 > 调试」用 Switch 开启，长按日志入口也放设置里。
         IconButton(
-          icon: Icon(
-            Icons.bug_report,
-            color: _debugMode ? const Color(0xFF4ECCA3) : Colors.white38,
-          ),
-          tooltip: _debugMode ? '调试模式已开（点击关闭）' : '调试模式（点击开关，长按日志）',
-          onPressed: () {
-            final wasOn = _debugMode;
-            setState(() => _debugMode = !_debugMode);
-            if (wasOn) {
-              if (_connected && _channel != null) {
-                try {
-                  _channel!.sink.add(jsonEncode(
-                      {'type': 'debug_log', 'text': 'Debug mode OFF'}));
-                } catch (_) {}
-              }
-            } else {
-              _sendDebugLog('Debug mode ON  v${AppVersion.version}');
-            }
-          },
-          onLongPress: () => Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const DebugScreen()),
-          ),
+          icon: const Icon(Icons.bluetooth, color: Colors.white70),
+          tooltip: '蓝牙键盘 / 弹出式触控板',
+          onPressed: () => openBtKeyboard(context),
         ),
       ],
     );

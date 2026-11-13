@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import '../services/settings.dart';
 import '../version.dart';
 import '../widgets/lcd_panel.dart';
+import 'debug_screen.dart';
 
 /// 设置页：点阵样式调参 + 自动发送延时。
 ///
 /// 滑块拖动即时生效并自动保存，返回主页后直接应用。
+/// 原主界面右上角「小虫子」调试开关已按用户要求收进这里，用 Switch 开启。
 class SettingsScreen extends StatefulWidget {
   final LcdSettings initial;
 
@@ -73,6 +75,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
             subtitle: const Text(
                 '电脑上复制的内容自动推送到手机并写入剪贴板（需已连接）',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+
+          // ── 调试（原主界面右上角小虫子）──
+          _sectionTitle('调试'),
+          SwitchListTile(
+            value: _s.debugMode,
+            onChanged: (v) => _update(_s.copyWith(debugMode: v)),
+            activeColor: const Color(0xFF4ECCA3),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('调试模式',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: const Text(
+                '开=把运行日志通过 WS 发到电脑；原主界面小虫子图标已收进这里',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.article_outlined, color: Colors.white54),
+            title: const Text('查看调试日志',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const DebugScreen()),
+            ),
           ),
 
           const SizedBox(height: 20),
@@ -145,7 +170,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 12),
           Center(
             child: Text(
-              'MoVo PC v${AppVersion.shortVersion}',
+              'MoVo PC v${AppVersion.display}',
               style: const TextStyle(
                   fontSize: 11, color: Color(0xFF555555)),
             ),

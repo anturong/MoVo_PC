@@ -92,7 +92,10 @@ KeyLayout _popupLayout() {
   final List<KeyDef> k = <KeyDef>[];
 
   // 行 0：Esc + 1–0 + - = \ `
-  k.add(_k(0, 0, 1, 'Esc', visual: KeyVisual.accent));
+  // 用户要求：Esc 键改发「控制器的返回」，不再是键盘 ESCAPE。
+  // 跟随当前 NavScheme 的 back：默认遥控器方案发 Consumer 0x0224(AC Back)，
+  // 纯键盘方案发键盘 0x29(Esc)。键帽保留 Esc，布局不变。
+  k.add(_k(0, 0, 1, 'Esc', navRole: 'back', visual: KeyVisual.accent));
   const String digits = '1234567890';
   for (int i = 0; i < digits.length; i++) {
     k.add(_k(1 + i.toDouble(), 0, 1, digits[i]));
