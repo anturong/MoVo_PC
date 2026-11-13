@@ -135,16 +135,21 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 const
   FEATURE_COUNT = 5;
   BANNER_MS = 2600;
-  BRAND_BG = $0018140F;    // 与大图底色 (15,20,24) 一致，文字块无缝
-  BRAND_TXT = $00F0EDE6;   // 浅色文字
-  BRAND_ACC = $00A3CC4E;   // 品牌绿
+  BRAND_BG = $0018140F;      // 左侧大图底色 (15,20,24)：欢迎/完成页横幅同色，连成一片
+  BANNER_LIGHT = $00F2F7EE;  // 内页浅底：淡绿白，白底页面上不再是黑贴纸
+  BRAND_TXT = $00F0EDE6;     // 深底上的浅色字
+  BANNER_TXT = $00231C15;    // 浅底上的深色字 (#151C23)
+  BRAND_ACC = $00A3CC4E;     // 品牌绿
 
 var
-  BannerPanel: TPanel;
+  BannerBand: TNewStaticText;
+  BannerAccent: TNewStaticText;
   BannerText: TNewStaticText;
   BannerIndex: Integer;
   TimerID: Longword;
   BannerDelta: Integer;
+  BannerHeight: Integer;
+  BannerTextH: Integer;
   BannerBottom: Integer;
   BrandW1, BrandW2, BrandW3: TNewStaticText;  // 欢迎页
   BrandF1, BrandF2, BrandF3: TNewStaticText;  // 完成页
@@ -205,23 +210,45 @@ end;
 // 横幅在这两页要让开大图宽度，右边界始终与正文对齐。
 procedure PositionBanner(CurPageID: Integer);
 var
-  L, T, R, W, H: Integer;
+  L, T, R, W, H, Pad: Integer;
+  Dark: Boolean;
 begin
+  // 欢迎页/完成页左侧有大图：横幅跟着大图同一个黑，视觉上连成一片
+  Dark := (CurPageID = wpWelcome) or (CurPageID = wpFinished);
   R := WizardForm.InnerNotebook.Left + WizardForm.InnerNotebook.Width;
-  if (CurPageID = wpWelcome) or (CurPageID = wpFinished) then
-    L := WizardForm.WizardBitmapImage.Width + (BannerDelta div 2)
+  if Dark then
+    L := WizardForm.WizardBitmapImage.Left + WizardForm.WizardBitmapImage.Width
   else
     L := WizardForm.InnerNotebook.Left;
   W := R - L;
   T := WizardForm.PageDescriptionLabel.Top + WizardForm.PageDescriptionLabel.Height + (BannerDelta div 8);
-  H := BannerDelta - (BannerDelta div 6);
-  BannerPanel.SetBounds(L, T, W, H);
-  BannerText.SetBounds(0, 0, W, H);
+  H := BannerHeight;
+  // 色带和文字都用静态文本（TPanel 的自定义底色在向导里不生效，会露出系统灰）
+  if Dark then
+  begin
+    BannerBand.Color := BRAND_BG;
+    BannerText.Color := BRAND_BG;
+    BannerText.Font.Color := BRAND_TXT;
+    Pad := 0;
+    BannerAccent.SetBounds(-200, -200, 6, H);
+  end
+  else
+  begin
+    BannerBand.Color := BANNER_LIGHT;
+    BannerText.Color := BANNER_LIGHT;
+    BannerText.Font.Color := BANNER_TXT;
+    Pad := 16;
+    BannerAccent.Color := BRAND_ACC;
+    BannerAccent.SetBounds(L, T, 6, H);
+  end;
+  BannerBand.SetBounds(L, T, W, H);
+  // 静态文本是顶部对齐的，按实测字高手动做垂直居中
+  BannerText.SetBounds(L + Pad, T + (H - BannerTextH) div 2, W - Pad, BannerTextH);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if BannerPanel <> nil then PositionBanner(CurPageID);
+  if BannerBand <> nil then PositionBanner(CurPageID);
   // 大图只在欢迎页/完成页出现，品牌文字跟着各自页面显示
   if BrandW1 <> nil then
   begin
@@ -243,26 +270,45 @@ begin
 
   D := WizardForm.PageDescriptionLabel.Height;
   BannerDelta := D;
+  // 横幅高度：比描述行略高，容得下 12 号黑体（最小 38，避免小字号环境下切字）
+  BannerHeight := D - (D div 6);
+  if BannerHeight < 38 then BannerHeight := 38;
   WizardForm.InnerNotebook.Top := WizardForm.InnerNotebook.Top + D * 2;
   WizardForm.InnerNotebook.Height := WizardForm.InnerNotebook.Height - D * 2;
 
-  BannerPanel := TPanel.Create(WizardForm);
-  BannerPanel.Parent := WizardForm;
-  BannerPanel.BevelOuter := bvNone;
-  BannerPanel.BevelInner := bvNone;
-  BannerPanel.Color := $00282118;
+  BannerBand := TNewStaticText.Create(WizardForm);
+  BannerBand.Parent := WizardForm;
+  BannerBand.AutoSize := False;
+  BannerBand.Caption := ' ';
+  BannerBand.Color := BANNER_LIGHT;
+  BannerBand.SetBounds(0, 0, 0, 0);
+  // 浅底内页左侧的品牌绿竖条（深色页隐藏，免得把大图和横幅切开）
+  BannerAccent := TNewStaticText.Create(WizardForm);
+  BannerAccent.Parent := WizardForm;
+  BannerAccent.AutoSize := False;
+  BannerAccent.Caption := ' ';
+  BannerAccent.Color := BRAND_ACC;
+  BannerAccent.SetBounds(0, 0, 0, 0);
   BannerText := TNewStaticText.Create(WizardForm);
-  BannerText.Parent := BannerPanel;
+  BannerText.Parent := WizardForm;
   BannerText.AutoSize := False;
   BannerText.Caption := FeatureAt(0);
+  BannerText.Font.Name := '黑体';
+  BannerText.Font.Style := [fsBold];
   BannerText.Font.Color := $00F0EDE6;
-  BannerText.Font.Size := 9;
+  BannerText.Font.Size := 12;
   BannerText.Alignment := taLeftJustify;
+  // 先量出「黑体 12 号加粗」的真实像素行高，后面按它垂直居中
+  BannerText.AutoSize := True;
+  BannerText.Caption := '1/5  手机当手写板';
+  BannerTextH := BannerText.Height;
+  BannerText.AutoSize := False;
+  BannerText.Caption := FeatureAt(0);
 
   // 横幅底边：欢迎页/完成页正文原先被压住第一行，露半个字
   BannerBottom := WizardForm.PageDescriptionLabel.Top
                   + WizardForm.PageDescriptionLabel.Height
-                  + (D div 8) + (D - (D div 6));
+                  + (D div 8) + BannerHeight;
   WizardForm.WelcomeLabel2.Top := BannerBottom + 10;
   WizardForm.FinishedLabel.Top := BannerBottom + 10;
 
@@ -297,7 +343,8 @@ begin
   if TimerID <> 0 then KillTimer(0, TimerID);
   TimerID := 0;
   BannerText := nil;
-  BannerPanel := nil;
+  BannerBand := nil;
+  BannerAccent := nil;
   BrandW1 := nil; BrandW2 := nil; BrandW3 := nil;
   BrandF1 := nil; BrandF2 := nil; BrandF3 := nil;
 end;
