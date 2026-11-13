@@ -569,12 +569,68 @@ def _prune_clip_log(days=30):
         pass
 
 
+def _kill_other_windows():
+    """杀掉除自己以外的同名进程（上一次运行/安装残留的孤儿面板）。
+
+    孤儿面板没有窗口也占着单实例锁，新面板一起来就自杀——用户看到的就是
+    "点了托盘但面板不出现"。这里用 EnumProcesses + TerminateProcess 精确按
+    PID 干掉，不用 taskkill（它会连自己一起杀）。
+    """
+    if sys.platform != "win32":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        me = os.getpid()
+
+        buf = (wintypes.DWORD * 4096)()
+        need = wintypes.DWORD()
+        if not psapi.EnumProcesses(ctypes.byref(buf), ctypes.sizeof(buf),
+                                   ctypes.byref(need)):
+            return 0
+        count = need.value // ctypes.sizeof(wintypes.DWORD)
+
+        PROCESS_TERMINATE = 0x0001
+        PROCESS_QUERY_LIMITED = 0x1000
+        killed = 0
+        for i in range(count):
+            pid = buf[i]
+            if not pid or pid == me:
+                continue
+            h = k32.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED,
+                                False, pid)
+            if not h:
+                continue
+            try:
+                name = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(1024)
+                if not k32.QueryFullProcessImageNameW(h, 0, name,
+                                                      ctypes.byref(size)):
+                    continue
+                if os.path.basename(name.value).lower() != "movo 剪贴板.exe":
+                    continue
+                if k32.TerminateProcess(h, 0):
+                    killed += 1
+            finally:
+                k32.CloseHandle(h)
+        return killed
+    except Exception:
+        _drag_log("清理同名进程异常:\n" + traceback.format_exc())
+        return 0
+
+
 def main():
     _prune_clip_log()
     _drag_log("剪贴板窗口进程启动")
     if not _acquire_single_instance():
-        _drag_log("已有窗口实例在跑（单实例锁被占），本进程退出")
-        return 0
+        n = _kill_other_windows()
+        _drag_log("单实例锁被占，已清理其它窗口进程 %d 个，重试获取" % n)
+        time.sleep(0.5)
+        if not _acquire_single_instance():
+            _drag_log("重试仍被占用，本进程退出")
+            return 0
 
     sys.excepthook = lambda t, v, tb: _drag_log(
         "未捕获异常:\n" + "".join(traceback.format_exception(t, v, tb)))

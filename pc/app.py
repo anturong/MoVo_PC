@@ -68,7 +68,7 @@ ICON_FILE = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(
     os.path.abspath(__file__))), "app_new.ico")
 # 安装器（Inno Setup）靠这个命名互斥量检测运行中的旧版本
 MUTEX_NAME = "MoVoPC-Mutex"
-APP_VERSION = "1.26.8"
+APP_VERSION = "1.27.0"
 
 
 def _create_app_mutex():
@@ -96,11 +96,30 @@ def _kill_stale_clip_windows():
     """
     if sys.platform != "win32":
         return
-    try:
-        subprocess.run(["taskkill", "/F", "/IM", "MoVo 剪贴板.exe"],
-                       capture_output=True, creationflags=0x08000000, timeout=8)
-    except Exception:
-        pass
+    # 必须用全路径：打包成无控制台的 GUI 程序后，靠 PATH 找 taskkill 会悄悄失败，
+    # 结果旧面板活着占住单实例锁，新面板一起来就自杀（日志里"已有窗口实例在跑"）。
+    tk = os.path.join(os.environ.get("SystemRoot", r"C://Windows"),
+                      "System32", "taskkill.exe")
+    for _ in range(3):
+        try:
+            r = subprocess.run([tk, "/F", "/T", "/IM", "MoVo 剪贴板.exe"],
+                               capture_output=True, text=True,
+                               encoding="utf-8", errors="replace",
+                               creationflags=0x08000000, timeout=8)
+            applog("清理剪贴板进程 rc=%s %s" % (r.returncode,
+                                              (r.stdout or "").strip()[:120]))
+        except Exception:
+            applog("清理剪贴板进程异常:\n" + traceback.format_exc())
+            return
+        time.sleep(0.4)
+        left = subprocess.run([tk, "/FI", "IMAGENAME eq MoVo 剪贴板.exe"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", creationflags=0x08000000,
+                              timeout=8).stdout or ""
+        if "MoVo" not in left:
+            applog("残留剪贴板进程已清空")
+            return
+    applog("残留剪贴板进程仍在，稍后由单实例接管")
 
 
 def _warn_already_running():
