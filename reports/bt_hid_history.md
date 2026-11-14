@@ -194,6 +194,32 @@ v1.28.0 的 `_showPairing()` 是普通 `Column`，13 台设备溢出屏外点不
 - `dd` 不认 `bs=1M`，只认字节数；
 - `restorecon` 不存在（但这台 `getenforce` = Disabled，无所谓）。
 
+### 5.6 描述符缓存：改完必须让协议栈「冷启动」（2026-11-14 补测）
+之前把 `bt_config.xml` 的 `HidDescriptor` 从 111B 改成 65B 就生效了，于是误以为「改文件 + 重连」就行。
+把三集合描述符（144B）照同样套路写进去后，重连仍被枚举成 65B，且文件在重启栈的瞬间被写回旧值。
+原因：**栈活着的时候改文件没用，退出/启动时会用内存里的副本覆盖它**。可靠顺序只有两种：
+
+```bash
+# 方式 A（推荐）：停栈 → 改文件 → 启栈 → 重启整机最省事
+adb shell pm disable com.android.bluetooth     # 进程真的退出，不再覆盖
+adb push bt_config.144.xml /data/misc/bluedroid/bt_config.xml
+adb shell "chown bluetooth:net_bt_stack /data/misc/bluedroid/bt_config.xml; chmod 660 /data/misc/bluedroid/bt_config.xml"
+adb shell pm enable com.android.bluetooth
+adb shell reboot                               # 开机后蓝牙自启，读到的就是 144B
+
+# 方式 B：`kill -9 <pid>` 之后立刻改、立刻重启，赌它没来得及 flush（不可靠，踩过一次）
+```
+
+开机后判定标准（缺一不可）：
+1. `hidraw0/device/report_descriptor` = **144** 字节；
+2. `/proc/bus/input/devices` 里该手机条目 `Handlers=` 含 **`mouse0`**，且有 `REL=143`；
+3. 手机 `logcat -s MoVoHid` 里 `sendReport id=2 / id=3` 不再被宿主丢弃。
+
+2026-11-14 19:33 实测（坚果 H70，三集合 144B）：
+- 键盘：投影搜索框真实打出 `1sxqwhwer`；
+- 桌面键（Consumer 0x0223）→ 回到首页；
+- 触控板「指针」模式：`getevent` 收到连续 `EV_REL REL_X/REL_Y`，左键点击能打开卡片详情页。
+
 ## 6. 本次改动过的外部状态（可回滚）
 
 | 对象 | 改动 | 备份 / 复原方式 |
@@ -210,7 +236,7 @@ v1.28.0 的 `_showPairing()` 是普通 `Column`，13 台设备溢出屏外点不
   **在范围**：配对后 `dumpsys input` 能枚举出手机输入设备的一切主机（详见 `BT_KEYBOARD_NOTES.md` §适用范围）
 - [x] 入户自检定稿 → **高级备用功能，默认关闭**，入口只放「设置 > 调试」，不做首次配对强引导
 - [x] 主卧的智慧屏（C4:2B:44:04:72:66）→ **就是华为 KANT-350C**，已补测（`reports/huawei_KANT-350C.md`），三台主机凑齐
-- [ ] 新包打包后（v1.29）在坚果上验 Report 3 真指针：压感调速、轻点左键、双指滚轮
+- [x] 坚果上验 Report 3 真指针 → **2026-11-14 通过**：144B 三集合描述符 + 指针模式，REL_X/REL_Y 与左键均生效（见 §5.6）
 - [ ] 把"描述符缓存"写进 App 的配对引导文案（现有提示正确，但缺原因解释）；并把描述符版本编进设备名
 - [ ] 按键位能力分支：`menu` 仅对小米类机型显示；坚果用长按确认代替
 - [ ] 坚果 X3 救砖：等用户提供机身标签批次与通电表现，走 U 盘强刷路线

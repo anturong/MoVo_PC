@@ -10,12 +10,13 @@ import 'bt_connect_screen.dart';
 /// 先出「连接主机」页挑已配对的电视，连上之后再进键盘（以前是先注册 HID
 /// 进键盘、再去顶栏小 chip 里翻设备，顺序反了，列表还被弹窗压成一行）。
 ///
-/// 进入时强制横屏，退出后恢复竖屏并注销 HID 注册（两个软件互不占用）。
+/// 方向：选主机页是竖屏——那是一张要上下滚的列表，横过来只剩两三条可见；
+/// 横屏只在真正按键盘的 BtKeyboardScreen 里切换，它自己在 initState/dispose 里管。
 Future<void> openBtKeyboard(BuildContext context) async {
   final NavigatorState navigator = Navigator.of(context);
   await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-    DeviceOrientation.landscapeLeft,
-    DeviceOrientation.landscapeRight,
+    DeviceOrientation.portraitUp,
+    DeviceOrientation.portraitDown,
   ]);
   await navigator.push<void>(
     MaterialPageRoute<void>(builder: (_) => const BtConnectScreen()),

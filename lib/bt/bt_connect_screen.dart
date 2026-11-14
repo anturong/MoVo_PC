@@ -22,6 +22,7 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
   final TextEditingController _addrCtrl = TextEditingController();
 
   List<Map<String, String>> _devices = <Map<String, String>>[];
+  List<String> _history = <String>[];
   String _lastHost = '';
   String _busy = '';
   String _message = '';
@@ -63,19 +64,56 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
 
   Future<void> _load() async {
     List<Map<String, String>> d = <Map<String, String>>[];
+    List<String> hist = <String>[];
     String saved = '';
     try {
       d = await _hid.pairedDevices();
+      hist = await _hid.hostHistory();
       saved = await _hid.lastHost();
     } catch (e) {
       if (mounted) setState(() => _message = '读不到配对列表: $e');
     }
     if (!mounted) return;
     setState(() {
-      _devices = d;
-      _lastHost = saved;
-      if (_addrCtrl.text.isEmpty && saved.isNotEmpty) _addrCtrl.text = saved;
+      // last_host 也当成历史第一条：老版本只存了单个地址、没有历史列表，
+      // 升级后第一次打开也要让刚才用过的那台浮到最上面。
+      final List<String> order = <String>[
+        if (saved.isNotEmpty) saved,
+        ...hist.where((String h) => h.toUpperCase() != saved.toUpperCase()),
+      ];
+      _devices = _sortByHistory(d, order);
+      _history = order;
+      _lastHost = order.isEmpty ? '' : order.first;
+      if (_addrCtrl.text.isEmpty && _lastHost.isNotEmpty) _addrCtrl.text = _lastHost;
     });
+  }
+
+  /// 最近连成功的排最前（用户要求：历史连接排序，最后连上的在最上面）。
+  ///
+  /// 系统配对列表是按配对时间给的，十几台设备里刚才用过的那台可能排在第十位，
+  /// 还得滚下去找。历史里没有的设备保持原顺序接在后面，不重排以免每次跳动。
+  static List<Map<String, String>> _sortByHistory(
+    List<Map<String, String>> devices,
+    List<String> history,
+  ) {
+    final Map<String, int> rank = <String, int>{};
+    for (int i = 0; i < history.length; i++) {
+      rank[history[i].toUpperCase()] = i;
+    }
+    final List<Map<String, String>> hit = <Map<String, String>>[];
+    final List<Map<String, String>> rest = <Map<String, String>>[];
+    for (final Map<String, String> dev in devices) {
+      final String addr = (dev['address'] ?? '').toUpperCase();
+      if (rank.containsKey(addr)) {
+        hit.add(dev);
+      } else {
+        rest.add(dev);
+      }
+    }
+    hit.sort((Map<String, String> a, Map<String, String> b) =>
+        rank[(a['address'] ?? '').toUpperCase()]!
+            .compareTo(rank[(b['address'] ?? '').toUpperCase()]!));
+    return <Map<String, String>>[...hit, ...rest];
   }
 
   Future<void> _enter(String address) async {
@@ -135,38 +173,91 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
   }
 
   Widget _header() {
-    return Row(
-      children: <Widget>[
-        const Text('连接主机',
+    // 竖屏（<600dp）放不下「标题 + 副标题 + 刷新 + 系统蓝牙 + 取消」一整行，
+    // 之前强制横屏才没炸；现在页面改竖屏，窄屏就把副标题挤成省略号、按钮只留图标。
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints c) {
+        final bool narrow = c.maxWidth < 600;
+        final Widget title = const Text('连接主机',
             style: TextStyle(
-                color: _ink, fontSize: 18, fontWeight: FontWeight.w600)),
-        const SizedBox(width: 10),
-        Text('选中已配对的主机，连上后进键盘',
-            style: TextStyle(color: _dim, fontSize: 12)),
-        const Spacer(),
-        if (_loading)
-          const SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
-        const SizedBox(width: 10),
-        TextButton.icon(
-          onPressed: _load,
-          icon: const Icon(Icons.refresh, size: 16, color: _dim),
-          label: const Text('刷新', style: TextStyle(color: _dim, fontSize: 12)),
-        ),
-        TextButton.icon(
-          onPressed: () => _hid.openBluetoothSettings(),
-          icon: const Icon(Icons.bluetooth, size: 16, color: _dim),
-          label: const Text('系统蓝牙',
-              style: TextStyle(color: _dim, fontSize: 12)),
-        ),
-        TextButton(
-          onPressed: () => Navigator.of(context).maybePop(),
-          child: const Text('取消', style: TextStyle(color: _dim, fontSize: 12)),
-        ),
-      ],
+                color: _ink, fontSize: 18, fontWeight: FontWeight.w600));
+        final Widget hint = Text(
+          '选中已配对的主机，连上后进键盘',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: _dim, fontSize: 12),
+        );
+        final Widget refresh = narrow
+            ? IconButton(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh, size: 20, color: _dim),
+                tooltip: '刷新',
+              )
+            : TextButton.icon(
+                onPressed: _load,
+                icon: const Icon(Icons.refresh, size: 16, color: _dim),
+                label: const Text('刷新',
+                    style: TextStyle(color: _dim, fontSize: 12)),
+              );
+        final Widget sysBt = narrow
+            ? IconButton(
+                onPressed: () => _hid.openBluetoothSettings(),
+                icon: const Icon(Icons.bluetooth, size: 20, color: _dim),
+                tooltip: '系统蓝牙',
+              )
+            : TextButton.icon(
+                onPressed: () => _hid.openBluetoothSettings(),
+                icon: const Icon(Icons.bluetooth, size: 16, color: _dim),
+                label: const Text('系统蓝牙',
+                    style: TextStyle(color: _dim, fontSize: 12)),
+              );
+        if (narrow) {
+          return Row(
+            children: <Widget>[
+              title,
+              const SizedBox(width: 8),
+              Expanded(child: hint),
+              if (_loading)
+                const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              refresh,
+              sysBt,
+              TextButton(
+                onPressed: () => Navigator.of(context).maybePop(),
+                style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8)),
+                child:
+                    const Text('取消', style: TextStyle(color: _dim, fontSize: 12)),
+              ),
+            ],
+          );
+        }
+        return Row(
+          children: <Widget>[
+            title,
+            const SizedBox(width: 10),
+            hint,
+            const Spacer(),
+            if (_loading)
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            const SizedBox(width: 10),
+            refresh,
+            sysBt,
+            TextButton(
+              onPressed: () => Navigator.of(context).maybePop(),
+              child:
+                  const Text('取消', style: TextStyle(color: _dim, fontSize: 12)),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -186,7 +277,9 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
         final Map<String, String> d = _devices[i];
         final String addr = d['address'] ?? '';
         final String name = d['name'] ?? '未知设备';
-        final bool isLast = addr == _lastHost;
+        final int hIdx = _history.indexWhere(
+            (String a) => a.toUpperCase() == addr.toUpperCase());
+        final bool isLast = addr == _lastHost || hIdx == 0;
         final bool busy = _busy == addr;
         return Material(
           color: _panel,
@@ -224,6 +317,12 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
                       padding: EdgeInsets.only(right: 8),
                       child: Text('上次使用',
                           style: TextStyle(color: _ok, fontSize: 11)),
+                    )
+                  else if (hIdx > 0)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: Text('最近',
+                          style: TextStyle(color: _dim, fontSize: 11)),
                     ),
                   if (busy)
                     const SizedBox(
@@ -245,8 +344,8 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
   Widget _manualRow() {
     return Row(
       children: <Widget>[
-        SizedBox(
-          width: 230,
+        Expanded(
+          flex: 3,
           child: TextField(
             controller: _addrCtrl,
             style: const TextStyle(color: _ink, fontSize: 12),
@@ -262,14 +361,16 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
           onPressed: () => _enter(_addrCtrl.text.trim().toUpperCase()),
           child: const Text('直连', style: TextStyle(color: _accent)),
         ),
-        const SizedBox(width: 10),
-        if (_message.isNotEmpty)
+        if (_message.isNotEmpty) ...<Widget>[
+          const SizedBox(width: 6),
           Expanded(
+            flex: 4,
             child: Text(_message,
-                maxLines: 1,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: Color(0xFFFFA726), fontSize: 12)),
           ),
+        ],
       ],
     );
   }

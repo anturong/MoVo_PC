@@ -82,6 +82,13 @@ class BtHidChannel {
     return r?.toString() ?? '';
   }
 
+  /// 连接历史，最近连成功的在队首（原生 Side 存 SharedPreferences）。
+  Future<List<String>> hostHistory() async {
+    final dynamic r = await _method.invokeMethod<dynamic>('hostHistory');
+    if (r is! List) return <String>[];
+    return r.map((dynamic e) => e.toString()).where((String s) => s.isNotEmpty).toList();
+  }
+
   Future<void> disconnect() async {
     await _method.invokeMethod<void>('disconnect');
   }

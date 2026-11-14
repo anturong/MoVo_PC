@@ -91,6 +91,7 @@ class BluetoothHidController(
                     "pairedDevices" -> pairedDevices(result)
                     "connect" -> connect(call.argument("address"), result)
                     "lastHost" -> lastHost(result)
+                    "hostHistory" -> hostHistory(result)
                     "setLegacy" -> {
                         legacyHost = call.argument<Boolean>("on") == true
                         prefs.edit().putBoolean("legacy_host", legacyHost).apply()
@@ -129,10 +130,17 @@ class BluetoothHidController(
         ByteArray(values.size) { i -> values[i].toByte() }
 
     /**
-     * 诊断开关：坚果 H70 实测宿主会把 Report ID 表错位（ID 1 当鼠标、ID 2 当键盘）。
-     * 关掉附加集合只留键盘，用来确认「多 Report ID」是不是错位的触发条件。
+     * 附加集合开关。
+     *
+     * 2026-11-14 定论：坚果 H70 的「按键串位」根因不在多 Report ID，而在宿主把
+     * 配对时的描述符缓存进了 /data/misc/bluedroid/bt_config.xml（HidDescriptor
+     * 111B / HidSubClass 0xC0），重连不再读 SDP，于是缓存与实时报文对不上。
+     * 缓存改成与 App 一致的描述符后，三集合（键盘 1 / Consumer 2 / 鼠标 3）
+     * 可以正常工作，桌面、语音、静音、播放这几个走 Consumer 的键才有定义。
+     *
+     * 纯键盘（65B）仍然是 legacyHost 兼容路径的兜底：那种宿主只认 2 字节键盘报文。
      */
-    private val enableExtraCollections = false
+    private val enableExtraCollections = true
 
     private val keyboardCollection: ByteArray = hidBytes(
         // Generic Desktop / Keyboard
@@ -478,13 +486,41 @@ class BluetoothHidController(
             Log.w(TAG, "connect security: ${e.message}")
             false
         }
-        if (ok) prefs.edit().putString("last_host", dev.address).apply()
+        if (ok) {
+            prefs.edit().putString("last_host", dev.address).apply()
+            bumpHistory(dev.address)
+        }
         Log.d(TAG, "connect $address bonded=${bonded != null} registered=$registered ok=$ok")
         result.success(ok)
     }
 
     private fun lastHost(result: MethodChannel.Result) {
         result.success(prefs.getString("last_host", "") ?: "")
+    }
+
+    /**
+     * 连接历史：最近连成功的排最前，重复地址提到队首，最多留 12 条。
+     *
+     * 选中一个主机页时按这份顺序排列表——之前只按系统配对列表的原始顺序，
+     * 十几台设备里想找刚才用的那台得往下翻，最后那台甚至被列表底边切掉。
+     */
+    private fun bumpHistory(address: String) {
+        if (address.isBlank()) return
+        val old = (prefs.getString("host_history", "") ?: "")
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(address, ignoreCase = true) }
+        val next = (listOf(address) + old).take(12)
+        prefs.edit().putString("host_history", next.joinToString(",")).apply()
+        Log.d(TAG, "hostHistory=${next.joinToString(",")}")
+    }
+
+    private fun hostHistory(result: MethodChannel.Result) {
+        val list = (prefs.getString("host_history", "") ?: "")
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        result.success(list)
     }
 
     @SuppressLint("MissingPermission")
