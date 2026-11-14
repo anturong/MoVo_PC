@@ -226,10 +226,11 @@ adb shell reboot                               # 开机后蓝牙自启，读到�
 |---|---|---|
 | 坚果 `bt_config.xml` | ① 删 10 行 `Hid*`（第一轮）② 写入 144B 三集合描述符（最终态） | 原始备份 `backup/jmgo_btcfg2/bt_config.xml.orig`（79014B）；中间态 `.clean`；144B 版 `bt_config.144.xml`、`bt_config.live144.xml` |
 | 坚果蓝牙服务 | 多次 `kill -9` / `pm disable` + `pm enable` + `reboot` | 收工复核：`pm list packages -e | grep bluetooth` 有包、`pidof` 有进程、`bluetooth_on=1` |
-| 坚果临时文件 | `/data/local/tmp/ev*.txt`、`/sdcard/*.png`、`/sdcard/ui*.xml` | 2026-11-14 19:5x 已全部删除 |
+| 坚果临时文件 | `/data/local/tmp/ev*.txt`、`bt_*.xml` 取证副本、`logo.img`（32MB 分区 dd 副本）、`/sdcard/*.png`+`*.xml` | 2026-11-14 20:20 已全部删除（临时目录只剩 `adbhelper_server.apk`/`scrcpy_server.apk`/`icons`） |
 | 手机显示 | `wm size 2560x1600 / 2412x1500`、`wm density 240/160/120`、`user_rotation 0/1`、`accelerometer_rotation 0` | 已 `wm size reset; wm density reset`，旋转改回 `1`/`0` |
-| 手机息屏与常亮 | `screen_off_timeout 2147483647`、`stay_on_while_plugged_in 7` | 已复原：`screen_off_timeout=300000`、`stay_on_while_plugged_in=15`（原值） |
-| 手机调试文件 | `/sdcard/*.png` 截图 242 个、`ui*.xml` dump | 2026-11-14 19:50 已清空 |
+| 手机息屏与常亮 | `screen_off_timeout 2147483647`、`stay_on_while_plugged_in 7` | 已复原：`screen_off_timeout=1800000`（30 分钟，首次改动前读到的原值）、`stay_on_while_plugged_in=15`（原值） |
+| 手机调试文件 | `/sdcard/*.xml` uiautomator dump **157 个**（11-09~11-14 累积）、`/data/local/tmp/*.png|*.xml` **33 个** | 2026-11-14 20:20 已清空（删除前逐类校验过内容均为 `<hierarchy>` dump / 调试截图） |
+| 布局边界 / 动画缩放 | 只**读过**未改：`debug.layout=false`、三个动画缩放 `0/0/0`（会话首次读取即为 0，非本次调试所致） | 无需复原；如需恢复动画：`settings put global window_animation_scale 1`（另两个同名替换） |
 | 手机安装包 | 旧 `com.movo.input` v1.28.0（签名 `ff8fe87a`）与 `.dev` 调试包（`8eaa4310`）签名冲突 | 两者均已卸载，重装正式版 `com.movo.input` v1.29.0（versionCode 2035）；旧包本地记录随之清空 |
 | 坚果分区 | 无（只读 dd） | — |
 
