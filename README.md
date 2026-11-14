@@ -70,6 +70,9 @@ adb shell cat /system/usr/keylayout/Generic.kl                            # keyc
 
 见 [Releases](https://github.com/anturong/MoVo_PC/releases)：Windows 安装版 / 免安装绿色版 / Android arm64 APK。
 
+Android 最新为 **v1.29.0**（`MoVoPC-1.29-arm64.apk`，包名 `com.movo.input`，minSdk 26）。
+从 v1.28 覆盖安装若提示签名不一致，先卸载旧包再装（旧包的本地记录会清空）。
+
 > 麦克风模式需要 [VB-CABLE 虚拟声卡](https://vb-audio.com/Cable/)（第三方驱动，未随安装包分发）。
 > Windows 录音软件里选 **`CABLE Output`** 作为输入设备即可。
 
@@ -127,6 +130,7 @@ flutter build apk --release
 
 | 文档 | 内容 |
 |---|---|
+| [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B）的成因与修法、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
 | [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南：换机器从零出 APK 与 PC 安装包（版本锁定 / 命令 / 验收 / 可复现边界） |
 | [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 收工交班：本次修订说明、现存问题清单、下一轮工作重点与环境速查 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
@@ -134,9 +138,18 @@ flutter build apk --release
 
 ## 版本
 
-当前 **v1.28.0**（手机端新增蓝牙键盘模式；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+当前 **v1.29.0**（versionCode 2035；手机端蓝牙键盘三集合描述符落地并实机验证；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
 
-- **未发布（工作区改动，2026-11-14）**：小米 MiTV2-49 端到端打通并实测。电视侧把手机枚举成 `OPPO Reno10 5G`（`/dev/input/event10`），逐键验证方向 / Enter / 返回 / 主页全部产生对应 `KEY_*`。**Tab 与 Menu 的语义经实测厘清**：Tab（`0x2B` → `KEY_TAB`）在 launcher 上能**驱动焦点顺序前进**（实测 TAB×1 从「小城良方」跳到「伟大的长征」，TAB×4 跨区域跳到底部「电影」按钮），与 DPAD 的几何导航互补；Menu（`KEYCODE_MENU(82)`，走 Consumer `0x0040`）会**拉起系统工具条**（搜索/模式/一键优化/米家/信号源/设置/投屏/通知/用户反馈）。两者是不同语义，不是替代关系。**触控板改为真鼠标指针**：HID 描述符加第三个集合 Generic Desktop / Mouse（Report 3，4 字节 `buttons+REL_X+REL_Y+wheel`，描述符 144 字节，本地解析校验通过），单指滑动驱动光标、压感 0.55x–2.0x 调速度、轻点左键、长按 380 ms 拖拽、双指滚轮、落点带荧光光斑；「方向键」旧行为保留为面板可切换模式。另修 `_showPairing()` 设备列表不可滚动导致第 3 个以后设备点不到的 bug。**未实机验证**（本机无 Flutter/JDK，未出包）；电视框架虽有 `CursorInputMapper / Mode: pointer`，但向 `eventserver-Mouse` 注入 REL/BTN 无任何反应，不能代跑真实 HID 鼠标，光标行为仍需新包确认。
+- **v1.29.0（2026-11-14）**：蓝牙键盘正式进入「按键 + 遥控 + 指针」三通路可用状态，并在坚果 JMGO H70 上完整实测。
+  - **描述符改回三集合**（Keyboard Report 1 / Consumer Report 2 / Mouse Report 3，共 144 字节），桌面、返回、音量、静音、播放与触控板指针重新有定义；`legacyHost` 兼容开关（顶栏 `Std`/`Compat`）保留为旧主机兜底。
+  - **根因是主机缓存**：H70 配对时把 SDP 写进 `/data/misc/bluedroid/bt_config.xml`（`HidSubClass=0xC0`、111B 描述符），此后不再重做 SDP，于是「按键变成鼠标位移、光标不出现」。修法两步：`pm disable com.android.bluetooth` → 写入 144B → `pm enable` → 重启（栈活着时改文件会被内存副本写回）。用户侧等价解法是主机「忘记此设备」重新配对。
+  - **实测**：投影搜索框真实打出 `1sxqwhwer`；桌面键（Consumer `0x0223`）回首页；触控板「指针」模式连续 `EV_REL REL_X/REL_Y`，左键可打开卡片详情。
+  - **选主机页重做**：独立的竖屏 `BtConnectScreen`（可滚动列表 + 手动 MAC 直连 + 记住上次主机），原生侧存 `host_history`（最多 12 条），最后连上的置顶并标「上次使用」；不再先强制横屏，横屏只在键盘页切。
+  - **触控板指示灯**：宿主不画光标，本地在板面给一个常驻荧光绿点（归一化跟手、按压加脉冲环），指针/方向键两种模式互不叠加；触控板默认收起。
+  - **TV 键盘布局修复**：`Center > FittedBox` 在宽度受限时把板子画出父级导致右列被切，改为外层 `SizedBox` 夹死 + `BoxFit.scaleDown` + 1.5% 余量。
+  - 全量排障过程与所有坑见 [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md)。
+
+- **v1.28.0 之后的未发布取证（2026-11-14，已并入 v1.29.0）**：小米 MiTV2-49 端到端打通并实测。电视侧把手机枚举成 `OPPO Reno10 5G`（`/dev/input/event10`），逐键验证方向 / Enter / 返回 / 主页全部产生对应 `KEY_*`。**Tab 与 Menu 的语义经实测厘清**：Tab（`0x2B` → `KEY_TAB`）在 launcher 上能**驱动焦点顺序前进**（实测 TAB×1 从「小城良方」跳到「伟大的长征」，TAB×4 跨区域跳到底部「电影」按钮），与 DPAD 的几何导航互补；Menu（`KEYCODE_MENU(82)`，走 Consumer `0x0040`）会**拉起系统工具条**（搜索/模式/一键优化/米家/信号源/设置/投屏/通知/用户反馈）。两者是不同语义，不是替代关系。**触控板改为真鼠标指针**：HID 描述符加第三个集合 Generic Desktop / Mouse（Report 3，4 字节 `buttons+REL_X+REL_Y+wheel`，描述符 144 字节，本地解析校验通过），单指滑动驱动光标、压感 0.55x–2.0x 调速度、轻点左键、长按 380 ms 拖拽、双指滚轮、落点带荧光光斑；「方向键」旧行为保留为面板可切换模式。另修 `_showPairing()` 设备列表不可滚动导致第 3 个以后设备点不到的 bug。**未实机验证**（本机无 Flutter/JDK，未出包）；电视框架虽有 `CursorInputMapper / Mode: pointer`，但向 `eventserver-Mouse` 注入 REL/BTN 无任何反应，不能代跑真实 HID 鼠标，光标行为仍需新包确认。（→ 该疑问已在 v1.29.0 的坚果 H70 实测中解决，见上一条。）
 
 - **v1.28.0 r1（修订版，版本号仍是 1.28.0，只加修订号：versionCode 2028→2029 / +14→+15）**：在华为「主卧的智慧屏」上端到端打通后，用 adb 实测校正键码。覆盖安装 + `am force-stop` 重拉 `/bt` 后，电视 `HidHostService.mInputDevices` 里手机 MAC 从 `0` 变 `2`，枚举出 `Device 6: OPPO Reno10 5G`（`/dev/input/event5`）；`getevent -l` 证实键盘集合有效（`0007001e → KEY_1`、`0007001a → KEY_W`），而 **Consumer `0x042–0x045` 在华为这版内核里一个事件都不产生**——首版把 `getevent -i` 的能力位图误当成事件映射，方向键和触控板因此全失效。据此把默认「遥控器」逻辑改回**键盘方向 `0x4F–0x52` + 键盘 Enter `0x28` + Consumer 返回/主页**（原装遥控器同款通道），全 Consumer 方案保留为备用逻辑；Esc 改发控制器返回；触控板随方向键一起恢复；字母数字键位与 HID 描述符一个字节未动。主界面右上角「小虫子」换成蓝牙图标（点开蓝牙页并展开触控板），调试模式收进「设置 > 调试」的 Switch。**键码依据全部来自电视端 adb 只读探析**（`dumpsys bluetooth_manager` / `dumpsys input` / `getevent -il` / `Generic.kl` / 内核 `hid-input.c`），证据链见 [ADB_KEYCODE_PROBE.md](ADB_KEYCODE_PROBE.md)，r1 实测与复验命令见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)。**PC 端依旧零改动。** 待办：小米电视未实测；华为端方向键键值待现场复验。
 

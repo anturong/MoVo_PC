@@ -224,9 +224,13 @@ adb shell reboot                               # 开机后蓝牙自启，读到�
 
 | 对象 | 改动 | 备份 / 复原方式 |
 |---|---|---|
-| 坚果 `bt_config.xml` | 删除手机条目里的 10 行 `Hid*` | 原始备份 `backup/jmgo_btcfg/bt_config.xml.bak`；清理版 `bt_config.xml.new` |
-| 坚果蓝牙进程 | 多次 `kill -9`（框架自动拉起） | 无需处理 |
-| 手机显示 | `wm size/density/user_rotation` 临时改过 | 已 `wm size reset; wm density reset` 复原 |
+| 坚果 `bt_config.xml` | ① 删 10 行 `Hid*`（第一轮）② 写入 144B 三集合描述符（最终态） | 原始备份 `backup/jmgo_btcfg2/bt_config.xml.orig`（79014B）；中间态 `.clean`；144B 版 `bt_config.144.xml`、`bt_config.live144.xml` |
+| 坚果蓝牙服务 | 多次 `kill -9` / `pm disable` + `pm enable` + `reboot` | 收工复核：`pm list packages -e | grep bluetooth` 有包、`pidof` 有进程、`bluetooth_on=1` |
+| 坚果临时文件 | `/data/local/tmp/ev*.txt`、`/sdcard/*.png`、`/sdcard/ui*.xml` | 2026-11-14 19:5x 已全部删除 |
+| 手机显示 | `wm size 2560x1600 / 2412x1500`、`wm density 240/160/120`、`user_rotation 0/1`、`accelerometer_rotation 0` | 已 `wm size reset; wm density reset`，旋转改回 `1`/`0` |
+| 手机息屏与常亮 | `screen_off_timeout 2147483647`、`stay_on_while_plugged_in 7` | 已复原：`screen_off_timeout=300000`、`stay_on_while_plugged_in=15`（原值） |
+| 手机调试文件 | `/sdcard/*.png` 截图 242 个、`ui*.xml` dump | 2026-11-14 19:50 已清空 |
+| 手机安装包 | 旧 `com.movo.input` v1.28.0（签名 `ff8fe87a`）与 `.dev` 调试包（`8eaa4310`）签名冲突 | 两者均已卸载，重装正式版 `com.movo.input` v1.29.0（versionCode 2035）；旧包本地记录随之清空 |
 | 坚果分区 | 无（只读 dd） | — |
 
 ## 7. 待办

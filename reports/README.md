@@ -13,6 +13,7 @@
 | [探针报告-华为KANT-350C](huawei_KANT-350C.md) | 华为电视的对照样本（也是唯一一台触控板有反馈的机型） |
 | [逆向报告-小米蓝牙飞鼠](xiaomi_airmouse_reverse.md) | 闭源小米遥控服务与 BT Remote App 的逆向分析，以及对照实验 |
 | [逆向报告-坚果蓝牙遥控器(superli)](bt_rc_app_compare.md) | 坚果 H70 上闭源「蓝牙遥控器」App 的 HID 能力取证，与我们技术路线的逐项差异 |
+| [排障手册（v1.29）](../docs/BT_HID_TROUBLESHOOTING.md) | **踩坑总表**：三层取证方法、描述符缓存的写回机制、UI/adb 各类坑、一键验收脚本、调试痕迹还原清单 |
 
 ## 三句话读懂全部
 
