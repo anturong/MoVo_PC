@@ -89,6 +89,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   bool _glowOn = false;
   Timer? _glowOff;
   Timer? _holdTimer;
+
+  /// 荧光指针位置：归一化到触控板可用区（0..1），窗口尺寸变化不会丢。
+  Offset _cursorPos = const Offset(0.5, 0.5);
+  Size _padSize = Size.zero;
   double _moveAccX = 0;
   double _moveAccY = 0;
   double _wheelAcc = 0;
@@ -1246,7 +1250,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   Widget _padModeChip(String label, bool pointer, double s) {
     final bool on = _padPointer == pointer;
     return GestureDetector(
-      onTap: () => setState(() => _padPointer = pointer),
+      onTap: () => setState(() {
+        _padPointer = pointer;
+        // 切回指针模式时把荧光点放回中心，免得它停在上次边缘位置让人以为没动
+        if (pointer) _cursorPos = const Offset(0.5, 0.5);
+      }),
       child: Container(
         padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 3 * s),
         decoration: BoxDecoration(
@@ -1299,30 +1307,102 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     ),
     child: ClipRRect(
       borderRadius: BorderRadius.circular(8 * s),
-      child: Listener(
-        behavior: HitTestBehavior.opaque,
-        onPointerDown: _padDown,
-        onPointerMove: _padMove,
-        onPointerUp: _padUp,
-        onPointerCancel: _padUp,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            Center(
-              child: Text(
-                _padPointer ? '滑动移动指针' : '滑动控制方向',
-                style: TextStyle(
-                  color: const Color(0xFF6E7A84),
-                  fontSize: 10.5 * s,
+      child: LayoutBuilder(
+        builder: (BuildContext ctx, BoxConstraints c) {
+          _padSize = Size(c.maxWidth, c.maxHeight);
+          return Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _padDown,
+            onPointerMove: _padMove,
+            onPointerUp: _padUp,
+            onPointerCancel: _padUp,
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                Center(
+                  child: Text(
+                    _padPointer ? '滑动移动指针' : '滑动控制方向',
+                    style: TextStyle(
+                      color: const Color(0xFF6E7A84),
+                      fontSize: 10.5 * s,
+                    ),
+                  ),
                 ),
-              ),
+                // 指针模式：荧光点常驻，跟着相对位移走（宿主不画光标，这里给本地反馈）；
+                // 方向键模式：只有按住时的指尖光晕，避免两套指示混在一起。
+                if (_padPointer)
+                  _cursorDot(s, c)
+                else if (_glowAt != null)
+                  _glowDot(),
+              ],
             ),
-            if (_glowAt != null) _glowDot(),
-          ],
-        ),
+          );
+        },
       ),
     ),
   );
+
+  /// 常驻荧光点：位置用归一化坐标存，窗口尺寸变化（旋转/分屏）不会丢。
+  Widget _cursorDot(double s, BoxConstraints c) {
+    final double x = (_cursorPos.dx * c.maxWidth).clamp(0.0, c.maxWidth);
+    final double y = (_cursorPos.dy * c.maxHeight).clamp(0.0, c.maxHeight);
+    final bool pressed = _padButtons != 0;
+    final double halo = (pressed ? 64.0 : 54.0) * s;
+    final double core = 11 * s;
+    return Positioned(
+      left: x - halo / 2,
+      top: y - halo / 2,
+      child: IgnorePointer(
+        child: SizedBox(
+          width: halo,
+          height: halo,
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              // 外层荧光晕
+              Container(
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  gradient: RadialGradient(
+                    colors: <Color>[
+                      Color(0x884DFFC2),
+                      Color(0x2E4DFFC2),
+                      Color(0x004DFFC2),
+                    ],
+                  ),
+                ),
+              ),
+              // 按下时加一圈脉冲环
+              if (pressed)
+                Container(
+                  width: halo * 0.52,
+                  height: halo * 0.52,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(color: const Color(0xCC4DFFC2), width: 1.4 * s),
+                  ),
+                ),
+              Container(
+                width: core,
+                height: core,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: const Color(0xFFD8FFF0),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(
+                      color: const Color(0xCC4DFFC2),
+                      blurRadius: 12 * s,
+                      spreadRadius: 3 * s,
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 
   void _padDown(PointerDownEvent e) {
     _padPointers[e.pointer] = e.localPosition;
@@ -1389,6 +1469,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     final double gain = _pressGain(e.pressure, e.pressureMin, e.pressureMax);
     _moveAccX += d.dx * gain;
     _moveAccY += d.dy * gain;
+    // 荧光点只做视觉反馈：按板面像素归一化跟手移动，边到边钳住不越界。
+    if (_padSize.width > 8 && _padSize.height > 8) {
+      _cursorPos = Offset(
+        (_cursorPos.dx + d.dx / _padSize.width).clamp(0.02, 0.98),
+        (_cursorPos.dy + d.dy / _padSize.height).clamp(0.02, 0.98),
+      );
+    }
     _flushPadMove();
   }
 
