@@ -76,3 +76,9 @@ pc/dist1270/
 backup/
 analysis/**/*.apk
 screenshots/probe/
+
+# 调试截图（ad-hoc screencap / uiautomator dump）不入库，README 用图已单独跟踪
+screenshots/*.png
+screenshots/*.xml
+!screenshots/0*.png
+!screenshots/reference_*.png

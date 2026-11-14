@@ -79,6 +79,8 @@ EXPECTED: List[Tuple[str, str, int, str, str]] = [
 
 ADB_CANDIDATES = [
     "adb",
+    os.path.expandvars(r"%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe"),
+    os.path.expandvars(r"%LOCALAPPDATA%\Android\platform-tools\adb.exe"),
     r"D:\Android\Sdk\platform-tools\adb.exe",
     r"C:\Users\41456\AppData\Local\Android\Sdk\platform-tools\adb.exe",
     r"D:\platform-tools\adb.exe",

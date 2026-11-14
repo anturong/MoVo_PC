@@ -8,7 +8,6 @@ plugins {
 android {
     namespace = "com.movo.input"
     compileSdk = 36
-    ndkVersion = "26.3.11579264"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
@@ -22,6 +21,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.movo.input"
+        applicationIdSuffix = ".dev"  // TEMP: 与已安装的发布签名版本并存，验证后删除
         minSdk = 26
         targetSdk = 35
         versionCode = flutter.versionCode

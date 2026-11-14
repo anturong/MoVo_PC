@@ -4,3 +4,9 @@ keyboard>=0.13.5
 pillow>=10
 qrcode>=7.4
 pystray>=0.19
+numpy>=1.26
+sounddevice>=0.4.6
+PySide6>=6.6
+
+# AI denoise (lazy-loaded by server._init_denoiser, heavy):
+# torch torchaudio deepfilternet

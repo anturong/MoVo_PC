@@ -1,8 +1,9 @@
 """无界面启动 MoVo-Input PC 端服务（测试用）。"""
 import sys
 import time
+from pathlib import Path
 
-sys.path.insert(0, r"D:\RAID_NAS备份\x\MoVo-Input\pc")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import server as s  # noqa: E402
 
