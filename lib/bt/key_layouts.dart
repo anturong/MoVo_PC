@@ -1,21 +1,26 @@
 import 'hid_codes.dart';
 
-/// 数据驱动键位表：只此一套布局（弹出式触控板那版）。
-/// 用户明确「后期键盘可能会改」，所以这里只放数据，
-/// 渲染与报文都不写死任何键帽；改键位只改本文件。
+/// 数据驱动键位表：两套版式（带 F 行 / 无 F 行），16 列。
+/// 版式来自设计稿 `键盘1-带F行版.html` / `键盘2-无F行版.html`；
+/// 网格模型沿用 Bluke（`ui/KeyboardLayouts.kt`）的**全局单位坐标**：
+/// 所有行共用同一个 u，因此列与列严格对齐、键帽恒为正方形。
 ///
-/// 导航键放在右下角（用户截图圈出的原右 Shift / 右 Win / 右 Alt / Fn 那一块），
-/// 倒 T 排布；它们发什么字节由当前 NavScheme（逻辑方案）决定，不是另一套布局。
+/// 改键位只改本文件，渲染与报文都不写死任何键帽。
 
 enum KeyVisual { normal, fn, accent }
 
 class KeyDef {
-  /// 网格坐标与尺寸，单位是「列宽 u」。
+  /// 全局网格坐标，单位是「一个字母键宽」。
   final double x;
   final double y;
   final double w;
   final double h;
+
   final String label;
+
+  /// 键帽上档符号（`1 !` 里那个 `!`），仅显示，不发报文。
+  final String sub;
+
   final KeyVisual visual;
 
   /// 普通键：直接发出的报文。
@@ -25,25 +30,33 @@ class KeyDef {
   /// 由当前 NavScheme 决定实际报文，界面上可在电视现场切换。
   final String? navRole;
 
-  /// 粘性修饰键（Shift / Ctrl / Alt / Win），按住时并入 modifier 字节。
+  /// 粘性修饰键（Shift / Ctrl / Alt），按住时并入 modifier 字节。
   final int? modifier;
+
+  /// 本地功能键（M）：不发任何报文，只切本机界面（触控板）。
+  final bool local;
 
   const KeyDef({
     required this.x,
     required this.y,
+    required this.w,
+    required this.h,
     required this.label,
-    this.w = 1,
-    this.h = 1,
+    this.sub = '',
     this.visual = KeyVisual.normal,
     this.action,
     this.navRole,
     this.modifier,
+    this.local = false,
   });
 }
 
 class KeyLayout {
   final String id;
+
+  /// 顶栏 chip 上的文案。
   final String label;
+  final String description;
   final double cols;
   final double rows;
   final List<KeyDef> keys;
@@ -51,109 +64,248 @@ class KeyLayout {
   const KeyLayout({
     required this.id,
     required this.label,
+    required this.description,
     required this.cols,
     required this.rows,
     required this.keys,
   });
 }
 
-HidAction _kb(String label, {int modifier = 0}) {
-  final int? code = kHidKeyCodes[label];
-  if (code == null) throw ArgumentError('未登记的键码: $label');
-  return HidAction.keyboard(code, modifier: modifier);
+/// 键位表里的一格：[w] 是宽度（单位 u），[hid] 显式指定 HID 表中的键名
+/// （用于 `Space`、`Caps Lock` 这类显示文案与键名不一致的键）。
+class _C {
+  final double w;
+  final String label;
+  final String sub;
+  final KeyVisual visual;
+  final String? nav;
+  final int? mod;
+  final String? hid;
+  /// 直接指定 Consumer usage（0x00xx / 0x02xx）。有值时覆盖 [hid]。
+  /// 电视只认 Consumer 页的那几个「遥控器键」，键盘页里同名键在 TV 上等于空键：
+  /// Home(0x4A)→MOVE_HOME（光标到行首，不回桌面）、PgUp/PgDn/End 无人处理、
+  /// PrtSc/Scroll 在 Android 侧连映射都没有。
+  final int? ac;
+
+  const _C(
+    this.w,
+    this.label, {
+    this.sub = '',
+    this.visual = KeyVisual.normal,
+    this.nav,
+    this.mod,
+    this.hid,
+    this.ac,
+  });
 }
 
-KeyDef _k(
-  double x,
-  double y,
-  double w,
-  String label, {
-  KeyVisual visual = KeyVisual.normal,
-  String? navRole,
-  int? modifier,
-  int? consumer,
-}) {
-  return KeyDef(
-    x: x,
-    y: y,
-    w: w,
-    label: label,
-    visual: visual,
-    action: consumer != null
-        ? HidAction.consumer(consumer)
-        : (modifier == null && navRole == null ? _kb(label) : null),
-    navRole: navRole,
-    modifier: modifier,
-  );
+HidAction? _kbFor(String name) {
+  if (name.isEmpty) return null;
+  final String key = name == 'Caps Lock' ? 'Caps' : name;
+  final int? code = kHidKeyCodes[key] ?? kHidKeyCodes[key.toLowerCase()];
+  return code == null ? null : HidAction.keyboard(code);
 }
 
-/// 弹出式触控板版：Bluke 极简 5 行 15 列，右下角换成方向键。
-KeyLayout _popupLayout() {
-  final List<KeyDef> k = <KeyDef>[];
-
-  // 行 0：Esc + 1–0 + - = \ `
-  // 用户要求：Esc 键改发「控制器的返回」，不再是键盘 ESCAPE。
-  // 跟随当前 NavScheme 的 back：默认遥控器方案发 Consumer 0x0224(AC Back)，
-  // 纯键盘方案发键盘 0x29(Esc)。键帽保留 Esc，布局不变。
-  k.add(_k(0, 0, 1, 'Esc', navRole: 'back', visual: KeyVisual.accent));
-  const String digits = '1234567890';
-  for (int i = 0; i < digits.length; i++) {
-    k.add(_k(1 + i.toDouble(), 0, 1, digits[i]));
+KeyLayout _layoutOf(
+  String id,
+  String label,
+  String description,
+  List<List<_C>> rows,
+) {
+  final List<KeyDef> out = <KeyDef>[];
+  double cols = 0;
+  for (int r = 0; r < rows.length; r++) {
+    final List<_C> row = rows[r];
+    double total = 0;
+    for (final _C c in row) {
+      total += c.w;
+    }
+    if (total > cols) cols = total;
+    double x = 0;
+    for (final _C c in row) {
+      final bool plain = c.nav == null && c.mod == null;
+      out.add(KeyDef(
+        x: x,
+        y: r.toDouble(),
+        w: c.w,
+        h: 1,
+        label: c.label,
+        sub: c.sub,
+        visual: c.visual,
+        action: c.ac != null
+            ? HidAction.consumer(c.ac!)
+            : (plain ? _kbFor(c.hid ?? c.label) : null),
+        navRole: c.nav,
+        modifier: c.mod,
+        local: false,
+      ));
+      x += c.w;
+    }
   }
-  k.add(_k(11, 0, 1, '-'));
-  k.add(_k(12, 0, 1, '='));
-  k.add(_k(13, 0, 1, '\\'));
-  k.add(_k(14, 0, 1, '`'));
-
-  // 行 1：Tab + q..p + [ ] + Backspace
-  k.add(_k(0, 1, 1.5, 'Tab', visual: KeyVisual.fn));
-  const String q = 'qwertyuiop';
-  for (int i = 0; i < q.length; i++) {
-    k.add(_k(1.5 + i, 1, 1, q[i]));
-  }
-  k.add(_k(11.5, 1, 1, '['));
-  k.add(_k(12.5, 1, 1, ']'));
-  k.add(_k(13.5, 1, 1.5, 'Backspace', visual: KeyVisual.fn));
-
-  // 行 2：Ctrl + a..l + ; ' + Enter
-  // 电视上回车无效，这个橙色大键改成「遥控确认」语义（navRole: ok）。
-  k.add(_k(0, 2, 1.5, 'Ctrl', modifier: kModLCtrl, visual: KeyVisual.fn));
-  const String a = 'asdfghjkl';
-  for (int i = 0; i < a.length; i++) {
-    k.add(_k(1.5 + i, 2, 1, a[i]));
-  }
-  k.add(_k(10.5, 2, 1, ';'));
-  k.add(_k(11.5, 2, 1, "'"));
-  k.add(_k(12.5, 2, 2.5, 'Enter', navRole: 'ok', visual: KeyVisual.accent));
-
-  // 行 3：左 Shift + z..m + , . / + 【右下角：↑ / 返回】
-  k.add(_k(0, 3, 2.25, 'Shift', modifier: kModLShift, visual: KeyVisual.fn));
-  const String z = 'zxcvbnm';
-  for (int i = 0; i < z.length; i++) {
-    k.add(_k(2.25 + i, 3, 1, z[i]));
-  }
-  k.add(_k(9.25, 3, 1, ','));
-  k.add(_k(10.25, 3, 1, '.'));
-  k.add(_k(11.25, 3, 1, '/'));
-  k.add(_k(12.25, 3, 1.75, '↑', navRole: 'up', visual: KeyVisual.fn));
-  k.add(_k(14, 3, 1, '返回', navRole: 'back', visual: KeyVisual.fn));
-
-  // 行 4：Alt Win Space + 【右下角：← ↓ →】倒 T 方向键簇
-  k.add(_k(1.25, 4, 1.5, 'Alt', modifier: kModLAlt, visual: KeyVisual.fn));
-  k.add(_k(2.75, 4, 1.5, 'Win', modifier: kModLWin, visual: KeyVisual.fn));
-  k.add(_k(4.25, 4, 6.5, 'Space'));
-  k.add(_k(10.75, 4, 1.5, '←', navRole: 'left', visual: KeyVisual.fn));
-  k.add(_k(12.25, 4, 1.5, '↓', navRole: 'down', visual: KeyVisual.fn));
-  k.add(_k(13.75, 4, 1.25, '→', navRole: 'right', visual: KeyVisual.fn));
-
   return KeyLayout(
-    id: 'popup',
-    label: '弹出式',
-    cols: 15,
-    rows: 5,
-    keys: k,
+    id: id,
+    label: label,
+    description: description,
+    cols: cols,
+    rows: rows.length.toDouble(),
+    keys: out,
   );
 }
 
-/// 唯一的键位布局。
-final KeyLayout kPopupLayout = _popupLayout();
+/// 上档符号（仅显示，靠 Shift 粘滞出符号，和实体键盘一致）。
+const List<String> _shiftDigits = <String>[
+  '!', '@', '#', r'$', '%', '^', '&', '*', '(', ')',
+];
+
+/// 数字行：` / 1..0 / - = / Backspace，固定 16u（两种版式共用，列完全对齐）。
+/// [esc] 为 false 时行首不再放 Esc（带 F 行版式里 Esc 已在 F 行首格，
+/// 两处都写会得到「两个 Esc」，并把整表撑到 17u）；
+/// [backspace] 用来把省下的 1u 补回去，保住 16u 的整齐右边界。
+List<_C> _digitRow({bool esc = true, double backspace = 2}) => <_C>[
+      if (esc) const _C(1, 'Esc', visual: KeyVisual.accent, nav: 'back'),
+      const _C(1, '`', sub: '~'),
+      for (int i = 1; i <= 9; i++) _C(1, '$i', sub: _shiftDigits[i - 1]),
+      const _C(1, '0', sub: ')'),
+      const _C(1, '-', sub: '\u2212'),
+      const _C(1, '=', sub: '+'),
+      _C(backspace, 'Backspace', visual: KeyVisual.fn),
+    ];
+
+List<_C> _letterRow2() => <_C>[
+      const _C(1.5, 'Tab', visual: KeyVisual.fn),
+      for (final String c in 'qwertyuiop'.split('')) _C(1, c),
+      const _C(1, '[', sub: '{'),
+      const _C(1, ']', sub: '}'),
+      const _C(1.5, r'\', sub: '|'),
+    ];
+
+List<_C> _letterRow3() => <_C>[
+      const _C(1.75, 'Caps Lock', visual: KeyVisual.fn, hid: 'Caps'),
+      for (final String c in 'asdfghjkl'.split('')) _C(1, c),
+      const _C(1, ';', sub: ':'),
+      const _C(1, "'", sub: '"'),
+      // 电视上回车无效：这个橙色大键发的是「遥控确认」（navRole: ok）。
+      const _C(2.25, 'Enter', visual: KeyVisual.accent, nav: 'ok'),
+    ];
+
+List<_C> _letterRow4() => <_C>[
+      const _C(2.25, 'Shift', visual: KeyVisual.fn, mod: kModLShift),
+      for (final String c in 'zxcvbnm'.split('')) _C(1, c),
+      const _C(1, ',', sub: '<'),
+      const _C(1, '.', sub: '>'),
+      const _C(1, '/', sub: '?'),
+      const _C(1.75, 'Shift', visual: KeyVisual.fn, mod: kModRShift),
+      const _C(1, '\u2191', visual: KeyVisual.accent, nav: 'up'),
+    ];
+
+List<_C> _bottomRow() => <_C>[
+      const _C(1, 'Ctrl', visual: KeyVisual.fn, mod: kModLCtrl),
+      // MoVo 的位置放电视菜单键：HID 0x65(Application) → Linux KEY_COMPOSE(127)
+      // → Android KEYCODE_MENU。长按菜单 = 设置，是 TV 上真按得动的键。
+      // 触控板入口改由左侧竖条「触控板」承担，不再占这一格。
+      const _C(1, '菜单', visual: KeyVisual.accent, hid: 'Menu'),
+      const _C(1, 'Alt', visual: KeyVisual.fn, mod: kModLAlt),
+      const _C(7, '', hid: 'Space'),
+      const _C(1, 'Alt', visual: KeyVisual.fn, mod: kModRAlt),
+      const _C(1, 'Fn', visual: KeyVisual.fn),
+      const _C(1, 'Ctrl', visual: KeyVisual.fn, mod: kModRCtrl),
+      const _C(1, '\u2190', visual: KeyVisual.accent, nav: 'left'),
+      const _C(1, '\u2193', visual: KeyVisual.accent, nav: 'down'),
+      const _C(1, '\u2192', visual: KeyVisual.accent, nav: 'right'),
+    ];
+
+/// Fn 层：按住 Fn，F 行换成电视真正吃得下的 Consumer 键（Bluke 同款做法）。
+/// 全部 usage ≤ 0x3FF，落在现有描述符的 Logical Maximum 之内，无需改描述符。
+const Map<String, String> _fnLegends = <String, String>{
+  'F1': '静音',
+  'F2': '音量-',
+  'F3': '音量+',
+  'F4': '上一曲',
+  'F5': '播放',
+  'F6': '下一曲',
+  'F7': '亮度-',
+  'F8': '亮度+',
+  'F12': '休眠',
+};
+
+const Map<String, HidAction> _fnActions = <String, HidAction>{
+  'F1': HidAction.consumer(ConsumerUsage.mute),
+  'F2': HidAction.consumer(ConsumerUsage.volumeDown),
+  'F3': HidAction.consumer(ConsumerUsage.volumeUp),
+  'F4': HidAction.consumer(ConsumerUsage.previousTrack),
+  'F5': HidAction.consumer(ConsumerUsage.playPause),
+  'F6': HidAction.consumer(ConsumerUsage.nextTrack),
+  'F7': HidAction.consumer(ConsumerUsage.brightnessDown),
+  'F8': HidAction.consumer(ConsumerUsage.brightnessUp),
+  'F12': HidAction.consumer(ConsumerUsage.sleep),
+};
+
+/// 按住 Fn 时该键帽改显示的文案；null 表示不变。
+String? fnLegendOf(String label) => _fnLegends[label];
+
+/// 按住 Fn 时该键实际发什么；null 表示这一键没有 Fn 层。
+HidAction? fnActionOf(String label) => _fnActions[label];
+
+/// 版式一：带 F 行（6 行 × 16 列，每行严格对齐到 16u）。
+/// 版式照设计稿：右列（第 16 列）Delete / Home / PgUp / PgDn / End 上下对齐。
+/// 但设计稿这几个键在 TV 上全是空键（Home→MOVE_HOME 只把光标移到行首，
+/// PgUp/PgDn/End 无人处理），所以保留格子、换成 Consumer 真键：
+/// 桌面(AC Home) · 语音搜索(AC Search) · 静音 · 播放暂停。
+final KeyLayout kLayoutFull = _layoutOf(
+  'full',
+  '带 F 行',
+  '6 行 · F1–F12 + 右列遥控键',
+  <List<_C>>[
+    <_C>[
+      const _C(1, 'Esc', visual: KeyVisual.accent, nav: 'back'),
+      for (int i = 1; i <= 12; i++) _C(1, 'F$i', visual: KeyVisual.fn),
+      const _C(1, 'PrtSc', visual: KeyVisual.fn),
+      const _C(1, 'Scroll', visual: KeyVisual.fn),
+      const _C(1, 'Delete', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      // Esc 已在 F 行首格，这里不能再来一个（否则整行 17u、Home 被挤到面板外）。
+      ..._digitRow(esc: false),
+      const _C(1, '桌面', visual: KeyVisual.fn, ac: ConsumerUsage.acHome),
+    ],
+    <_C>[
+      ..._letterRow2(),
+      const _C(1, '语音', visual: KeyVisual.fn, ac: ConsumerUsage.acSearch),
+    ],
+    <_C>[
+      ..._letterRow3(),
+      const _C(1, '静音', visual: KeyVisual.fn, ac: ConsumerUsage.mute),
+    ],
+    <_C>[
+      ..._letterRow4(),
+      const _C(1, '播放', visual: KeyVisual.fn, ac: ConsumerUsage.playPause),
+    ],
+    <_C>[..._bottomRow()],
+  ],
+);
+
+/// 版式二：无 F 行（5 行 × 16 列）。Esc 留在数字行首格，
+/// 右列 Delete / 语音 / 播放 三格补齐 16u，键帽更高更方。
+final KeyLayout kLayoutSlim = _layoutOf(
+  'slim',
+  '无 F 行',
+  '5 行 · 键帽更高更方',
+  <List<_C>>[
+    <_C>[..._digitRow()],
+    <_C>[
+      ..._letterRow2(),
+      const _C(1, 'Delete', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      ..._letterRow3(),
+      const _C(1, '语音', visual: KeyVisual.fn, ac: ConsumerUsage.acSearch),
+    ],
+    <_C>[
+      ..._letterRow4(),
+      const _C(1, '播放', visual: KeyVisual.fn, ac: ConsumerUsage.playPause),
+    ],
+    <_C>[..._bottomRow()],
+  ],
+);
+
+final List<KeyLayout> kKeyLayouts = <KeyLayout>[kLayoutFull, kLayoutSlim];

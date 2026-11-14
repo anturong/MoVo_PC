@@ -1,9 +1,19 @@
 // 软件 B（手机当电视的蓝牙键盘）专用 HID 常量。
 // 与软件 A（MoVo PC 的 WS / 端口 / 服务）完全无关，不 import 任何现有界面。
 
-/// Report ID。描述符只有两个顶层集合：键盘 + Consumer。
+/// Report ID。描述符有三个顶层集合：键盘 + Consumer + 鼠标。
 const int kReportKeyboard = 1;
 const int kReportConsumer = 2;
+
+/// 鼠标集合（Generic Desktop / Mouse，相对坐标）。
+/// 报文 4 字节：[按键位, REL_X, REL_Y, 滚轮]，X/Y 为有符号单字节（-127..127）。
+/// 电视框架收到后才创建带 REL 轴的输入设备并画出光标 —— 这是「真指针」的唯一途径。
+const int kReportMouse = 3;
+
+/// 鼠标按键位（第 0 字节）。
+const int kMouseLeft = 0x01;
+const int kMouseRight = 0x02;
+const int kMouseMiddle = 0x04;
 
 /// HID Usage Page 0x07 Keyboard/Keypad 键码。
 const Map<String, int> kHidKeyCodes = <String, int>{
@@ -24,6 +34,7 @@ const Map<String, int> kHidKeyCodes = <String, int>{
   'Right': 0x4F, 'Left': 0x50, 'Down': 0x51, 'Up': 0x52,
   'Insert': 0x49, 'Home': 0x4A, 'PgUp': 0x4B, 'Delete': 0x4C,
   'End': 0x4D, 'PgDn': 0x4E,
+  'PrtSc': 0x46, 'Scroll': 0x47, 'Pause': 0x48, 'Num': 0x53, 'Menu': 0x65,
 };
 
 /// 键盘报文第 1 字节的修饰键位。
@@ -51,6 +62,8 @@ class ConsumerUsage {
   static const int volumeDown = 0x00EA;
   static const int playPause = 0x00CD;
   static const int stop = 0x00B7;
+  static const int previousTrack = 0x00B6;
+  static const int nextTrack = 0x00B5;
   static const int acHome = 0x0223;
   static const int acBack = 0x0224;
   static const int acSearch = 0x0221;

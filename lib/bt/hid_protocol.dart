@@ -23,9 +23,28 @@ List<int> consumerReport(int usage) => <int>[
       (usage >> 8) & 0xFF,
     ];
 
+/// 鼠标 Report ID 3：4 字节 = 按键位 + REL_X + REL_Y + 滚轮。
+/// X/Y 是**相对位移**（有符号单字节），主机收到后自己累加并移动光标；
+/// 单次超过 ±127 会被截断，所以在调用侧先分量、再分帧发送。
+List<int> mouseReport({
+  int buttons = 0,
+  int dx = 0,
+  int dy = 0,
+  int wheel = 0,
+}) =>
+    <int>[
+      buttons & 0xFF,
+      _clamp127(dx),
+      _clamp127(dy),
+      _clamp127(wheel),
+    ];
+
+int _clamp127(int v) => v > 127 ? 127 : (v < -127 ? -127 : v);
+
 /// 松开按键必须补发一个全 0 报文，否则主机会认为键一直按着。
 List<int> releaseReport(int reportId) {
   if (reportId == kReportConsumer) return consumerReport(0);
+  if (reportId == kReportMouse) return mouseReport();
   return keyboardReport();
 }
 

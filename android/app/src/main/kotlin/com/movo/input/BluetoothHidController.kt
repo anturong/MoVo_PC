@@ -20,12 +20,13 @@ import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executor
 
 /**
- * 软件 B：手机当电视的蓝牙键盘。
+ * 软件 B：手机当电视的蓝牙键盘 / 触控板。
  *
  * 与软件 A（MoVo PC 的 WS / 端口 / PC 服务）完全无关。
- * 只注册两个顶层集合：键盘 Report 1 + Consumer Control Report 2，
- * 子类用 SUBCLASS1_KEYBOARD（不用 combo），避免电视整包拒收描述符。
- * 原生层只透传字节，键码 / usage 映射全在 Dart，换映射不必重编。
+ * 注册三个顶层集合：键盘 Report 1 + Consumer Control Report 2 + 鼠标 Report 3。
+ * 子类仍用 SUBCLASS1_KEYBOARD（不用 combo），避免电视整包拒收描述符；
+ * 主机走 report protocol 时三个集合都可用，只有协商到 boot protocol 才只认键盘。
+ * 原生层只透传字节，键码 / usage / 指针位移全在 Dart，换映射不必重编。
  */
 class BluetoothHidController(
     private val activity: MainActivity,
@@ -91,9 +92,13 @@ class BluetoothHidController(
     }
 
     // ---- HID report descriptor -------------------------------------------------
-    // Report 1: 标准 boot keyboard，8B = 修饰键 + 保留 + 6 键码，带 LED output。
-    // Report 2: Consumer Control，16 位 usage 数组（小端 2B），范围 0x0000-0x03FF。
-    // 没有鼠标集合、没有手柄集合 —— 电视不显示光标，多一个集合就多一份被拒风险。
+    // 集合分三层，Report ID 各自独立：
+    //   Report 1 键盘     8B = 修饰键 + 保留 + 6 键码，带 LED output
+    //   Report 2 Consumer 16 位 usage 数组（小端 2B），范围 0x0000-0x03FF
+    //   Report 3 鼠标     4B = 按键位 + REL_X + REL_Y + 滚轮
+    // Report 3 是「真指针」的来源：电视框架据此创建带 REL 轴的输入设备并画光标。
+    // 小米 MiTV2-49 上自带 eventserver-Mouse（REL_X/REL_Y + BTN_LEFT），说明框架
+    // 本身支持指针；此前只注册键盘 + Consumer，所以电视永远不显示光标。
     private fun hidBytes(vararg values: Int): ByteArray =
         ByteArray(values.size) { i -> values[i].toByte() }
 
@@ -115,6 +120,19 @@ class BluetoothHidController(
         0x15, 0x00, 0x26, 0xFF, 0x03,
         0x19, 0x00, 0x2A, 0xFF, 0x03,
         0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
+        0xC0,
+        // Generic Desktop / Mouse（相对坐标指针）
+        0x05, 0x01, 0x09, 0x02, 0xA1, 0x01,
+        0x85, 0x03,
+        0x09, 0x01, 0xA1, 0x00,
+        // 三键：左 / 右 / 中，各自 1 bit，补齐 5 bit
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x03,
+        0x15, 0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02,
+        0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+        // X / Y / 滚轮，相对值 -127..127
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38,
+        0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x03, 0x81, 0x06,
+        0xC0,
         0xC0,
     )
 

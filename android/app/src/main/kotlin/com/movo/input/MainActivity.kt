@@ -20,6 +20,17 @@ class MainActivity : FlutterActivity() {
     private var pendingLocale: String? = null
     private var recognizer: SpeechRecognizer? = null
     private var btHid: BluetoothHidController? = null
+    private var keySound: KeySoundPlayer? = null
+
+    /**
+     * 现场直达：`adb shell am start ... --es route /bt` 直接进键盘页。
+     *
+     * Flutter 的 MaterialApp 会把这里返回的值当作 initialRoute，
+     * 所以 `-n com.movo.input/.MainActivity --es route /bt` 才真的生效
+     * （之前 README 里写了这条命令，但没实现，实际只会落在首页）。
+     */
+    override fun getInitialRoute(): String? =
+        intent?.getStringExtra("route") ?: super.getInitialRoute()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -31,6 +42,7 @@ class MainActivity : FlutterActivity() {
                 }
             }
         btHid = BluetoothHidController(this, flutterEngine.dartExecutor.binaryMessenger)
+        keySound = KeySoundPlayer(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
     private fun recognizerIntent(localeTag: String?): Intent =
