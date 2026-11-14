@@ -76,6 +76,15 @@ cd pc
 
 ## 三、手机端 APK
 
+### 0. 先跑环境自检
+
+```bash
+python tools/check_build_env.py
+```
+
+按第二节的版本表逐项检查 Python / `JAVA_HOME` / Flutter / Android SDK / Inno Setup / 字体 / Gradle 代理 / 已有产物，
+有 `FAIL` 先解决。换机器最容易挂的是「Gradle 代理」那一项。
+
 ### 1. 取代码
 
 ```bash
@@ -136,7 +145,8 @@ package: name='com.movo.input' versionCode='2029' versionName='1.28.0' ... compi
 native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'
 ```
 
-再核对大小：**53–56 MB**（低于 50 MB 通常说明字体没打进去；高于 60 MB 说明多打了 ABI 的 Flutter 引擎）。
+再核对大小：**53–56 MB**。低于 50 MB 通常说明字体没打进去；**高于 60 MB 说明这次没带 `--target-platform android-arm64`**
+（全 ABI 会到 66 MB 左右）。`app-release.apk` 是个会被反复覆盖的文件名，发布前一定要用 `aapt` 再确认一次版本与 ABI。
 
 ### 6. 装到手机（ColorOS 必须带 `-g`）
 
