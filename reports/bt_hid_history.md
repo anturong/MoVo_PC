@@ -48,16 +48,19 @@
 三台的 `Generic.kl` 都命中同一套映射（`key 15 TAB` / `key 28 DPAD_CENTER` / Consumer `0x224→KEY_BACK`），
 **`kNavSchemes` 一套通吃，不需要按机型建键码表**。
 
-### 3.1 但有三处 keycode 语义不同（2026-11-14 晚补测，详见 `reports/keyboard_matrix_2026-11-14.md`）
+### 3.1 但有几个 keycode 语义不同（2026-11-14 晚补测，详见 `reports/keyboard_matrix_2026-11-14.md`）
 
 | Linux KEY | ① 小米 4.3 | ② 华为 10 | ③ 坚果 5.1.1 | ④ 手机 14 | 影响 |
 |---|---|---|---|---|---|
 | `28` 回车 | `ENTER` | `ENTER` | **`DPAD_CENTER`** | `ENTER` | 坚果上 Enter 天然是"确认" |
 | `102` 键盘 Home | **`HOME`** | `MOVE_HOME` | `MOVE_HOME` | `MOVE_HOME` | 键盘 `0x4A` 只有 4.3 老机真回桌面 |
-| `127` 菜单(0x65) | `MENU` | — | — | `MENU` | 坚果系统不消费 MENU（82/176/256/187/84 全 0 像素） |
+| `127` 菜单(0x65) | `MENU` | — | `MENU` | `MENU` | 坚果系统不消费 MENU（82/176/256/187/84 全 0 像素） |
+| `70` ScrollLock | — | — | **`MIC_KEY`** | `SCROLL_LOCK` | 坚果把 Scroll 改成了麦克风键，另两处是死键 |
+| `217` Search | — | — | `SEARCH` | `SEARCH` | 映射在，但宿主 App 不处理（小电电视实测不回焦点） |
 
-补充结论：`PrtSc`(SYSRQ) / `Scroll Lock` / `Pause`(BREAK) / `PgUp` / `PgDn` / `End`(MOVE_END) /
-亮度± 在电视/投影上**都是死键**（有 keycode 无行为）；"回桌面"必须走 Consumer `0x0223`。
+补充结论：`PrtSc`(SYSRQ) / `Pause`(BREAK) / `PgUp` / `PgDn` / `End`(MOVE_END) / 亮度±
+在电视/投影上**都是死键**（有 keycode 无行为）；`Scroll Lock` 只在坚果上被改成 `MIC_KEY`；
+"回桌面"必须走 Consumer `0x0223`。
 
 ## 4. 时间线（11-13 → 11-14）
 
@@ -75,6 +78,7 @@
 | 11-14 09:26 | 用老描述符复现 → **投影渲染出真鼠标箭头光标**（548,382 处） |
 | 11-14 09:30 | 恢复干净配置，手机显示参数复原，连接保持正常 |
 | 11-14 09:20–09:35 | 全键实测：Tab / ↑↓←→ / 确认 / 返回 / 主页 全部命中；Menu 在系统层注入 `82/176/256/187/84` 均无反应 |
+| 11-14 17:00 | 坚果 `Generic.kl` 补采：`key 127 MENU` / `key 107 MOVE_END` / **`key 70 MIC_KEY`（厂商改键）**；`SEARCH`/`VOICE_ASSIST` 注入后前台不变，`volume_music` 不随音量键变化 → 汇总进 `reports/keyboard_matrix_2026-11-14.md` |
 
 ## 4.1 键语义实测汇总（坚果 H70，实测报文）
 

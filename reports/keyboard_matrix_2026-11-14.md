@@ -27,11 +27,11 @@
 | `Generic.kl` 行数 | 422 | — | — |
 | 文件格式 | **旧格式**：`key <十进制 keycode> <Android keycode>`，`grep -c usage` = **0** | 新格式，含 `key usage 0x0c00xx` 段 | 新格式，含 `key usage 0x0c00xx` 段 |
 | `/vendor/usr/keylayout/` | 不存在 | 存在（只读） | 存在（只读） |
-| 厂商改键 | **无**（`Generic.kl` + 两份 Vendor kl 映射一致） | 无 | 无 |
+| 厂商改键 | **无**（`Generic.kl` + 两份 Vendor kl 映射一致） | 无 | **有 2 行**：`key 28 ENTER→DPAD_CENTER`、`key 70 SCROLL_LOCK→MIC_KEY`（方向/返回/音量未改） |
 | HID 键盘用哪份 | VID/PID 不是 `2717:32b4` → 回落 `Generic.kl` | 同 | 同 |
 
-> 关键点：三台都**没有**改方向/确认/返回的映射，所以"一套键码通吃"成立；差异只出现在
-> 少数几个 keycode 的**语义**上（见第 3 节）。
+> 关键点：**方向 / 返回 / 音量三组三台完全一致**，所以"一套键码通吃"成立；差异只在
+> 少数几个 keycode 的**语义**上——坚果把 `28` 改成确认、把 `70` 改成麦克风（见第 3 节）。
 
 ---
 
@@ -56,13 +56,15 @@ Report 1/2  →  0x0007:0x004F   →   hid_keyboard[0x4F]  →  key 106 ...   �
 |---|---|---|---|---|---|---|
 | `28` KEY_ENTER | 键盘 `0x28` | `ENTER` | `ENTER` | **`DPAD_CENTER`** | `ENTER` | 坚果把回车当"确认"，另两台上是回车 |
 | `102` KEY_HOME | 键盘 `0x4A` | **`HOME`** | `MOVE_HOME` | `MOVE_HOME` | `MOVE_HOME` | 键盘 Home 只有 4.3 老小米真的回桌面 |
-| `107` KEY_END | 键盘 `0x4D` | — | `MOVE_END` | — | `MOVE_END` | 新系统上只是"光标到行尾"，电视无意义 |
+| `107` KEY_END | 键盘 `0x4D` | — | `MOVE_END` | `MOVE_END` | `MOVE_END` | 新系统上只是"光标到行尾"，电视无意义 |
 | `172` KEY_HOMEPAGE | Consumer `0x0223` | `HOME` | `HOME` | `HOME` | `HOME` | **回桌面唯一的通用走法** |
-| `127` KEY_COMPOSE | 键盘 `0x65`(Application) | `MENU` | — | — | `MENU` | 手机侧映射存在，但坚果系统不消费 MENU |
-| `139` KEY_MENU | Consumer `0x0040` | `MENU` | — | — | — | 备用菜单通道 |
+| `127` KEY_COMPOSE | 键盘 `0x65`(Application) | `MENU` | — | `MENU` | `MENU` | 映射都在，但坚果系统不消费 MENU |
+| `139` KEY_MENU | Consumer `0x0040` | `MENU` | — | `MENU` | — | 备用菜单通道 |
 | `15` KEY_TAB | 键盘 `0x2B` | ✅ 实测 | — | ✅ 实测 | `TAB` | 小米/坚果都能跨容器跳焦点 |
-| `104` / `109` | 键盘 PgUp/PgDn | `PAGE_UP` / — | `PAGE_UP` / — | `PAGE_UP` / — | `PAGE_UP` / `PAGE_DOWN` | 有映射，但 TV 列表控件不响应翻页 |
-| `99` `70` `119` | 键盘 PrtSc / Scroll / Pause | — | — | — | `SYSRQ` / `SCROLL_LOCK` / `BREAK` | Android 侧对这三个 keycode 没有任何行为，**死键** |
+| `217` KEY_SEARCH | Consumer `0x0221` | — | — | `SEARCH` | `SEARCH` | 映射在，但桌面/宿主 App 不处理（见 4③） |
+| `104` / `109` | 键盘 PgUp/PgDn | `PAGE_UP` / — | `PAGE_UP` / — | `PAGE_UP` / `PAGE_DOWN` | `PAGE_UP` / `PAGE_DOWN` | 有映射，但 TV 列表控件不响应翻页 |
+| `99` / `119` | 键盘 PrtSc / Pause | — | — | `SYSRQ` / `BREAK` | `SYSRQ` / `BREAK` | Android 侧无任何行为，**死键** |
+| `70` KEY_SCROLLLOCK | 键盘 `0x47` | — | — | **`MIC_KEY`**（厂商改） | `SCROLL_LOCK` | 只有坚果把它改成了麦克风键，其余是死键 |
 | `353` KEY_SELECT | Consumer `0x0041` | `DPAD_CENTER` | `DPAD_CENTER` | `DPAD_CENTER` | — | 小米原装遥控器位图里没有 353，只作兼容方案 |
 | `224` / `225` | Consumer `0x06F` / `0x070` | — | ✅ `key usage` 行 | ✅ `key usage` 行 | ✅ `key usage` 行 | 映射存在，但电视/投影亮度不走按键通道 |
 
@@ -110,6 +112,32 @@ Menu 可用（历史台账实测）。
 > 而 **MENU 语义整台机器都不消费**（遥控器上的"菜单"走厂商私有通路）。要给"更多选项"，
 > 只能用长按确认或返回，让宿主 App 自己弹。
 
+`Generic.kl` 原文（2026-11-14 17:00 补采，`ro.build.version.release=5.1.1` / `sdk=22` / 内核 `3.14.29`）：
+
+```
+key 15    TAB            key 102   MOVE_HOME       key 172   HOME
+key 28    DPAD_CENTER    key 107   MOVE_END        key 217   SEARCH
+key 70    MIC_KEY        key 109   PAGE_DOWN       key 224   BRIGHTNESS_DOWN
+key 99    SYSRQ          key 127   MENU            key 225   BRIGHTNESS_UP
+key 119   BREAK          key 139   MENU            key 353   DPAD_CENTER
+```
+
+两处值得记的：
+
+- **`key 28 DPAD_CENTER`**：AOSP 原版是 `key 28 ENTER`，坚果改成了确认——所以我们发键盘 `0x28`，
+  在这台机器上落到的就是"确认"，语义正好。
+- **`key 70 MIC_KEY`**：AOSP 原值是 `SCROLL_LOCK`（死键），坚果把它改成了麦克风键。
+  也就是说我们的 F 行 `Scroll` 键**只在这台投影上不是死键**（会触发厂商的麦克风 keycode），
+  另两台是 `SCROLL_LOCK`、Android 无行为。
+
+**语音键的实机结论（同批测的）**：`SEARCH`(217) 与 `VOICE_ASSIST`(231) 注进去，前台窗口都不变
+（当时前台是 `com.xiaodianshi.tv.yst` 小电电视，自身不处理 SEARCH；这台也没有全局语音助手接管）。
+所以 `Consumer 0x0221` 属于**"映射通、宿主 App 决定要不要"**，不是系统级按键。
+
+**音量键**：`settings get system volume_music` 在 `VOLUME_DOWN`/`VOLUME_UP` 前后都是 `11`，
+未见变化——这台投影的音量走厂商音频通路，不跟 Android 音频流。音量类 Consumer 键
+在小米/华为上是实测可用（历史台账），坚果上**未证实**。
+
 ### ④ 手机 OPPO Reno10（Android 14，仅作映射对照）
 
 `Generic.kl` 实测行：`key 28 ENTER` / `key 102 MOVE_HOME` / `key 107 MOVE_END` / `key 127 MENU` /
@@ -146,7 +174,7 @@ Menu 可用（历史台账实测）。
 | 位置 | 原键 | 现键 | 依据 |
 |---|---|---|---|
 | 第 2 行末 | `Home`（键盘 `0x4A`） | **桌面**（Consumer `0x0223`） | 约束 1 |
-| 第 3 行末 | `PgUp`（`104`） | **语音**（Consumer `0x0221`，链路 `KEY_SEARCH 217` → `SEARCH`，**待实机验证**） | 约束 4 |
+| 第 3 行末 | `PgUp`（`104`） | **语音**（Consumer `0x0221` → `SEARCH`） | 约束 4；坚果实测「映射通、宿主 App 不处理」，属半可用 |
 | 第 4 行末 | `PgDn`（`109`） | **静音**（Consumer `0x00E2`，小米侧源码级已核） | 约束 4 |
 | 第 5 行末 | `End`（`0x4D`） | **播放**（Consumer `0x00CD`，小米侧源码级已核） | 约束 4 |
 | 底行 Ctrl 右侧（原 `M` 位） | `M`（本地，切触控板） | **菜单**（键盘 `0x65` → Linux `127` → `KEYCODE_MENU`） | 约束 3；触控板入口改到左侧竖条 |
@@ -181,8 +209,10 @@ adb -s <ip:5555> shell dumpsys input | grep -A 6 "bus=0005"
 
 ## 8. 未采集 / 待补
 
-- [ ] 坚果 H70 的 `key 127` / `key 107` 原文行（本次机器离线，未取到；不影响结论，因为 Menu 已由
-      `input keyevent` 判死，End 在 TV 上无论如何都无意义）
-- [ ] 小米 4.3 的 `key 107`（同上）
+- [x] 坚果 H70 的 `key 127` / `key 107` → **2026-11-14 17:00 补采完成**（`127 MENU`、`107 MOVE_END`），
+      同时发现厂商改键 `key 70 MIC_KEY`
+- [ ] 小米 4.3 的 `key 107`（本次电视未开机 / adb 未开，连接被拒；不影响结论）
 - [ ] 第四台宿主（小米家庭音响 / 其他盒子）补测，凑齐第五个样本
 - [ ] 触控板 `Consumer 0x0041–0x0045` 在坚果上的 UI 级别验证（内核事件已通，UI 响应未单测）
+- [ ] 坚果 `MIC_KEY` 的实际行为（是否唤起系统语音/麦克风）：本次只拿到键布局，未做行为验证
+- [ ] 坚果音量键未证实：`volume_music` 不随 `VOLUME_UP/DOWN` 变化，需确认是走厂商音频通路还是未处理
