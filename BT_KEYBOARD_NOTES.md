@@ -471,3 +471,110 @@ App 用 `/dev/uinput` 现场伪造的；注入逻辑在 `libEventInjector.so`，
 - 键位「后期可能会改」：直接改 `lib/bt/key_layouts.dart` 的数据即可，渲染与报文都不用动。
 - 本机编译需 `JAVA_HOME=D:\jdk-17.0.20.1+1`；`gradle.properties` 写死的 10808 代理
   要用 `GRADLE_OPTS=-Dhttps.proxyPort=9283 ...` 覆盖（代理实际端口 9283）。
+
+## v1.29 界面改版：两套 16 列版式 + 音效 + Fn 层（2026-11-14）
+
+**设计来源**：用户给的两份设计稿（`键盘1-带F行版.html` / `键盘2-无F行版.html`）与
+Bluke（`github.com/arnav-kr/Bluke`，AGPL-3.0，手机上已装 1.1.0）的键盘页 UI。
+
+### 已落地
+
+| 项 | 实现 |
+|---|---|
+| 版式 | `key_layouts.dart` 两套：`kLayoutFull`（6 行 × 16 列，Esc + F1–F12 + PrtSc/Scroll/Delete + 右侧 Home/PgUp/PgDn/End）、`kLayoutSlim`（5 行 × 16 列）。**全局单位坐标**（Bluke 模型），列严格对齐、键帽恒正方 |
+| 网格 | `u = min(可用宽/列数, 可用高/行数)`，键盘板居中偏上，多出的高度留在下方（无 F 行版不会把键帽拉长） |
+| 顶栏 | 横向滚动 chip，顺序与 Bluke 一致：Close / Keyboard Mode / 设备+状态灯 / Reconnect / CAPS·NUM·SCR / 版式 / 音色 / Cafe / 喇叭 |
+| 锁指示灯 | 不是纯显示：点 CAPS/NUM/SCR 会真的发 `0x39` / `0x53` / `0x47` |
+| 音效 | 关掉系统音效也能响：Android 侧 `KeySoundPlayer.kt` 用正弦+指数包络合成两种点击（`buckling` / `balanced`），写 WAV 到 cacheDir 交给 SoundPool；**不用 Bluke 的音频资源**（其音源来自 kbs.im，混进闭源包有许可风险） |
+| Fn 层 | 按 Fn 切层，F1→静音、F2/F3→音量±、F4→上一曲、F5→播放、F6→下一曲、F7/F8→亮度±、F12→休眠；全部 Consumer usage ≤ 0x3FF，现有描述符不用改 |
+| M 键 | 原 Win 位换成 MoVo 功能键（深棕键帽），不发报文，只开关触控板 |
+| 触控板 | 从底部横条改成**左侧竖排按钮**（点开浮层面板，对齐键盘板顶部），三键条 + 指针/方向键切换保留 |
+| 诊断 | 报文与导航逻辑从常驻状态栏收进「长按设备 chip」的对话框，主界面不再有调试噪音 |
+
+### 尚未验证 / 待办
+
+- **本机无 Flutter / JDK / Android SDK，这批改动一行都没编译过**（见下方「已知限制」）。需要能出包的机器跑一次 `flutter analyze` + 装机。
+- 音色只有 2 种（Bluke 有 12 种 + Mechvibes 自定义包）；要扩就在 `KeySoundPlayer` 里加合成参数。
+- 版式/音色/配色选择**未持久化**（跨次启动会回到默认）。要持久化得给 `shared_preferences` 加三个 key。
+- **四种输入模式的产品划分已定**（2026-11-14）：① 电视/投影键盘（当前唯一可用）② 游戏手柄
+  ③ 摇杆/飞行手柄 ④ PC 自定义键盘。模式层已抽成 `lib/bt/input_mode.dart`，顶栏 chip 可循环、
+  长按出四模式清单，未实现的只提示不切换。
+  **硬约束**：四种模式必须共用同一份描述符、一次注册（Report 1 键盘 / 2 Consumer / 3 Mouse /
+  4 Gamepad / 5 Joystick），切模式只换报文。因为描述符由主机在配对时缓存，换描述符＝要求用户
+  重新配对。集合变多会让描述符变长，而小米这类主机会截断过长描述符 —— 每加一个集合都要逐台回归。
+- Bluke 的手柄模式支持 Native / Android / Web 三套映射**实时切换**（不重配），这是我们 ②③ 的
+  直接参考：映射表放 Dart 层，切模式只换 usage 表，不碰描述符。
+- Bluke 的 `HidDescriptorRevision`（`CURRENT_HID_DESCRIPTOR_REVISION = 5`）印证了描述符版本治理是同类产品的必要动作，我们这边还没做。
+
+## v1.29 增补：游戏手柄界面 + 布局编辑器（2026-11-14）
+
+**这一版的范围**：把四种输入模式里的 ①电视键盘 做成真正能出的包；②游戏手柄和
+「Edit Layout」的**界面**先落地，报文与持久化留桩。判据写在 `input_mode.dart`：
+`uiReady`（进得去、按得动）与 `hidReady`（真的发得出报文）分开，手柄目前是
+`uiReady=true / hidReady=false`，切过去会明确提示「HID 报文待接」，不做假动作。
+
+| 文件 | 内容 |
+|---|---|
+| `lib/bt/gamepad_panel.dart` | 手机上的触控手柄：D-pad 十字（8 向）、ABXY、LT/LB/RB/RT、View/Menu/MoVo、双摇杆（拖动归一化 + 超界截断，松手回中）。位索引照 Bluke 的 UI 位定义（0 A … 18 Touchpad），`GamepadState.toReport()` 已按 14 字节写好，但**没有任何调用方**——描述符还没有 Gamepad 集合（Report 4），现在发出去只会被主机丢弃 |
+| D-pad 三档输出 | `native / android / web`，即 Bluke 的 Native/Android/Web：同一份描述符下只换 hat 与 Button 12–15 的编码，切换不需重配蓝牙 |
+| `lib/bt/layout_editor_screen.dart` | `Edit Layout` 页：16 列网格画布、拖动改位置（松手吸附整格）、选键改宽度（±0.25u）/删除、底部键位调色盘（字母/数字/F 行/导航/媒体）、导出布局 JSON 到剪贴板、恢复默认。**保存只回传、不落盘** |
+| `bt_keyboard_screen.dart` | 主体按 `_mode` 切换（`_modeBody`）；顶栏加 `Edit Layout` chip；模式清单区分「界面可用 · HID 报文待接」与「下一版」；摇杆模式给占位页 + 一键回键盘 |
+
+### 状态
+
+- 工具链首次装好：`D:/tools/jdk17`（Corretto 17）、`D:/tools/flutter`（3.50.0 / Dart 3.14）、
+  `D:/tools/android-sdk`（platform-tools + android-36 + build-tools 36.0.0）。
+  一键脚本：`tools/setup_toolchain.sh`、`tools/build_apk.sh`、`tools/fetch_parallel.sh`。
+- Gradle 里的 `systemProp.*.proxyPort=10808` 已删（端口失效会让构建静默卡死），改由
+  `build_apk.sh` 从环境注入 `GRADLE_OPTS`。
+- 待接：手柄 Report 4 / 摇杆 Report 5 的描述符集合与逐台回归；编辑器持久化
+  （`shared_preferences` 三个 key：layout / gamepad / editor）；`Edit Layout` 存下的布局
+  参与实际发送。
+
+## v1.29 r2 修订（2026-11-14 下午–夜间）：键位纠错、取消 TV 键盘编辑器、Game/飞行手柄落地
+
+上一节写的 `layout_editor_screen.dart` 与「顶栏加 Edit Layout」**已作废**，以本节为准。
+
+### 1. 键位纠错（依据 `reports/keyboard_matrix_2026-11-14.md`）
+
+- **两个 Esc 的根因**：`kLayoutFull` 的 F 行手写了 `Esc`，第 2 行又调 `_digitRow()`（它本身以 `Esc` 开头），
+  加上 `Backspace` 2u → 数字行 17u，`Home` 被挤出面板。改法：`_digitRow({esc, backspace})`，
+  带 F 行版传 `esc: false`，整表严格 6 行 × 16u。
+- **右列换成 Consumer 真键**：`Home → 桌面(0x0223)`、`PgUp → 语音(0x0221)`、`PgDn → 静音(0x00E2)`、
+  `End → 播放(0x00CD)`。理由：键盘 `0x4A` 在 Android ≥5.1 上是 `MOVE_HOME`（只把光标移到行首），
+  只有 4.3 的老小米映射成 `HOME`；PgUp/PgDn/End 在 TV 列表控件上没人响应。
+- **底行原 `M` 位 → 菜单**（HID `0x65` Application → Linux `KEY_COMPOSE 127` → `KEYCODE_MENU`），橙色。
+  触控板入口改由左侧竖条承担。坚果类机型系统不消费 MENU，该键按能力隐藏。
+- **仍在的死键（未清理）**：F 行末的 `PrtSc`（`SYSRQ`）与 `Scroll`（`SCROLL_LOCK`），Android 无行为。
+- Fn 不上报文（HID 无 Fn usage），只做本地切层；产物是那 9 个 Consumer 键，亮度± 在电视上无效。
+
+### 2. TV 键盘编辑功能取消
+
+删 `lib/bt/layout_editor_screen.dart`、顶栏 `Edit Layout` chip、`_openEditor()`。
+TV 键盘不再有网格编辑器；需要改键位就改 `lib/bt/key_layouts.dart` 的数据。
+
+### 3. Game 手柄：按 Bluke 源码 1:1 重做
+
+- 参考实现是**原生 Kotlin + Compose**（`D:/Projects/Bluke` 的 `ui/GamepadView.kt`，2943 行自绘），不是 Flutter。
+- 版面照原版三列：左（LT/LB + 摇杆 + L3）、中（VIEW/SHARE/MENU + Guide）、右（RT/RB + 面键菱形 + R3）；
+  Xbox Series 与 PlayStation 5 两套键位/符号，十字键默认偏移也照抄（Xbox 右下 / PS 左上）。
+- **编辑模式是原版那套**（非网格）：每个控件外包拖拽层（拖动移动 + 双指缩放 0.6–1.8），右下角 22dp 圆手柄；
+  顶栏 `Edit Layout` → `✓ Done`，动过布局才出现 `Reset Defaults`。编辑框颜色 = M3 dark primary `#D0BCFF`。
+- 状态收在 `GamepadController`（ChangeNotifier）：edit / console / vibration / layouts，顶栏与面板共用一份。
+- 顶栏合并成**单行**（原版就是单行）：手柄模式下右组追加 `Mode: Native|Android|Web` / `Reset Defaults` /
+  `Edit Layout` / 主机名 / 震动；左组把 Reconnect 收成图标、隐藏 CAPS·NUM·SCR。按键音 chip 保留。
+- **震动**：`HapticFeedback.lightImpact()`，按下/十字键换向/L3R3 切换触发；manifest 加 `VIBRATE`。
+  实测 logcat 有 `vendor.qti.vibrator: Vibrator on for timeoutMs: 65`。
+- 仍缺：Gamepad 集合（Report 4）与报文出口、布局持久化、Guide 键用 MoVo 自己的图形。
+
+### 4. 飞行手柄（Stick Mode）
+
+`lib/bt/flight_stick_panel.dart`：左列微调盘/旋钮/油门，中列遥测 OLED + 解锁·起飞·降落三键 + 四根滑轨
+（P/R/RATE/EXPO），右列三段模式拨杆 + 云台竖条 + 右摇杆。三键已从整行收进中列（`_trio`），
+不再单独占一行。`_channels` 算 CH1–CH10 PWM，但**无报文出口**（描述符没有 Joystick 集合）。
+进入键盘页切 `immersiveSticky`，避免上推油门/滑轨时被系统手势切出 App。
+
+### 5. 触控板
+
+弹出方案改成**铺满整个键盘区**：标题 + 指针/方向键 chip +「× 返回键盘」+ 三键条 + 大触控面。
+不再是小浮窗，也不再占底行键位。键盘板用 `Center + FittedBox(contain)` 包裹，修「最后一行被裁」。
