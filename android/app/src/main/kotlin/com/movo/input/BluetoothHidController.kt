@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
@@ -36,6 +37,10 @@ class BluetoothHidController(
     private val events = EventChannel(messenger, "movo/bt_hid_state")
 
     private var sink: EventChannel.EventSink? = null
+    private val TAG = "MoVoHid"
+    private val prefs by lazy {
+        activity.getSharedPreferences("movo_bt_hid", android.content.Context.MODE_PRIVATE)
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mainExecutor = Executor { cmd -> mainHandler.post(cmd) }
 
@@ -49,7 +54,20 @@ class BluetoothHidController(
     private var caps = false
     private var num = false
 
+    /**
+     * 旧主机兼容：部分老电视（实测坚果 H70 / Android 5.1 + Realtek 栈）在配对时
+     * 缓存过一次 HID 描述符后就再也不重新读 SDP，宿主的 Report ID 表被钉死在
+     * 「ID1 = 4 字节鼠标、ID2 = 2 字节键盘」，我们声明的「ID1 = 8 字节键盘」过去
+     * 会被当成鼠标解析（第 3 字节落到 REL_Y）。
+     *
+     * 打开后：键盘报文改写为 id=2 的 2 字节（修饰键 + 单键码），Consumer 报文
+     * 直接丢弃（旧主机的描述符里没有 Consumer 集合）。代价是桌面/语音/静音/
+     * 播放这几个遥控键失效，重新配对刷新描述符后关掉即可。
+     */
+    private var legacyHost: Boolean = false
+
     init {
+        legacyHost = prefs.getBoolean("legacy_host", false)
         events.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 sink = events
@@ -72,6 +90,14 @@ class BluetoothHidController(
                     "sendReport" -> sendReport(call.argument("id"), call.argument("bytes"), result)
                     "pairedDevices" -> pairedDevices(result)
                     "connect" -> connect(call.argument("address"), result)
+                    "lastHost" -> lastHost(result)
+                    "setLegacy" -> {
+                        legacyHost = call.argument<Boolean>("on") == true
+                        prefs.edit().putBoolean("legacy_host", legacyHost).apply()
+                        Log.d(TAG, "legacyHost=$legacyHost")
+                        emit()
+                        result.success(legacyHost)
+                    }
                     "disconnect" -> {
                         host?.let { hid?.disconnect(it) }
                         host = null
@@ -102,7 +128,13 @@ class BluetoothHidController(
     private fun hidBytes(vararg values: Int): ByteArray =
         ByteArray(values.size) { i -> values[i].toByte() }
 
-    private val descriptor: ByteArray = hidBytes(
+    /**
+     * 诊断开关：坚果 H70 实测宿主会把 Report ID 表错位（ID 1 当鼠标、ID 2 当键盘）。
+     * 关掉附加集合只留键盘，用来确认「多 Report ID」是不是错位的触发条件。
+     */
+    private val enableExtraCollections = false
+
+    private val keyboardCollection: ByteArray = hidBytes(
         // Generic Desktop / Keyboard
         0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
         0x85, 0x01,
@@ -114,6 +146,9 @@ class BluetoothHidController(
         0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0x65,
         0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00,
         0xC0,
+    )
+
+    private val consumerCollection: ByteArray = hidBytes(
         // Consumer Control
         0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01,
         0x85, 0x02,
@@ -121,6 +156,9 @@ class BluetoothHidController(
         0x19, 0x00, 0x2A, 0xFF, 0x03,
         0x75, 0x10, 0x95, 0x01, 0x81, 0x00,
         0xC0,
+    )
+
+    private val mouseCollection: ByteArray = hidBytes(
         // Generic Desktop / Mouse（相对坐标指针）
         0x05, 0x01, 0x09, 0x02, 0xA1, 0x01,
         0x85, 0x03,
@@ -135,6 +173,10 @@ class BluetoothHidController(
         0xC0,
         0xC0,
     )
+
+    private val descriptor: ByteArray =
+        if (enableExtraCollections) keyboardCollection + consumerCollection + mouseCollection
+        else keyboardCollection
 
     // ---- 权限 -----------------------------------------------------------------
     private fun requiredPermissions(): Array<String> {
@@ -238,9 +280,36 @@ class BluetoothHidController(
             BluetoothHidDevice.SUBCLASS1_KEYBOARD,
             descriptor,
         )
+        Log.d(TAG, "sdp name=${settings.name} subclass=0x${Integer.toHexString(BluetoothHidDevice.SUBCLASS1_KEYBOARD.toInt())} desc=${descriptor.size}B ${descriptor.joinToString("") { "%02x".format(it) }}")
         // compileSdk 36 的 stub 只暴露带 Executor 的 5 参数签名（API 33+）。
         // API 28-32 的运行时只有旧的 4 参数签名，反射兜底以免 NoSuchMethodError。
-        val accepted: Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        var accepted: Boolean = doRegisterApp(h, settings)
+        Log.d(TAG, "registerApp accepted=$accepted")
+        if (!accepted) {
+            // 上一次进程被强杀时可能没注销，服务端 uid 记录残留 → 先注销再试一次。
+            try {
+                h.unregisterApp()
+                Log.d(TAG, "unregisterApp sent after reject")
+            } catch (e: Exception) {
+                Log.w(TAG, "unregisterApp failed: ${e.message}")
+            }
+            Thread.sleep(400)
+            accepted = doRegisterApp(h, settings)
+            Log.d(TAG, "registerApp retry accepted=$accepted")
+        }
+        if (!accepted) {
+            stateName = "error"
+            emit("registerApp 被拒绝")
+            result.error("register_failed", "registerApp 返回 false", null)
+        } else {
+            result.success("registering")
+        }
+    }
+
+    /** API 33+ 用 5 参数签名，28-32 只有 4 参数签名，反射兜底。 */
+    @SuppressLint("MissingPermission")
+    private fun doRegisterApp(h: BluetoothHidDevice, settings: BluetoothHidDeviceAppSdpSettings): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             h.registerApp(settings, null, null, mainExecutor, callback)
         } else {
             try {
@@ -253,22 +322,16 @@ class BluetoothHidController(
                 )
                 legacy.invoke(h, settings, null, null, callback) as? Boolean ?: false
             } catch (e: Exception) {
+                Log.w(TAG, "legacy registerApp failed: ${e.message}")
                 false
             }
         }
-        if (!accepted) {
-            stateName = "error"
-            emit("registerApp 被拒绝")
-            result.error("register_failed", "registerApp 返回 false", null)
-        } else {
-            result.success("registering")
-        }
-    }
 
     // ---- 回调 -----------------------------------------------------------------
     private val callback = object : BluetoothHidDevice.Callback() {
         @SuppressLint("MissingPermission")
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, isRegistered: Boolean) {
+            Log.d(TAG, "onAppStatusChanged registered=$isRegistered host=${pluggedDevice?.address}")
             registered = isRegistered
             binding = false
             if (pluggedDevice != null) host = pluggedDevice
@@ -341,25 +404,67 @@ class BluetoothHidController(
             return
         }
         val payload = ByteArray(bytes.size) { i -> bytes[i].toByte() }
+        // 旧主机兼容映射：详见 legacyHost 注释。
+        var outId = id
+        var out = payload
+        if (legacyHost) {
+            if (id == kReportKeyboardId && payload.size == 8) {
+                // 8 字节键盘 → [修饰键, 第一个非零键码]
+                var key = 0
+                for (i in 2 until payload.size) {
+                    if (payload[i].toInt() != 0) {
+                        key = payload[i].toInt() and 0xFF
+                        break
+                    }
+                }
+                outId = kReportLegacyKeyboardId
+                out = byteArrayOf(payload[0], key.toByte())
+            } else if (id == kReportConsumerId) {
+                // 旧主机描述符里没有 Consumer 集合，发了也只会被当成键盘第 1 字节
+                result.success(false)
+                return
+            }
+        }
         val ok = try {
-            h.sendReport(dev, id, payload)
+            h.sendReport(dev, outId, out)
         } catch (e: Exception) {
+            Log.w(TAG, "sendReport 异常 id=$outId", e)
             false
         }
+        // 现场排障用：id + 字节 + 是否被协议栈接受，对应 adb logcat -s MoVoHid
+        if (!ok) Log.w(TAG, "sendReport 被拒 id=$outId len=${out.size}")
+        else Log.d(TAG, "sendReport id=$outId len=${out.size} ${hex(out)}" +
+            if (legacyHost) " (compat)" else "")
         result.success(ok)
     }
+
+    private fun hex(b: ByteArray): String =
+        b.joinToString(" ") { String.format("%02X", it) }
 
     @SuppressLint("MissingPermission")
     private fun pairedDevices(result: MethodChannel.Result) {
         val list = adapter?.bondedDevices
             ?.map { mapOf("name" to (it.name ?: "未知设备"), "address" to it.address) }
             ?: emptyList()
+        Log.d(TAG, "bondedDevices=${list.size} ${list.map { it["name"] }}")
         result.success(list)
     }
 
     @SuppressLint("MissingPermission")
     private fun connect(address: String?, result: MethodChannel.Result) {
-        val dev = adapter?.bondedDevices?.firstOrNull { it.address == address }
+        if (address.isNullOrBlank()) {
+            result.success(false)
+            return
+        }
+        // 有的 OEM/系统版本 getBondedDevices() 只吐一部分（这台 OPPO 只返回 2 台，
+        // 卧室的坚果不在里面），所以配不到的地址再用 getRemoteDevice 兜底。
+        val bonded = adapter?.bondedDevices?.firstOrNull { it.address.equals(address, true) }
+        val dev = bonded ?: try {
+            adapter?.getRemoteDevice(address)
+        } catch (e: Exception) {
+            Log.w(TAG, "getRemoteDevice 失败 $address", e)
+            null
+        }
         if (dev == null) {
             result.success(false)
             return
@@ -367,7 +472,19 @@ class BluetoothHidController(
         host = dev
         stateName = "connecting"
         emit("连接中")
-        result.success(hid?.connect(dev) == true)
+        val ok = try {
+            hid?.connect(dev) == true
+        } catch (e: SecurityException) {
+            Log.w(TAG, "connect security: ${e.message}")
+            false
+        }
+        if (ok) prefs.edit().putString("last_host", dev.address).apply()
+        Log.d(TAG, "connect $address bonded=${bonded != null} registered=$registered ok=$ok")
+        result.success(ok)
+    }
+
+    private fun lastHost(result: MethodChannel.Result) {
+        result.success(prefs.getString("last_host", "") ?: "")
     }
 
     @SuppressLint("MissingPermission")
@@ -379,6 +496,7 @@ class BluetoothHidController(
                     "device" to (host?.name ?: ""),
                     "caps" to caps,
                     "num" to num,
+                    "legacy" to legacyHost,
                     "message" to (message ?: ""),
                 ),
             )
@@ -402,5 +520,12 @@ class BluetoothHidController(
 
     private companion object {
         const val REQ_BT = 0x4D58
+
+        // HID Report ID（与 lib/bt/hid_codes.dart 里的 kReport* 保持一致）
+        const val kReportKeyboardId = 1
+        const val kReportConsumerId = 2
+
+        /** 旧主机（combo 描述符）眼里的键盘 Report ID。 */
+        const val kReportLegacyKeyboardId = 2
     }
 }

@@ -46,6 +46,14 @@ class BtHidChannel {
     return ok == true;
   }
 
+  /// 旧主机兼容开关：把键盘报文改写成旧电视能认的 2 字节形式。
+  /// 详见 BluetoothHidController.legacyHost 的注释。
+  Future<bool> setLegacy(bool on) async {
+    final dynamic ok =
+        await _method.invokeMethod<dynamic>('setLegacy', <String, dynamic>{'on': on});
+    return ok == true;
+  }
+
   /// 已配对的蓝牙设备（用于「连到哪台」与自检）。
   Future<List<Map<String, String>>> pairedDevices() async {
     final dynamic r = await _method.invokeMethod<dynamic>('pairedDevices');
@@ -66,6 +74,12 @@ class BtHidChannel {
       <String, dynamic>{'address': address},
     );
     return ok == true;
+  }
+
+  /// 上次成功连上的主机地址（原生 Side 存 SharedPreferences）。
+  Future<String> lastHost() async {
+    final dynamic r = await _method.invokeMethod<dynamic>('lastHost');
+    return r?.toString() ?? '';
   }
 
   Future<void> disconnect() async {

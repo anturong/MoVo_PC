@@ -19,10 +19,17 @@ import 'key_sound.dart';
 /// 网格模型沿用 Bluke：全局单位坐标 + 绝对定位，保证列对齐与正方形键帽。
 /// 不 import 软件 A 的任何界面、WS 服务或设置。
 class BtKeyboardScreen extends StatefulWidget {
-  /// 从主界面蓝牙图标进来时直接展开触控板；/bt 路由直达则不展开。
+  /// 从主机选择页进来时触控板默认收起，要用时点左侧竖条展开。
   final bool initialPadOpen;
 
-  const BtKeyboardScreen({super.key, this.initialPadOpen = false});
+  /// 主机选择页已经做过 start + connect，这里不要重复注册（会掉线）。
+  final bool alreadyStarted;
+
+  const BtKeyboardScreen({
+    super.key,
+    this.initialPadOpen = false,
+    this.alreadyStarted = false,
+  });
 
   @override
   State<BtKeyboardScreen> createState() => _BtKeyboardScreenState();
@@ -46,6 +53,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   String _message = '';
   List<Map<String, String>> _devices = <Map<String, String>>[];
   String _lastAddress = '';
+  final TextEditingController _addrCtrl = TextEditingController();
 
   KeyDef? _pressedKey;
   HidAction? _activeAction;
@@ -62,6 +70,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   /// 按键音开关（顶栏喇叭 chip）。真实状态在 KeySound 里，这里只做界面同步。
   bool _soundOn = KeySound.enabled;
+
+  /// 旧主机兼容（顶栏 Host chip）。真状态在原生侧，这里跟随上报。
+  bool _legacyHost = false;
+
+  Future<void> _toggleLegacy() async {
+    final bool next = !_legacyHost;
+    await _hid.setLegacy(next);
+    if (mounted) setState(() => _legacyHost = next);
+  }
 
   /// 触控板模式：true = 真鼠标指针（Report 3，宿主肯建鼠标设备时出光标）；
   /// false = 方向键降级（给不认鼠标集合的主机兜底）。
@@ -121,7 +138,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     _sub = _hid.states.listen(
       (Map<String, dynamic> s) {
-        if (mounted) setState(() => _state = s);
+        if (mounted) {
+          setState(() {
+            _state = s;
+            if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
+          });
+        }
       },
       onError: (Object e) {
         if (mounted) setState(() => _message = '状态通道错误: $e');
@@ -131,17 +153,27 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Future<void> _boot() async {
-    try {
-      await _hid.start();
-    } catch (e) {
-      if (mounted) setState(() => _message = '启动失败: $e');
+    if (!widget.alreadyStarted) {
+      try {
+        await _hid.start();
+      } catch (e) {
+        if (mounted) setState(() => _message = '启动失败: $e');
+      }
     }
     await _loadDevices();
   }
 
   Future<void> _loadDevices() async {
     final List<Map<String, String>> d = await _hid.pairedDevices();
-    if (mounted) setState(() => _devices = d);
+    String saved = '';
+    try {
+      saved = await _hid.lastHost();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _devices = d;
+      if (saved.isNotEmpty) _lastAddress = saved;
+    });
   }
 
   void _onPadChanged() {
@@ -154,6 +186,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _hid.stop();
     _pad.removeListener(_onPadChanged);
     _pad.dispose();
+    _addrCtrl.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(<DeviceOrientation>[
       DeviceOrientation.portraitUp,
@@ -217,7 +250,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _send(
       a.report,
       a.report == kReportKeyboard
-          ? keyboardReport(modifier: _modifier | a.modifier, keys: <int>[a.code])
+          ? keyboardReport(
+            modifier: _modifier | a.modifier,
+            keys: <int>[a.code],
+          )
           : pressReport(a),
     );
   }
@@ -297,20 +333,20 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Widget _keyboardBody(double s) => Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _buildRail(s),
-          SizedBox(width: 6 * s),
-          Expanded(
-            child: Stack(
-              children: <Widget>[
-                Positioned.fill(child: _buildBoard()),
-                if (_padOpen) Positioned.fill(child: _buildPadPanel(s)),
-              ],
-            ),
-          ),
-        ],
-      );
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: <Widget>[
+      _buildRail(s),
+      SizedBox(width: 6 * s),
+      Expanded(
+        child: Stack(
+          children: <Widget>[
+            Positioned.fill(child: _buildBoard()),
+            if (_padOpen) Positioned.fill(child: _buildPadPanel(s)),
+          ],
+        ),
+      ),
+    ],
+  );
 
   // ---------------- 顶栏 ----------------
 
@@ -359,12 +395,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         if (_mode == InputMode.gamepad)
           _iconChip(s, Icons.refresh, _reconnect)
         else ...<Widget>[
-          _chip(
-            s,
-            icon: Icons.refresh,
-            label: 'Reconnect',
-            onTap: _reconnect,
-          ),
+          _chip(s, icon: Icons.refresh, label: 'Reconnect', onTap: _reconnect),
           _ledChip(s, caps, num, scr),
         ],
       ],
@@ -407,6 +438,14 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           ),
           _vibrationChip(s),
         ],
+        // 旧主机兼容开关：TV 键盘也要能看见（老电视把报文当成鼠标的兜底）
+        _chip(
+          s,
+          icon: Icons.usb,
+          label: _legacyHost ? 'Compat' : 'Std',
+          active: _legacyHost,
+          onTap: _toggleLegacy,
+        ),
         _chip(
           s,
           icon: Icons.music_note,
@@ -425,13 +464,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
     return SizedBox(
       height: 30 * s,
-      child: Row(
-        children: <Widget>[
-          left,
-          const Spacer(),
-          right,
-        ],
-      ),
+      child: Row(children: <Widget>[left, const Spacer(), right]),
     );
   }
 
@@ -474,8 +507,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     );
   }
 
-  Widget _iconChip(double s, IconData icon, VoidCallback onTap,
-      {bool on = false, VoidCallback? onLongPress}) {
+  Widget _iconChip(
+    double s,
+    IconData icon,
+    VoidCallback onTap, {
+    bool on = false,
+    VoidCallback? onLongPress,
+  }) {
     return Padding(
       padding: EdgeInsets.only(right: 6 * s),
       child: GestureDetector(
@@ -542,7 +580,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   decoration: BoxDecoration(
                     color: swatch,
                     shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xFFF5DBAB), width: 1),
+                    border: Border.all(
+                      color: const Color(0xFFF5DBAB),
+                      width: 1,
+                    ),
                   ),
                 ),
                 SizedBox(width: 5 * s),
@@ -571,34 +612,34 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   Widget _ledChip(double s, bool caps, bool num, bool scr) {
     Widget led(bool on, String name, int code) => GestureDetector(
-          onTap: () => _tapLock(code),
-          behavior: HitTestBehavior.opaque,
-          child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 4 * s),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Container(
-                  width: 6 * s,
-                  height: 6 * s,
-                  decoration: BoxDecoration(
-                    color: on ? _ok : const Color(0x33FFFFFF),
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                SizedBox(width: 3 * s),
-                Text(
-                  name,
-                  style: TextStyle(
-                    color: on ? _ink : const Color(0x66FFFFFF),
-                    fontSize: 9 * s,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
+      onTap: () => _tapLock(code),
+      behavior: HitTestBehavior.opaque,
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: 4 * s),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 6 * s,
+              height: 6 * s,
+              decoration: BoxDecoration(
+                color: on ? _ok : const Color(0x33FFFFFF),
+                shape: BoxShape.circle,
+              ),
             ),
-          ),
-        );
+            SizedBox(width: 3 * s),
+            Text(
+              name,
+              style: TextStyle(
+                color: on ? _ink : const Color(0x66FFFFFF),
+                fontSize: 9 * s,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
     return Padding(
       padding: EdgeInsets.only(right: 6 * s),
       child: Container(
@@ -628,17 +669,17 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Widget _buildMessage(double s) => Padding(
-        padding: EdgeInsets.only(top: 4 * s),
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Text(
-            _message,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: _accent, fontSize: 10.5 * s),
-          ),
-        ),
-      );
+    padding: EdgeInsets.only(top: 4 * s),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: Text(
+        _message,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: _accent, fontSize: 10.5 * s),
+      ),
+    ),
+  );
 
   void _toast(String text) {
     final ScaffoldMessengerState m = ScaffoldMessenger.of(context);
@@ -646,8 +687,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     m.showSnackBar(
       SnackBar(
         // 深色胶囊，不用默认白底横条：白条横跨整块面板，挡键帽又跳眼。
-        content: Text(text,
-            style: const TextStyle(fontSize: 12, color: Color(0xFFE7EBEF))),
+        content: Text(
+          text,
+          style: const TextStyle(fontSize: 12, color: Color(0xFFE7EBEF)),
+        ),
         backgroundColor: const Color(0xF21B2229),
         elevation: 0,
         width: 360,
@@ -661,8 +704,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 也不要给一个「切过去什么都不动」的空壳。
   void _cycleMode() {
     final int i = InputMode.values.indexOf(_mode);
-    final InputMode next =
-        InputMode.values[(i + 1) % InputMode.values.length];
+    final InputMode next = InputMode.values[(i + 1) % InputMode.values.length];
     if (!next.uiReady) {
       _toast('${next.description}：下一版');
       return;
@@ -677,101 +719,121 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1B2229),
-      builder: (BuildContext ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (final InputMode m in InputMode.values)
-              ListTile(
-                dense: true,
-                leading: Icon(
-                  m == InputMode.gamepad
-                      ? Icons.sports_esports
-                      : m == InputMode.flightStick
+      builder:
+          (BuildContext ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final InputMode m in InputMode.values)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(
+                      m == InputMode.gamepad
+                          ? Icons.sports_esports
+                          : m == InputMode.flightStick
                           ? Icons.flight
                           : m == InputMode.pcKeyboard
-                              ? Icons.computer
-                              : Icons.keyboard,
-                  size: 18,
-                  color: m.uiReady ? _accent : const Color(0xFF6F7A83),
-                ),
-                title: Text(
-                  m.description,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: m.uiReady ? Colors.white : const Color(0xFF6F7A83),
-                  ),
-                ),
-                subtitle: m.hidReady
-                    ? null
-                    : Text(
-                        m.uiReady ? '界面可用 · HID 报文待接' : '下一版',
-                        style: const TextStyle(
-                            fontSize: 11, color: Color(0xFF59646D)),
+                          ? Icons.computer
+                          : Icons.keyboard,
+                      size: 18,
+                      color: m.uiReady ? _accent : const Color(0xFF6F7A83),
+                    ),
+                    title: Text(
+                      m.description,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color:
+                            m.uiReady ? Colors.white : const Color(0xFF6F7A83),
                       ),
-                trailing: m == _mode
-                    ? const Icon(Icons.check, size: 16, color: Color(0xFFE0A463))
-                    : null,
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  if (!m.uiReady) {
-                    _toast('${m.description}：下一版');
-                    return;
-                  }
-                  setState(() => _mode = m);
-                },
-              ),
-            const Divider(height: 1, color: Color(0xFF2A333B)),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: Row(
-                children: <Widget>[
-                  const Text('键盘版式',
-                      style: TextStyle(fontSize: 12, color: Color(0xFF8B959D))),
-                  const SizedBox(width: 14),
-                  for (final KeyLayout l in kKeyLayouts)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: GestureDetector(
-                        onTap: () {
-                          Navigator.of(ctx).pop();
-                          setState(() => _layout = l);
-                          _toast(l.description);
-                        },
-                        child: Container(
-                          padding:
-                              const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-                          decoration: BoxDecoration(
-                            color: l.id == _layout.id
-                                ? _accent.withValues(alpha: 0.18)
-                                : const Color(0xFF232B33),
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(
-                              color: l.id == _layout.id
-                                  ? _accent
-                                  : Colors.transparent,
-                              width: 0.8,
+                    ),
+                    subtitle:
+                        m.hidReady
+                            ? null
+                            : Text(
+                              m.uiReady ? '界面可用 · HID 报文待接' : '下一版',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFF59646D),
+                              ),
                             ),
-                          ),
-                          child: Text(
-                            l.label,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: l.id == _layout.id
-                                  ? _accent
-                                  : const Color(0xFFB7C0C7),
+                    trailing:
+                        m == _mode
+                            ? const Icon(
+                              Icons.check,
+                              size: 16,
+                              color: Color(0xFFE0A463),
+                            )
+                            : null,
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      if (!m.uiReady) {
+                        _toast('${m.description}：下一版');
+                        return;
+                      }
+                      setState(() => _mode = m);
+                    },
+                  ),
+                const Divider(height: 1, color: Color(0xFF2A333B)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: Row(
+                    children: <Widget>[
+                      const Text(
+                        '键盘版式',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF8B959D),
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      for (final KeyLayout l in kKeyLayouts)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: GestureDetector(
+                            onTap: () {
+                              Navigator.of(ctx).pop();
+                              setState(() => _layout = l);
+                              _toast(l.description);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 7,
+                              ),
+                              decoration: BoxDecoration(
+                                color:
+                                    l.id == _layout.id
+                                        ? _accent.withValues(alpha: 0.18)
+                                        : const Color(0xFF232B33),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color:
+                                      l.id == _layout.id
+                                          ? _accent
+                                          : Colors.transparent,
+                                  width: 0.8,
+                                ),
+                              ),
+                              child: Text(
+                                l.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color:
+                                      l.id == _layout.id
+                                          ? _accent
+                                          : const Color(0xFFB7C0C7),
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                ],
-              ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
     );
   }
 
@@ -792,9 +854,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Future<void> _reconnect() async {
-    final String addr = _lastAddress.isNotEmpty
-        ? _lastAddress
-        : (_devices.isNotEmpty ? (_devices.first['address'] ?? '') : '');
+    final String addr =
+        _lastAddress.isNotEmpty
+            ? _lastAddress
+            : (_devices.isNotEmpty ? (_devices.first['address'] ?? '') : '');
     if (addr.isEmpty) {
       _showPairing();
       return;
@@ -867,45 +930,71 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         const double platePad = 9;
         final double usableW = c.maxWidth - platePad * 2;
         final double usableH = c.maxHeight - platePad * 2;
-        final double u = math.min(usableW / _layout.cols, usableH / _layout.rows);
-        final double boardW = u * _layout.cols + platePad * 2;
-        final double boardH = u * _layout.rows + platePad * 2;
+        // 用键位实际包围盒兜底：_layout.cols/rows 若算错（右列/底行漏算），
+        // 就会出现「右侧一列或最底一行被裁掉」。
+        double spanX = 0;
+        double spanY = 0;
+        for (final KeyDef k in _layout.keys) {
+          if (k.x + k.w > spanX) spanX = k.x + k.w;
+          if (k.y + k.h > spanY) spanY = k.y + k.h;
+        }
+        final double cols = math.max(spanX, _layout.cols);
+        final double rows = math.max(spanY, _layout.rows);
+        // 留 1.5% 余量：宽度受限时板宽会正好等于可用宽，右侧圆角与阴影
+        // 紧贴屏幕边缘，视觉上就像右边最后一列被裁掉了。
+        final double u = math.min(usableW / cols, usableH / rows) * 0.985;
+        final double boardW = u * cols + platePad * 2;
+        final double boardH = u * rows + platePad * 2;
         final double gap = math.max(2.0, u * 0.055);
-        // FittedBox 兜底：可用高度偏小时整体等比缩小，绝不把最后一行裁掉。
+        debugPrint(
+          'MoVoBoard box=${c.maxWidth.toStringAsFixed(1)}x${c.maxHeight.toStringAsFixed(1)} '
+          'span=${spanX.toStringAsFixed(2)}x${spanY.toStringAsFixed(2)} '
+          'cols=$cols rows=$rows u=${u.toStringAsFixed(2)} '
+          'board=${boardW.toStringAsFixed(1)}x${boardH.toStringAsFixed(1)}',
+        );
+        // 双重保险：外框严格不超过可用约束，FittedBox 只负责在内部等比缩放。
+        // 之前直接把 FittedBox 放在 Center 里，某些约束下板子会画到父级外面去
+        // （右列「桌面/语音/静音/播放」被屏幕边缘切掉 1/4 键宽）。
         return Center(
-          child: FittedBox(
-            fit: BoxFit.contain,
-            child: SizedBox(
-              width: boardW,
-              height: boardH,
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: <Color>[_plateTop, _plateBottom],
-                  ),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: _plateEdge, width: 1),
-                  boxShadow: const <BoxShadow>[
-                    BoxShadow(
+          child: SizedBox(
+            width: math.min(boardW, c.maxWidth),
+            height: math.min(boardH, c.maxHeight),
+            child: FittedBox(
+              fit: BoxFit.contain,
+              alignment: Alignment.center,
+              child: SizedBox(
+                width: boardW,
+                height: boardH,
+                child: Container(
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: <Color>[_plateTop, _plateBottom],
+                    ),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _plateEdge, width: 1),
+                    boxShadow: const <BoxShadow>[
+                      BoxShadow(
                         color: Color(0x99000000),
                         offset: Offset(0, 8),
-                        blurRadius: 18),
-                  ],
-                ),
-                padding: const EdgeInsets.all(platePad),
-                child: Stack(
-                  children: <Widget>[
-                    for (final KeyDef k in _layout.keys)
-                      Positioned(
-                        left: k.x * u + gap / 2,
-                        top: k.y * u + gap / 2,
-                        width: k.w * u - gap,
-                        height: k.h * u - gap,
-                        child: _keycap(k, u),
+                        blurRadius: 18,
                       ),
-                  ],
+                    ],
+                  ),
+                  padding: const EdgeInsets.all(platePad),
+                  child: Stack(
+                    children: <Widget>[
+                      for (final KeyDef k in _layout.keys)
+                        Positioned(
+                          left: k.x * u + gap / 2,
+                          top: k.y * u + gap / 2,
+                          width: k.w * u - gap,
+                          height: k.h * u - gap,
+                          child: _keycap(k, u),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -966,7 +1055,14 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: (_) => _onKeyDown(k),
+      onTapDown: (TapDownDetails d) {
+        debugPrint(
+          'MoVoKey tap=${k.label} code=${k.action?.code} '
+          'g=${d.globalPosition.dx.toStringAsFixed(0)},${d.globalPosition.dy.toStringAsFixed(0)} '
+          'l=${d.localPosition.dx.toStringAsFixed(0)},${d.localPosition.dy.toStringAsFixed(0)}',
+        );
+        _onKeyDown(k);
+      },
       onTapUp: (_) => _onKeyUp(k),
       onTapCancel: () => _onKeyUp(k),
       child: AnimatedContainer(
@@ -983,20 +1079,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             color: capsGlow ? _accent : _capEdge,
             width: capsGlow ? 1.4 : 0.8,
           ),
-          boxShadow: pressed
-              ? const <BoxShadow>[]
-              : <BoxShadow>[
-                  BoxShadow(
-                    color: const Color(0xBF1A120A),
-                    offset: Offset(0, 3 * lift),
-                    blurRadius: 0,
-                  ),
-                  BoxShadow(
-                    color: const Color(0x59000000),
-                    offset: Offset(0, 5 * lift),
-                    blurRadius: 6,
-                  ),
-                ],
+          boxShadow:
+              pressed
+                  ? const <BoxShadow>[]
+                  : <BoxShadow>[
+                    BoxShadow(
+                      color: const Color(0xBF1A120A),
+                      offset: Offset(0, 3 * lift),
+                      blurRadius: 0,
+                    ),
+                    BoxShadow(
+                      color: const Color(0x59000000),
+                      offset: Offset(0, 5 * lift),
+                      blurRadius: 6,
+                    ),
+                  ],
         ),
         alignment: Alignment.center,
         child: Column(
@@ -1023,9 +1120,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     color: ink,
                     fontSize: math.max(8.0, fontSize),
                     height: 1,
-                    fontWeight: k.visual == KeyVisual.accent
-                        ? FontWeight.w700
-                        : FontWeight.w600,
+                    fontWeight:
+                        k.visual == KeyVisual.accent
+                            ? FontWeight.w700
+                            : FontWeight.w600,
                     letterSpacing: 0.1,
                   ),
                 ),
@@ -1050,7 +1148,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         border: Border.all(color: const Color(0x33FFFFFF)),
         boxShadow: const <BoxShadow>[
           BoxShadow(
-              color: Color(0xB3000000), offset: Offset(0, 10), blurRadius: 26),
+            color: Color(0xB3000000),
+            offset: Offset(0, 10),
+            blurRadius: 26,
+          ),
         ],
       ),
       child: Column(
@@ -1062,18 +1163,23 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text('触控板',
-                      style: TextStyle(
-                          color: const Color(0xFFE8ECEF),
-                          fontSize: 15 * s,
-                          fontWeight: FontWeight.w600)),
+                  Text(
+                    '触控板',
+                    style: TextStyle(
+                      color: const Color(0xFFE8ECEF),
+                      fontSize: 15 * s,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   SizedBox(height: 2 * s),
                   Text(
                     _padPointer
                         ? '单指滑 = 指针 · 轻点 = 左键'
                         : '滑动 = 方向键 · 三键 = 确认 / 主页 / 返回',
                     style: TextStyle(
-                        color: const Color(0xFF828D97), fontSize: 10 * s),
+                      color: const Color(0xFF828D97),
+                      fontSize: 10 * s,
+                    ),
                   ),
                 ],
               ),
@@ -1096,13 +1202,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text('×',
-                          style: TextStyle(
-                              color: const Color(0xFFDFE4E8), fontSize: 13 * s)),
+                      Text(
+                        '×',
+                        style: TextStyle(
+                          color: const Color(0xFFDFE4E8),
+                          fontSize: 13 * s,
+                        ),
+                      ),
                       SizedBox(width: 6 * s),
-                      Text('返回键盘',
-                          style: TextStyle(
-                              color: const Color(0xFFDFE4E8), fontSize: 11 * s)),
+                      Text(
+                        '返回键盘',
+                        style: TextStyle(
+                          color: const Color(0xFFDFE4E8),
+                          fontSize: 11 * s,
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -1151,24 +1265,24 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Widget _padButton(String label, String role, double s) => Expanded(
-        child: GestureDetector(
-          onTap: () {
-            KeySound.tap();
-            _tapNav(role);
-          },
-          child: Container(
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: const Color(0xFF3B454E),
-              borderRadius: BorderRadius.circular(5 * s),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(color: const Color(0xFFCFD6DC), fontSize: 10 * s),
-            ),
-          ),
+    child: GestureDetector(
+      onTap: () {
+        KeySound.tap();
+        _tapNav(role);
+      },
+      child: Container(
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: const Color(0xFF3B454E),
+          borderRadius: BorderRadius.circular(5 * s),
         ),
-      );
+        child: Text(
+          label,
+          style: TextStyle(color: const Color(0xFFCFD6DC), fontSize: 10 * s),
+        ),
+      ),
+    ),
+  );
 
   /// 压感 → 指针速度增益。设备不报压感（pressureMax - pressureMin 几乎为 0）时恒为 1。
   double _pressGain(double p, double pMin, double pMax) {
@@ -1178,35 +1292,37 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Widget _buildSurface(double s) => Container(
-        decoration: BoxDecoration(
-          color: const Color(0xFF10161C),
-          border: Border.all(color: const Color(0x22FFFFFF)),
-          borderRadius: BorderRadius.circular(8 * s),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(8 * s),
-          child: Listener(
-            behavior: HitTestBehavior.opaque,
-            onPointerDown: _padDown,
-            onPointerMove: _padMove,
-            onPointerUp: _padUp,
-            onPointerCancel: _padUp,
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                Center(
-                  child: Text(
-                    _padPointer ? '滑动移动指针' : '滑动控制方向',
-                    style: TextStyle(
-                        color: const Color(0xFF6E7A84), fontSize: 10.5 * s),
-                  ),
+    decoration: BoxDecoration(
+      color: const Color(0xFF10161C),
+      border: Border.all(color: const Color(0x22FFFFFF)),
+      borderRadius: BorderRadius.circular(8 * s),
+    ),
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(8 * s),
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _padDown,
+        onPointerMove: _padMove,
+        onPointerUp: _padUp,
+        onPointerCancel: _padUp,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            Center(
+              child: Text(
+                _padPointer ? '滑动移动指针' : '滑动控制方向',
+                style: TextStyle(
+                  color: const Color(0xFF6E7A84),
+                  fontSize: 10.5 * s,
                 ),
-                if (_glowAt != null) _glowDot(),
-              ],
+              ),
             ),
-          ),
+            if (_glowAt != null) _glowDot(),
+          ],
         ),
-      );
+      ),
+    ),
+  );
 
   void _padDown(PointerDownEvent e) {
     _padPointers[e.pointer] = e.localPosition;
@@ -1328,11 +1444,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             alignment: Alignment.center,
             decoration: const BoxDecoration(
               shape: BoxShape.circle,
-              gradient: RadialGradient(colors: <Color>[
-                Color(0x77E0A463),
-                Color(0x22E0A463),
-                Color(0x00E0A463),
-              ]),
+              gradient: RadialGradient(
+                colors: <Color>[
+                  Color(0x77E0A463),
+                  Color(0x22E0A463),
+                  Color(0x00E0A463),
+                ],
+              ),
             ),
             child: Container(
               width: 10,
@@ -1342,7 +1460,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                 shape: BoxShape.circle,
                 boxShadow: <BoxShadow>[
                   BoxShadow(
-                      color: Color(0x99E0A463), blurRadius: 10, spreadRadius: 2),
+                    color: Color(0x99E0A463),
+                    blurRadius: 10,
+                    spreadRadius: 2,
+                  ),
                 ],
               ),
             ),
@@ -1355,73 +1476,126 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   // ---------------- 配对 / 调试 ----------------
 
   void _showPairing() {
+    if (_addrCtrl.text.isEmpty && _lastAddress.isNotEmpty) {
+      _addrCtrl.text = _lastAddress;
+    }
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1B2229),
       isScrollControlled: true,
-      builder: (BuildContext ctx) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.72,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                const Text('蓝牙配对',
-                    style: TextStyle(color: Colors.white, fontSize: 15)),
-                const SizedBox(height: 8),
-                const Text(
-                  '电视上若显示已配对但没反应：两端都「忘记此设备」，再从这里重新连一次（主机会缓存旧 SDP）。',
-                  style: TextStyle(color: Color(0xFF9AA4AD), fontSize: 12),
-                ),
-                const SizedBox(height: 12),
-                if (_devices.isEmpty)
-                  const Text('没有已配对设备，请先到系统蓝牙设置里配对。',
-                      style: TextStyle(color: Color(0xFF9AA4AD), fontSize: 12))
-                else
-                  Flexible(
-                    child: ListView(
-                      shrinkWrap: true,
+      builder:
+          (BuildContext ctx) => SafeArea(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.72,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    const Text(
+                      '蓝牙配对',
+                      style: TextStyle(color: Colors.white, fontSize: 15),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '电视上若显示已配对但没反应：两端都「忘记此设备」，再从这里重新连一次（主机会缓存旧 SDP）。',
+                      style: TextStyle(color: Color(0xFF9AA4AD), fontSize: 12),
+                    ),
+                    const SizedBox(height: 12),
+                    if (_devices.isEmpty)
+                      const Text(
+                        '没有已配对设备，请先到系统蓝牙设置里配对。',
+                        style: TextStyle(
+                          color: Color(0xFF9AA4AD),
+                          fontSize: 12,
+                        ),
+                      )
+                    else
+                      Flexible(
+                        child: ListView(
+                          shrinkWrap: true,
+                          children: <Widget>[
+                            for (final Map<String, String> d in _devices)
+                              ListTile(
+                                dense: true,
+                                title: Text(
+                                  d['name'] ?? '',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  d['address'] ?? '',
+                                  style: const TextStyle(
+                                    color: Color(0xFF7C858E),
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                onTap: () async {
+                                  Navigator.of(ctx).pop();
+                                  _lastAddress = d['address'] ?? '';
+                                  await _hid.connect(_lastAddress);
+                                  await _loadDevices();
+                                },
+                              ),
+                          ],
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    Row(
                       children: <Widget>[
-                        for (final Map<String, String> d in _devices)
-                          ListTile(
-                            dense: true,
-                            title: Text(d['name'] ?? '',
-                                style: const TextStyle(
-                                    color: Colors.white, fontSize: 13)),
-                            subtitle: Text(d['address'] ?? '',
-                                style: const TextStyle(
-                                    color: Color(0xFF7C858E), fontSize: 11)),
-                            onTap: () async {
-                              Navigator.of(ctx).pop();
-                              _lastAddress = d['address'] ?? '';
-                              await _hid.connect(_lastAddress);
-                              await _loadDevices();
-                            },
+                        Expanded(
+                          child: TextField(
+                            controller: _addrCtrl,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                            decoration: const InputDecoration(
+                              isDense: true,
+                              hintText: '主机 MAC（列表里没有时可手填）',
+                              hintStyle: TextStyle(
+                                color: Color(0xFF6E7A84),
+                                fontSize: 12,
+                              ),
+                            ),
                           ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          onPressed: () async {
+                            final String a =
+                                _addrCtrl.text.trim().toUpperCase();
+                            if (a.isEmpty) return;
+                            Navigator.of(ctx).pop();
+                            _lastAddress = a;
+                            await _hid.connect(a);
+                            await _loadDevices();
+                          },
+                          child: const Text('直连'),
+                        ),
                       ],
                     ),
-                  ),
-                const SizedBox(height: 8),
-                OutlinedButton(
-                  onPressed: () => _hid.openBluetoothSettings(),
-                  child: const Text('打开系统蓝牙设置'),
+                    OutlinedButton(
+                      onPressed: () => _hid.openBluetoothSettings(),
+                      child: const Text('打开系统蓝牙设置'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        await _loadDevices();
+                      },
+                      child: const Text('刷新已配对列表'),
+                    ),
+                  ],
                 ),
-                TextButton(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    await _loadDevices();
-                  },
-                  child: const Text('刷新已配对列表'),
-                ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
     );
   }
 
@@ -1430,50 +1604,62 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     final String st = _state['state']?.toString() ?? 'idle';
     showDialog<void>(
       context: context,
-      builder: (BuildContext ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1B2229),
-        title: const Text('连接诊断', style: TextStyle(fontSize: 15)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text('状态：$st',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF9AA4AD))),
-            const SizedBox(height: 6),
-            Text(
-              _lastReport.isEmpty ? '报文：等待按键' : '报文：$_lastReport',
-              style: const TextStyle(
-                  fontSize: 11,
-                  fontFamily: 'monospace',
-                  color: Color(0xFF7C858E)),
-            ),
-            const SizedBox(height: 12),
-            const Text('导航键报文逻辑',
-                style: TextStyle(fontSize: 12, color: Color(0xFF9AA4AD))),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 8,
+      builder:
+          (BuildContext ctx) => AlertDialog(
+            backgroundColor: const Color(0xFF1B2229),
+            title: const Text('连接诊断', style: TextStyle(fontSize: 15)),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                for (final NavScheme s in kNavSchemes)
-                  ChoiceChip(
-                    label: Text(s.label, style: const TextStyle(fontSize: 11)),
-                    selected: _nav.id == s.id,
-                    onSelected: (_) {
-                      setState(() => _nav = s);
-                      Navigator.of(ctx).pop();
-                    },
+                Text(
+                  '状态：$st',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF9AA4AD),
                   ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _lastReport.isEmpty ? '报文：等待按键' : '报文：$_lastReport',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontFamily: 'monospace',
+                    color: Color(0xFF7C858E),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  '导航键报文逻辑',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF9AA4AD)),
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    for (final NavScheme s in kNavSchemes)
+                      ChoiceChip(
+                        label: Text(
+                          s.label,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: _nav.id == s.id,
+                        onSelected: (_) {
+                          setState(() => _nav = s);
+                          Navigator.of(ctx).pop();
+                        },
+                      ),
+                  ],
+                ),
               ],
             ),
-          ],
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('关闭'),
+              ),
+            ],
           ),
-        ],
-      ),
     );
   }
 }
