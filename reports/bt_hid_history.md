@@ -1,0 +1,159 @@
+# 蓝牙 HID 历史记录（截至 2026-11-14 09:30）
+
+本文件是**跨设备的蓝牙/HID 联调台账**：谁和谁配对过、每台主机的 HID 行为、踩过的坑、改过什么。
+新增机型时在这里追加一行，不要另开文件。
+
+---
+
+## 1. 测试手机（唯一信源）
+
+| 项 | 值 |
+|---|---|
+| 机型 | OPPO Reno10 5G（PHW110，序列号 `486d21e4`） |
+| 系统 | Android 14 |
+| 蓝牙 MAC | `D4:BA:FA:A3:6A:92`（HID 设备侧 UniqueId 显示为字节反序 `92:6A:A3:FA:BA:D4`） |
+| 我们的 App | `com.movo.input`，已装 v1.28.0 / versionCode 2029（旧包，配对弹层不可滚动） |
+| 无线 adb | `192.168.3.220:5555`（会变，重连看 `dumpsys` ） |
+| 冲突 App | `dev.arnv.bluke`（Bluke）、`com.android.superli.btremote` —— 都可能抢 HID 设备注册，测试前 `am force-stop` |
+
+## 2. 手机已配对设备（13 台，2026-11-14 09:03 快照）
+
+| # | 名称 | 地址 | 类型 | 备注 |
+|---|---|---|---|---|
+| 1 | 8BitDo Pro 2 | E4:17:D8:DF:70:64 | BR/EDR | 手柄 |
+| 2 | BT4.0 Mouse | FE:B6:0F:15:05:13 | LE | 低功耗鼠标 |
+| 3 | 8BitDo Pro 2 | E4:17:D8:39:72:12 | BR/EDR | 手柄（第二只） |
+| 4 | 华为畅享 50z | 40:DC:A5:63:ED:ED | DUAL | 手机 |
+| 5 | 小米家庭音响 | 10:48:B1:5F:CF:39 | BR/EDR | 主机 |
+| 6 | DESKTOP-SSR2G7F | 00:1F:81:00:02:50 | BR/EDR | PC |
+| 7 | **客厅的小米电视** | `10:48:B1:80:BA:DB` | BR/EDR | **主机①** |
+| 8 | BETOP T6 | 0B:23:52:83:C8:7D | BR/EDR | 手柄 |
+| 9 | IN 糖(80:55) | 38:D2:CA:DD:FD:B0 | BR/EDR | 未知 |
+| 10 | **卧室的坚果投影** | `A0:9D:C1:E3:9B:99` | BR/EDR | **主机② 坚果 JMGO H70** |
+| 11 | HUAWEI MatePad 11 | 64:61:40:DB:59:00 | BR/EDR | 平板 |
+| 12 | 主卧的智慧屏 | C4:2B:44:04:72:66 | DUAL | 主机③（待测） |
+| 13 | vivo Pad3 Pro | 98:2F:86:13:2E:F7 | DUAL | 平板 |
+
+> `bondedDevices` 返回的是 `Set`，**App 里的列表顺序不固定**，不能靠位置索引；
+> 旧包配对弹层用不可滚动 `Column`，13 个条目会溢出屏幕点不到（临时解法见第 5 节）。
+
+## 3. 主机侧能力与实测结论
+
+| 主机 | 系统 | HID 主机 | Tab | DPAD | Menu | Consumer | 光标 | root |
+|---|---|---|---|---|---|---|---|---|
+| 小米 MiTV2-49（192.168.3.106） | Android 4.3 / 内核 3.1.10 | ✅ | ✅ | ✅ | ✅ 拉系统工具条 | ✅ | ❌ 闭源飞鼠也无效 | ❌ |
+| 华为 KANT-350C（192.168.3.61） | — | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ 有莹光/压感反馈 | ❌ |
+| **坚果 JMGO H70（192.168.3.25）** | Android 5.1.1 / 3.14.29 | ✅ | ✅ | ✅ | **❌ 系统不消费** | ✅ | ✅ **实测出箭头光标** | ✅ |
+
+三台的 `Generic.kl` 都命中同一套映射（`key 15 TAB` / `key 28 DPAD_CENTER` / Consumer `0x224→KEY_BACK`），
+**`kNavSchemes` 一套通吃，不需要按机型建键码表**。
+
+## 4. 时间线（11-13 → 11-14）
+
+| 时间 | 事件 |
+|---|---|
+| 11-13 | 小米电视配对成功，HID 通道建立；发现触控板无光标 |
+| 11-14 07:4x | 小米端到端实测：Tab 跨区跳焦成立、Menu 拉系统工具条、光标三层证据判定不可行 |
+| 11-14 08:1x | 逆向小米遥控服务（uinput 伪造设备）+ 小米 BT Remote App（描述符无鼠标源，同样失效） |
+| 11-14 08:19 | 坚果 H70 接入，root 直通，静态探针 `reports/projector_JMGO_H70.md` |
+| 11-14 08:36–08:54 | 坚果 13 个分区全量备份 `backup/JMGO_H70_1.0.71/`（1.88GB→569MB） |
+| 11-14 09:03 | 坚果 HID 联调开始：设置里"连接"按钮无效 → 改 App 主动连接 → 通道打通 |
+| 11-14 09:07 | **发现按键全部错乱**（Tab → `REL_Y +43`） |
+| 11-14 09:12 | 定位到 `bt_config.xml` 里 2023 年缓存的 `HidDescriptor`（111B，鼠标集合在前） |
+| 11-14 09:20 | 清掉缓存 → 描述符变回 90B → Tab/Down/Back 全部正确 |
+| 11-14 09:26 | 用老描述符复现 → **投影渲染出真鼠标箭头光标**（548,382 处） |
+| 11-14 09:30 | 恢复干净配置，手机显示参数复原，连接保持正常 |
+| 11-14 09:20–09:35 | 全键实测：Tab / ↑↓←→ / 确认 / 返回 / 主页 全部命中；Menu 在系统层注入 `82/176/256/187/84` 均无反应 |
+
+## 4.1 键语义实测汇总（坚果 H70，实测报文）
+
+| 按键 | MSC_SCAN | 内核 KEY | |
+|---|---|---|---|
+| Tab | `0007002b` | KEY_TAB | ✅ |
+| ↑ ↓ ← → | `00070052 / 51 / 50 / 4f` | KEY_UP/DOWN/LEFT/RIGHT | ✅ |
+| 确认（触控板） | `00070028` | KEY_ENTER | ✅ |
+| 返回 | `000c0224` | KEY_BACK | ✅ |
+| 主页 | `000c0223` | KEY_HOMEPAGE | ✅ |
+| Menu | — | 系统不消费 | ❌ 该机隐藏 |
+
+> 注意：v1.28.0 的「确认」和底部箭头实际走**键盘**报文（0x28 / 0x52–0x4F），
+> 不是 `kNavRemote` 里的 Consumer 0x0041–0x0045；Consumer 通道只被返回/主页用到。
+> 详见 `reports/projector_JMGO_H70.md` 9.6。
+
+## 4.2 闭源 App（superli）能力对照 —— 同一通道，各缺一半
+
+`com.android.superli.btremote` v1.1.0，dex 里只有 `BluetoothHidDevice` + `registerApp`，
+无 socket / uinput / GATT → **与我们同一条技术路线**。差别全在描述符：
+
+- 它：`Report 1 = Mouse(4B: buttons+dx+dy+wheel)`、`Report 2 = Keyboard(8B)`，**无 Consumer**
+- 我们 v1.28.0：`Report 1 = Keyboard`、`Report 2 = Consumer(16bit)`，无 Mouse
+- 我们新代码：再加 `Report 3 = Mouse`
+
+实测（坚果，111B 描符下）：
+
+| 能力 | 它 | 我们 |
+|---|---|---|
+| 光标 | ✅ 主机建 `mouse0` | ❌（v1.28.0）/ ✅（新代码） |
+| 触控 | `REL_X/Y` 固定 7–12px，50–90Hz | 阈值发方向键 / 压感调速 |
+| 左右中键 | `BTN_LEFT/RIGHT/MIDDLE` | 左键+长按拖拽 |
+| 滚轮 | `REL_WHEEL`（按下先送中键） | 双指滚轮 |
+| 方向/OK | Kbd 0x52–4F / 0x28 | 同 |
+| 返回 | ❌ 发成 `0x28` Enter | ✅ Consumer 0x0224 → KEY_BACK |
+| 主页 | ❌ 无 | ✅ Consumer 0x0223 |
+| 音量/静音/信源/菜单 | ❌ 全部哑键（无 Consumer 集合） | ✅ 小米类有效 |
+
+**结论：它赢在鼠标集合，我们赢在 Consumer 集合；三集合齐上才是正解。**
+另注：2023-09-16 那份 111B 缓存逐字节等于它的描述符，此前所有"按 Tab 变位移/滑动冒字母"
+都源于此（`Report 1` 被两边分别当鼠标/键盘）。详见 `reports/bt_rc_app_compare.md`。
+
+## 5. 踩过的坑（按影响排序）
+
+### 5.1 主机永久缓存 HID 描述符（影响最大）
+
+详见 `reports/projector_JMGO_H70.md` 第 9 节。要点：
+
+- 位置：`/data/misc/bluedroid/bt_config.xml` → 设备块内 `HidDescriptor` / `HidAttrMask` / `Hid*` 共 10 行。
+- 行为：**配对时写一次，之后永不更新**；重启蓝牙 / 重启机器都还在。
+- 后果：换 App、改描述符、加 Mouse 集合全部不生效，报文按旧描述符解析 → 键乱码、无光标。
+- 现场处置：删这 10 行 + `kill -9 com.android.bluetooth` 让栈重载（不用解绑，link key 保留）。
+- 用户侧处置：**主机端「忘记此设备」再重新配对**（等价效果，不需要 root）。
+
+### 5.2 厂商设置里的"连接"按钮不可信
+
+坚果 `com.jmgo.setting.x` 点已配对设备的"连接"→ `CachedBluetoothDevice: Preferred profiles = 0` → 弹窗销毁，
+**不发任何 HID 请求**。必须由手机侧 `BluetoothHidDevice.connect()` 发起。
+
+### 5.3 无线 adb 每次工具调用会回收 daemon
+
+所有 adb 操作必须**在同一次调用内 `adb connect` + 操作**，否则报 `device not found`。
+
+### 5.4 旧包配对弹层不可滚动
+
+v1.28.0 的 `_showPairing()` 是普通 `Column`，13 台设备溢出屏外点不到。
+临时解法：`wm size 2560x1600` + `wm density 120` + `user_rotation 1`，13 行全部可见（行距 48px，
+坚果在第 10 行，点击坐标约 `(1150, 1344)`）；测完 `wm size reset; wm density reset` 复原。
+根治：源码已改为 `ListView` + 72% 限高，等能打包时更新。
+
+### 5.5 安卓 5.1 shell 的坑
+
+- `svc bluetooth` 不存在（只有 power/data/wifi/usb）；
+- `dd` 不认 `bs=1M`，只认字节数；
+- `restorecon` 不存在（但这台 `getenforce` = Disabled，无所谓）。
+
+## 6. 本次改动过的外部状态（可回滚）
+
+| 对象 | 改动 | 备份 / 复原方式 |
+|---|---|---|
+| 坚果 `bt_config.xml` | 删除手机条目里的 10 行 `Hid*` | 原始备份 `backup/jmgo_btcfg/bt_config.xml.bak`；清理版 `bt_config.xml.new` |
+| 坚果蓝牙进程 | 多次 `kill -9`（框架自动拉起） | 无需处理 |
+| 手机显示 | `wm size/density/user_rotation` 临时改过 | 已 `wm size reset; wm density reset` 复原 |
+| 坚果分区 | 无（只读 dd） | — |
+
+## 7. 待办
+
+- [x] 坚果上测 Menu 键 → **结论：系统不消费 MENU（82/176/256/187/84 全无反应），该机隐藏此键**
+- [ ] 主卧的智慧屏（C4:2B:44:04:72:66）补测，凑齐第四台主机
+- [ ] 新包打包后（v1.29）在坚果上验 Report 3 真指针：压感调速、轻点左键、双指滚轮
+- [ ] 把"描述符缓存"写进 App 的配对引导文案（现有提示正确，但缺原因解释）
+- [ ] 按键位能力分支：`menu` 仅对小米类机型显示；坚果用长按确认代替
+- [ ] 坚果 X3 救砖：等用户提供机身标签批次与通电表现，走 U 盘强刷路线

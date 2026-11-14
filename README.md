@@ -30,6 +30,11 @@ MoVo 里打包了**互不依赖的两套东西**，请分开理解：
 - **音频示波**：麦克风模式下点阵屏实时显示本机采集的音频波形，带显示自动增益，一眼看出收音是否正常
 - **连接方式**：扫码（WSS 自签证书）或手动添加机器，多机器管理
 
+## 取证报告（reports/）
+
+跨机型（华为智慧屏 / 小米电视 / 坚果投影）的 HID 实测与逆向记录，全部索引在
+**[reports/README.md](reports/README.md)**：阶段结论、跨机型台账、三份探针报告、两份逆向报告。
+
 ## 键盘码是怎么来的：电视端 adb 探析
 
 > **这一版的导航键码不是猜的，也不是从 Bluke 源码照抄的，是用电视的 adb 只读反推出来的。**
@@ -129,6 +134,8 @@ flutter build apk --release
 ## 版本
 
 当前 **v1.28.0**（手机端新增蓝牙键盘模式；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+
+- **未发布（工作区改动，2026-11-14）**：小米 MiTV2-49 端到端打通并实测。电视侧把手机枚举成 `OPPO Reno10 5G`（`/dev/input/event10`），逐键验证方向 / Enter / 返回 / 主页全部产生对应 `KEY_*`。**Tab 与 Menu 的语义经实测厘清**：Tab（`0x2B` → `KEY_TAB`）在 launcher 上能**驱动焦点顺序前进**（实测 TAB×1 从「小城良方」跳到「伟大的长征」，TAB×4 跨区域跳到底部「电影」按钮），与 DPAD 的几何导航互补；Menu（`KEYCODE_MENU(82)`，走 Consumer `0x0040`）会**拉起系统工具条**（搜索/模式/一键优化/米家/信号源/设置/投屏/通知/用户反馈）。两者是不同语义，不是替代关系。**触控板改为真鼠标指针**：HID 描述符加第三个集合 Generic Desktop / Mouse（Report 3，4 字节 `buttons+REL_X+REL_Y+wheel`，描述符 144 字节，本地解析校验通过），单指滑动驱动光标、压感 0.55x–2.0x 调速度、轻点左键、长按 380 ms 拖拽、双指滚轮、落点带荧光光斑；「方向键」旧行为保留为面板可切换模式。另修 `_showPairing()` 设备列表不可滚动导致第 3 个以后设备点不到的 bug。**未实机验证**（本机无 Flutter/JDK，未出包）；电视框架虽有 `CursorInputMapper / Mode: pointer`，但向 `eventserver-Mouse` 注入 REL/BTN 无任何反应，不能代跑真实 HID 鼠标，光标行为仍需新包确认。
 
 - **v1.28.0 r1（修订版，版本号仍是 1.28.0，只加修订号：versionCode 2028→2029 / +14→+15）**：在华为「主卧的智慧屏」上端到端打通后，用 adb 实测校正键码。覆盖安装 + `am force-stop` 重拉 `/bt` 后，电视 `HidHostService.mInputDevices` 里手机 MAC 从 `0` 变 `2`，枚举出 `Device 6: OPPO Reno10 5G`（`/dev/input/event5`）；`getevent -l` 证实键盘集合有效（`0007001e → KEY_1`、`0007001a → KEY_W`），而 **Consumer `0x042–0x045` 在华为这版内核里一个事件都不产生**——首版把 `getevent -i` 的能力位图误当成事件映射，方向键和触控板因此全失效。据此把默认「遥控器」逻辑改回**键盘方向 `0x4F–0x52` + 键盘 Enter `0x28` + Consumer 返回/主页**（原装遥控器同款通道），全 Consumer 方案保留为备用逻辑；Esc 改发控制器返回；触控板随方向键一起恢复；字母数字键位与 HID 描述符一个字节未动。主界面右上角「小虫子」换成蓝牙图标（点开蓝牙页并展开触控板），调试模式收进「设置 > 调试」的 Switch。**键码依据全部来自电视端 adb 只读探析**（`dumpsys bluetooth_manager` / `dumpsys input` / `getevent -il` / `Generic.kl` / 内核 `hid-input.c`），证据链见 [ADB_KEYCODE_PROBE.md](ADB_KEYCODE_PROBE.md)，r1 实测与复验命令见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)。**PC 端依旧零改动。** 待办：小米电视未实测；华为端方向键键值待现场复验。
 

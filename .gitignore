@@ -71,3 +71,8 @@ pc/dist1267/
 pc/dist1268/
 pc/dist1269/
 pc/dist1270/
+
+# 设备取证素材：整机镜像备份（569MB）与反编译产物，不进仓库
+backup/
+analysis/**/*.apk
+screenshots/probe/
