@@ -133,6 +133,45 @@
 - 现场处置：删这 10 行 + `kill -9 com.android.bluetooth` 让栈重载（不用解绑，link key 保留）。
 - 用户侧处置：**主机端「忘记此设备」再重新配对**（等价效果，不需要 root）。
 
+**2026-11-14 18:38 复现与再处置（v1.29 装完后再次踩到）**
+
+清过缓存后重装 App 又复发，因为每次手机侧重新 `registerApp` + 投影发起连接时，
+投影都会把当时的宿主解析结果再写回 `bt_config.xml`。这次抓到的原始字段：
+
+```xml
+<N13 Tag="HidAttrMask" Type="int">23</N13>
+<N14 Tag="HidSubClass" Type="int">192</N14>          <!-- 0xC0 = Combo -->
+<N15 Tag="HidAppId" Type="int">2</N15>
+...
+<N22 Tag="HidDescriptor" Type="binary">05010902a1010901a1008501...c0</N22>  <!-- 111B，鼠标集合在前 -->
+```
+
+- 与此同时手机侧日志是 `sdp name=MoVo Keyboard subclass=0x40 desc=65B ... registerApp accepted=true`，
+  两边完全对不上 —— 说明**投影根本不读我们 SDP 里的描述符，只认自己缓存的那份**。
+- 复现链（可重复）：手机上点按键 → `sendReport id=1 len=8 00 00 16 ...`（S = 0x16）
+  → 投影 `getevent` 得到 `EV_REL REL_Y 00000016`，值等于键码，一一对应。
+- 处置命令（投影 `adb root` 后）：
+
+```bash
+adb -s <pj> pull /data/misc/bluedroid/bt_config.xml   # 先备份
+# 删掉设备块里 Tag="Hid*" 的 10 行（HidAttrMask / HidSubClass / HidAppId /
+# HidVendorId / HidProductId / HidVersion / HidCountryCode /
+# HidSSRMaxLatency / HidSSRMinTimeout / HidDescriptor）
+adb -s <pj> push bt_config.xml.clean /data/local/tmp/bt_new.xml
+adb -s <pj> shell "cp /data/local/tmp/bt_new.xml /data/misc/bluedroid/bt_config.xml \
+  && chown bluetooth:net_bt_stack /data/misc/bluedroid/bt_config.xml \
+  && chmod 660 /data/misc/bluedroid/bt_config.xml"
+adb -s <pj> shell "kill -9 \$(ps | grep com.android.bluetooth | grep -v grep | awk '{print \$2}')"
+```
+
+  进程被框架拉起后重连，`/sys/class/hidraw/hidraw0/device/report_descriptor` 从 **111B 变回 65B**
+  （= 我们注册的那份纯键盘），`HidSubClass` 也不再写回 0xC0。
+
+- 备份：`backup/jmgo_btcfg2/bt_config.xml.orig`（原始 79014B）/ `.clean`（清理版 80228B）。
+- App 侧兜底：新增 `legacyHost` 兼容开关（顶栏 `Std`/`Compat`），把键盘报文改写成
+  `id=2` 的 2 字节 `[修饰键, 键码]`，实测投影收到 `KEY_S` / `KEY_RIGHT`。
+  这条路不需要 root，适合用户手上没有 adb 的机器；代价是 Consumer 键失效。
+
 ### 5.2 厂商设置里的"连接"按钮不可信
 
 坚果 `com.jmgo.setting.x` 点已配对设备的"连接"→ `CachedBluetoothDevice: Preferred profiles = 0` → 弹窗销毁，
