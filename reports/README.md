@@ -21,8 +21,16 @@
    `/data/misc/bluedroid/bt_config.xml`，此后永不重做 SDP —— 改包不生效、光标不出现、滑动冒 `KEY_F/Y/M/J`，
    全是这一个原因。用户侧等价解法：主机「忘记此设备」后重新配对。
 3. **技术路线**：经典蓝牙 HID Device（`BluetoothHidDevice.registerApp`），同时注册
-   Keyboard(Report 1) + Consumer(Report 2) + Mouse(Report 3) 三个集合，是唯一同时拿到
-   「按键全中」+「返回/主页/音量」+「真指针」的组合；superli 缺 Consumer、小米飞鼠缺 Mouse、Bluke 四集合被整包拒收。
+   Keyboard(Report 1) + Consumer(Report 2) + Mouse(Report 3) 三个集合 —— 「按键全中」和
+   「返回/主页/音量」在所有接受第三方 HID 的主机上成立；「真指针」只在宿主肯给 HID 建鼠标
+   输入设备的机型上成立，小米 MiTV2-49 不给，闭源 App 同样失败。
+   superli 缺 Consumer、小米飞鼠缺 Mouse、Bluke 四集合被整包拒收。
+
+## 范围（2026-11-14 定稿）
+
+- **在范围**：配对后宿主 `dumpsys input` 能枚举出手机输入设备的一切电视 / 投影 / 盒子。
+- **不在范围**：不接受第三方蓝牙 HID 的主机（宿主侧即拒，无软件解）；要求真指针光标的机型。
+- **入户自检**：高级备用功能，默认关闭，入口只在「设置 > 调试」，不做首次配对强引导。
 
 ## 复现前提
 

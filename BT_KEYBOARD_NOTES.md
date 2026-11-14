@@ -122,7 +122,7 @@ adb -s <手机serial> shell dumpsys package com.movo.input | grep -A5 'runtime p
 | 文件 | 作用 |
 |---|---|
 | `lib/bt/hid_codes.dart` | HID 键码、修饰键位、Consumer usage、3 套导航逻辑 |
-| `lib/bt/hid_protocol.dart` | 8B 键盘报文 / 2B Consumer 小端报文组装 |
+| `lib/bt/hid_protocol.dart` | 8B 键盘 / 2B Consumer / 4B 鼠标报文组装 |
 | `lib/bt/hid_channel.dart` | MethodChannel + EventChannel 封装 |
 | `lib/bt/key_layouts.dart` | **唯一**一套键位表（弹出式版，数据驱动） |
 | `lib/bt/bt_keyboard_screen.dart` | 独立横屏页：键盘 + 底部胶囊 + 浮动触控板 + 自检 |
@@ -152,16 +152,22 @@ Bluke 极简 5 行 15 列，键盘吃满横屏全宽（键距约 8.9 mm），触
 ## 描述符与报文
 
 SDP：`name="MoVo Keyboard"`，`description="Bluetooth Keyboard"`，子类 `SUBCLASS1_KEYBOARD`（**不用 combo**）。
-只有两个顶层集合，避免电视整包拒收：
+三个顶层集合，用 Report ID 隔离：
 
 | ID | 集合 | 报文 | 内容 |
 |---|---|---|---|
 | 1 | Keyboard | 8 B | `mod, 0, k1..k6`；LED output 回传 CAPS/NUM |
 | 2 | Consumer Control | 2 B | **16 位 usage 数组、小端**（不是位图），Logical Max `0x03FF` |
+| 3 | Mouse（Generic Desktop） | 4 B | `buttons, REL_X, REL_Y, wheel`；X/Y 为相对位移 −127..127 |
 
 `0x03FF` 足够装下 `0x0223 / 0x0224`（AC Home / AC Back），不需要改描述符。
-没有鼠标集合、没有手柄集合：多数电视不显示鼠标光标，多一个集合就多一份被拒风险。
-浮动触控板因此**降级**：滑动 → 方向键，双指 → 上下方向，三键条 → 确认 / 主页 / 返回。
+**Report 3 是「电视上出现与手指位置对应的光标」的唯一途径**：主机只有收到
+Generic Desktop / Mouse 集合、且带 REL_X/REL_Y + BTN_LEFT，才会创建指针设备并绘制光标。
+描述符共 144 字节，用本地解析器验过：Report 1 = 64 bit、Report 2 = 16 bit、Report 3 = 32 bit。
+子类仍保持 `SUBCLASS1_KEYBOARD` —— 只有主机主动协商 boot protocol 时才只认键盘集合，
+Android 侧走 report protocol，三个集合都能用；若某台电视整包拒收，再改 `SUBCLASS1_COMBO` 复验。
+触控板有两种模式（面板上「指针 / 方向键」切换）：指针 = Report 3 真鼠标；方向键 = 旧的
+滑动步进降级，给不认鼠标集合的主机兜底。
 
 ## 导航键逻辑（三套，同一套界面）
 
@@ -252,27 +258,215 @@ adb -s 486d21e4 shell "am start -n com.movo.input/.MainActivity --es route /bt"
 4. 三套都不动 → `python tools/tv_hid_probe.py keys <serial> 30`，按电视自带遥控器，
    直接抄它实际产生的 keycode，再反推 usage 1:1 复刻。
 
-## 小米电视适配清单（同一套工具，换 serial 即可）
+## 小米电视 MiTV2-49 实测结论（2026-11-14）
+
+完整报告：`reports/xiaomi_MiTV2-49.md`。设备 `192.168.3.106:5555`，
+Android 4.3 / API 18 / MIUI 7.10.17.2728 / 内核 Linux 3.1.10。
+
+- **键码表可直接复用，无需机型专属适配**：`Generic.kl`、`Vendor_2717_Product_32b4.kl`
+  （原装 BLE 遥控器）、`Vendor_3697_Product_0001.kl`（红外）三份布局对方向/确认/
+  返回/音量的映射与华为 KANT-350C 完全一致；原装遥控器位图同样
+  **没有 KEY_SELECT(353)**，确认走 `KEY_ENTER(28)`。
+- 用 Linux **v3.1** 主线 `hid-input.c` 逐条核对：`0x041 / 0x042–045 / 0x223 / 0x224 /
+  0x0E9 / 0x0EA / 0x0E2 / 0x0CD` 全部有映射，老内核不缺高位 Consumer usage。
+- **调试判据要换**：MIUI 4.3 的 `dumpsys bluetooth_manager` 输出 0 行、`dumpsys -l`
+  不支持、toolbox 无 `tail`、`Generic.kl` 是旧格式无 `usage` 行，所以
+  `tv_hid_probe.py dump` 在这台会产出空壳报告；改看 `getevent -i` 是否新增
+  `bus=0005` 设备、`/sys/bus/hid/devices/` 是否新增节点。
+- 端到端按键实测未做：手机与电视尚未配对，HID sysfs 只有原装遥控器。
+
+原「适配清单」四条逐项结案：
+
+1. `HidHostService` — 服务在（`service list` 有 `bluetooth_manager`），但 dump 为空；
+   由 uhid 节点 `0005:2717:32B4.0001` 证明内核 HID 栈可用。**是否接受第三方
+   经典蓝牙 HID 仍未证实**。
+2. `mInputDevices 0→2` — 该方法在这台不可用，见上。
+3. 厂商 keylayout 改键 — **没有改**，`kNavSchemes` 不用动。
+4. 非白名单 vendor 限制 — 待端到端验证；若枚举失败，改 SDP 三行字符串。
+
+## 小米 MiTV2-49 端到端实测（2026-11-14 上午）
+
+这次 HID 通道真的通了：手机 `192.168.3.220:5555` 在电视侧被枚举成
+`OPPO Reno10 5G`（`/dev/input/event10`，`bus=0005`），`getevent -l` 逐键抓到的结果：
+
+| 界面动作 | 发出 | 电视端事件 | Android 语义 |
+|---|---|---|---|
+| 右下角 → | 键盘 `0x4F` | `KEY_RIGHT` (106) | `DPAD_RIGHT` |
+| 右下角 ↑ / ↓ / ← | `0x52 / 0x51 / 0x50` | `KEY_UP/DOWN/LEFT` | `DPAD_*` |
+| 橙色 Enter（确认） | 键盘 `0x28` | `KEY_ENTER` (28) | `DPAD_CENTER`（TV 上等同确认） |
+| 触控板「返回」 | Consumer `0x0224` | `KEY_BACK` (158) | `BACK` |
+| 触控板「主页」 | Consumer `0x0223` | `KEY_HOMEPAGE` (172) | `HOME` |
+| **Tab 键** | 键盘 `0x2B` | `KEY_TAB` (15) | `AKEYCODE_TAB` (61) |
+| 触控板右滑（方向键模式） | 连续 7 次 `0x4F` | 7 组 `KEY_RIGHT` down/up | 焦点逐步右移 |
+
+**结论 1（键码）**：三套导航逻辑的报文在这台电视上**全部有效**，包括此前在华为
+被证伪的 Consumer 组 —— `Generic.kl` 里 `key 139 MENU`、`key 15 TAB`、`key 158 BACK`、
+`key 172 HOMEPAGE` 都在，Consumer 0x0223/0x0224 经 Linux 3.1.10 的 `hid-input.c`
+落到 `KEY_HOMEPAGE` / `KEY_BACK`。**键码表不用改。**
+
+**结论 2（Tab = 焦点遍历；Menu = 菜单键，两者是两回事）**：
+
+Tab 发的是标准键盘 `0x2B` → `KEY_TAB`(15) → `AKEYCODE_TAB`(61)。**这在小米电视 launcher 上
+确实能驱动焦点顺序前进**，2026-11-14 桌面截图实测：
+
+| 操作 | 焦点变化 |
+|---|---|
+| TAB ×1 | 「小城良方」大卡 → 「伟大的长征」卡 |
+| TAB ×4（累计） | 跳到底部导航「电影」按钮（**跨区域跳**） |
+| DPAD_RIGHT ×1 | 「电影」→「动漫」（**相邻几何移动**） |
+
+即：**Tab 走 View 焦点遍历（focus traversal），DPAD 走方向性焦点搜索**，两种导航模型并存。
+早前"Tab 像坏了"的判断有两处偏差：一是当时只按一次、焦点位移不明显；二是当时误判成
+"launcher 没语义"。**Tab 有语义，且有效**，只是它按控件顺序跳、不按屏幕几何位置跳。
+
+Menu 是另一个键，对应遥控器上的菜单键语义：`KEYCODE_MENU`(82)，来源 HID 键盘 usage `0x76`
+或 Consumer `0x0040`(Menu)。实测在小米 launcher 上会**拉起顶部系统工具条**：搜索 / 模式 /
+一键优化 / 米家 / 信号源 / 设置 / 投屏 / 通知 / 用户反馈，焦点自动落在「搜索」。
+注意 `0x76` 超出当前描述符的键盘 usage 范围（`0x00–0x65`），走 Consumer `0x0040` 不用改描述符。
+
+**结论 3（为什么没有光标 —— 触控板"不能用"的真因）**：电视自带的输入设备列表里有
+`eventserver-Mouse`（`REL_X/REL_Y/REL_WHEEL` + `BTN_LEFT/RIGHT/MIDDLE`）和 `widi_hid device`，
+且 `dumpsys input` 里该设备的映射器明确是光标模式：
 
 ```
-adb connect <小米电视IP>:5555
-python tools/tv_hid_probe.py dump <serial> --out reports/xiaomi_<model>.md
-python tools/tv_hid_probe.py watch <serial> 120
+Device 6: eventserver-Mouse
+  Sources: 0x00002002
+  Cursor Input Mapper:  Mode: pointer   HasAssociatedDisplay: true
+  Motion Ranges: X 0..1919 / Y 0..1079
 ```
 
-重点看四件事：
+说明**框架本身完全支持指针**；但我们的描述符只声明了键盘 + Consumer 两个集合，
+主机根本不会创建指针设备，所以滑动只能靠模拟方向键，电视上永远看不到"手指位置对应的光标"。
+连上 HID 后电视桌面截图也无任何光标图形。
 
-1. `Profile: HidHostService` 是否存在（没有就说明这台不支持经典 BT HID，软件 B 无解）。
-2. `mInputDevices` 里手机的状态是否从 0 → 2；小米同样可能有 SDP 缓存，先两端忘记重配。
-3. `Generic.kl` / `/vendor/usr/keylayout/` 是否改过 DPAD / CENTER / BACK 的映射；
-   若厂商 kl 改了，照报告第 4 节重新对照，必要时调整 `hid_codes.dart` 的 `kNavSchemes`。
-4. 部分 ROM 对非白名单 vendor 的 HID 设备有限制；若状态始终 0，可试把 SDP 的
-   `name/description/provider` 改成更常见的键盘名（改 `BluetoothHidController.kt` 的三行字符串）。
+> **注入验证的边界（2026-11-14）**：用 `sendevent /dev/input/event5` 直接往 `eventserver-Mouse`
+> 注入 `REL_X/REL_Y`（±数千像素，分步）和 `BTN_LEFT`(272) 按下/抬起，注入命令退出码 0，
+> 但点击前后三张截图的字节数完全一致（1997256），焦点框、画面、前台 Activity 均无变化。
+> 结论：**这条系统虚拟设备路径验不出真实 HID 鼠标的行为** —— 手机接入时会新建 `bus=0005`
+> 的输入设备，走另一套 idc 配置与 cursor 初始化路径，不能拿 eventserver-Mouse 代跑。
+> 「电视是否绘制 HID 鼠标光标」最终只能等新描述符的 APK 实机确认。
+
+**旁证：电视上的「空中飞鼠」是怎么做的（2026-11-14 逆向，详见
+[reports/xiaomi_airmouse_reverse.md](reports/xiaomi_airmouse_reverse.md)）**
+
+逆向 `com.xiaomi.mitv.remotecontroller.service` 得到结论：电视上那 1 个
+`eventserver-Mouse` 和 4 个 `eventserver-Joystick` **都不是系统自带设备**，而是这个
+App 用 `/dev/uinput` 现场伪造的；注入逻辑在 `libEventInjector.so`，靠
+`android.permission.INJECT_EVENTS`（系统签名权限）驱动。
+
+对我们的三个含义：
+
+1. **这条路第三方 App 学不了**（`INJECT_EVENTS` + `/dev/uinput` 都拿不到），
+   MoVo 走蓝牙 HID 是唯一可行方向 —— 它在系统内部伪造设备，我们从外部呈现设备，
+   最终进的是同一条输入管线。
+2. **飞鼠方向走的是 Joystick 的 `ABS_X/Y` 与 `ABS_HAT0X/Y`，不是鼠标 REL**。
+   若电视不画 HID 鼠标光标，描述符改注册 Gamepad 集合发 HAT 是更稳的备选
+   （Android 的 `JoystickInputMapper` 会把 HAT 转成方向，桌面按 DPAD 处理）。
+3. 直接往 `eventserver-Mouse` 注入 `sendevent`（REL + BTN_LEFT）**无效**：
+   SELinux Permissive、rc=0、无独占，但事件读不回也不生效 —— 该设备由服务侧
+   `createMouseDevice` 初始化后才有效，外部写入没用。**要拿真实鼠标行为只能接真实外设。**
+
+因此触控板改为**真指针**（Report 3），方向键降级保留为可切换模式：
+
+- 单指滑动 → 相对位移（`REL_X/REL_Y`，积攒到整数再发，避免碎报文）；
+- **压感调速度**：`(pressure - pressureMin) / (pressureMax - pressureMin)` 映射到
+  `0.55x – 2.0x`；设备不报压感（`pressureMax - pressureMin < 0.05`）时恒为 1.0x；
+- 轻点（位移 < 9 px 且 < 340 ms）→ 左键单击；长按 380 ms → 按住左键拖拽，松手释放；
+- 双指滑动 → 滚轮（`wheel`，−4..4 步进）；
+- 落点有暖色荧光光斑，松手淡出（本地视觉反馈，不影响报文）。
+
+> **换描述符后必须两端「忘记此设备」重新配对**。HID report descriptor 是配对时经 SDP
+> 交换的，主机侧会缓存；只覆盖安装 APK 不重配，电视仍按旧的两集合描述符解析，
+> Report 3 直接被丢弃，现象还是"没有光标"。华为那次就踩过同样的坑（配对但 HID 状态 0）。
+
+### 旁证（2026-11-14）：成熟的第三方 App 在 MiTV 上同样失效
+
+拿一个"能用的"闭源蓝牙遥控 App（`com.android.superli.btremote` 1.1.0，飞鼠页
+`MouseActivity`）在 MiTV2-49 上做了对照自测：它连上后声明的能力里**没有 `REL_X/Y`、
+没有 `BTN_LEFT`**，电视把它归成 `Sources 0x01000711`（键盘+DPAD+手柄+摇杆，
+**无 `SOURCE_MOUSE`**）、挂 `Joystick Input Mapper`，桌面**无光标**。
+
+往它的触控板注入 3 次滑动 + 1 次点击（adb `input swipe/tap`，不用人手），电视收到的是
+**`KEY_F / KEY_Y / KEY_M / KEY_J` 四个随机字母，全挤在 4 ms 内**，没有一条轴事件。
+即它的鼠标/摇杆报文被电视按**键盘报文**解析了 —— 这也解释了用户"这台小米上压感没反应、
+华为上有"的观察。
+
+**对我们的意义**：在 MiTV 上**不要指望 Mouse 集合**，第三方成熟 App 已经踩过同一个坑；
+真要试，也必须先验证电视有没有截断过长描述符（`apps` 报出的能力位图与源码描述符不一致即截断）。
+默认方案仍走**键盘 DPAD + Tab 焦点遍历**，跟手靠提高事件频率，不靠换集合。
+详情见 `reports/xiaomi_airmouse_reverse.md` §8。
+
+## 多机型适配策略：不按机型建表，也不靠 keylayout 自动识别
+
+**为什么不能靠 keylayout 自动识别**（三个独立原因）：
+
+1. **手机读不到**。keylayout 在电视侧文件系统，手机是 HID 从设备，蓝牙 HID 通道
+   只有中断报表，没有文件访问；要读 `/system/usr/keylayout/*.kl` 必须 adb/root。
+   普通用户不开 adb，App 无权限 —— 今天能读是调试通道，不是运行时能力。
+2. **只读到半条链路**。完整链路是
+   `HID usage →（内核 hid-input.c）→ Linux KEY_* →（keylayout）→ Android keycode → 焦点行为`。
+   keylayout 只覆盖第三段；第一段在内核二进制里，文件系统读不到。小米这次正是
+   决定 `0x223/0x224` 可用性的 Linux 3.1.10 `hid-input.c` 起了作用，keylayout 里
+   一个字都没有，最后靠查主线源码才确认。
+3. **keylayout 按输入设备 VID/PID 选，不按电视机型选**。Android 匹配顺序是
+   `Vendor_xxxx_Product_yyyy.kl → Generic.kl`，由我们手机上报的 VID/PID 决定。
+   今天小米给原装遥控器/红外用两份厂商 kl，手机接进来仍落到 `Generic.kl`。
+   真正造成机型差异的是内核版本、蓝牙栈是否接受第三方 HID、框架层焦点逻辑 —— 都不在 kl 里。
+
+**结论**：华为（较新内核）与小米（Android 4.3 / Linux 3.1.10，差近十年）静态链路
+完全一致。按机型维护专属键码表是维护地狱且无必要；正确做法是**按能力维度分支**：
+
+- 现有 `kNavSchemes` 三套（遥控器 / Consumer / 纯键盘）已经是对的能力抽象。缺的只是
+  **记忆与引导**：`bt_keyboard_screen.dart` 目前硬编码 `NavScheme _nav = kNavRemote`，
+  切换不持久化。
+- 项目已有 `shared_preferences`；Android 侧 `onConnectionStateChanged(device, state)`
+  与 `pairedDevices()` 能拿到电视的 **MAC 与设备名**。最小改动方案：
+  `Map<MAC, schemeId>` 存本地，连上自动套用；再叠一层按 MAC OUI / 设备名的
+  厂商倾向默认值（厂商数 ≪ 机型数，可维护）。**首次连接不弹向导、不打断用户**，
+  档案里没有这台机就按默认 `kNavRemote` 直接可用 —— 三台实测证明默认方案在
+  「接受第三方 HID 的主机」上本来就成立。
+- **自检向导（方向 → 确认 → 返回 → 音量 → 光标各按一次，问「动了吗」）定位为高级备用功能，
+  默认关闭**，入口只放在「设置 > 调试」。它是给"默认方案在这台机上不灵"的极少数用户
+  手动打开的排障手段，不是入门流程；不做首次配对强引导，也不做失败弹窗。
+- adb 取证降级为**开发者工具**：只在遇到怪机型时用来出报告、补一条兼容记录，
+  不进终端用户运行时。
+
+### 适用范围与降级策略（2026-11-14 定稿）
+
+**适用机型**：宿主接受第三方蓝牙 HID 键盘的电视 / 投影 / 盒子。
+判定标准只有一条 —— 配对后 `dumpsys input` 里能出现以手机（OPPO Reno10 5G 之类）命名的
+输入设备。出现了，就在范围内；没出现，**不在适配范围内，不做兜底、不做降级、不列为缺陷**。
+
+**明确不做的三件事**（避免把宿主策略问题算成我们的 bug）：
+
+| 不做 | 原因 |
+|---|---|
+| 不支持第三方 HID 的主机适配 | 蓝牙 HID 从设备这条路在宿主侧就被拒，无软件解；换 BLE GATT / uinput 都需要系统权限 |
+| 强求「真指针光标」 | 宿主不建鼠标输入设备就没有光标可画（小米 MiTV2-49 已由闭源 App 复现同样失败）。触控板在该机型退化为「滑动 = 方向键」，UI 不宣传光标 |
+| 为机型写 if/else 键码表 | 三台跨 Android 4.3–5.1.1 / 三种芯片实测同构，键码是标准件；差异只可能来自描述符缓存或宿主能力 |
+
+**唯一需要用户动手的环节**：换描述符后必须在主机上「忘记此设备」再重配（见上文缓存说明）。
+这是协议决定的，不是我们的实现缺陷；App 侧要做的是把版本号编进设备名并给出这句话。
+
+
+**新设备要不要全测 —— 分级快筛，不必每台都做完整 adb 取证**（还有 1 台投影 + 2 个盒子）：
+
+| 级别 | 做什么 | 何时做 |
+|---|---|---|
+| L0 快筛 | 装 r1 APK、配对、按方向/确认/返回/音量，界面切三套 scheme 看哪套生效；记 MAC + 名称 + 生效方案 | **每台 5–10 分钟都做**；不需要 adb |
+| L1 取证 | 开无线 adb，抓 `getevent -i` / `/proc/version` / `Generic.kl` / HID sysfs | **仅 L0 三套全不动时** |
+| L2 加分支 | 确需改键码时，优先加一条 `NavScheme` 数据，不写机型 if/else | 极少数 |
+
+盒子比投影更值得先测：不同厂商裁剪蓝牙 HID 主机栈、可能只认自家 BLE 遥控器，
+是差异最大的一类；投影多数与电视同构（若蓝牙只做 A2DP 音频，配对阶段就会暴露）。
+**建议先把小米这次端到端跑通，作为 L0 流程样板**，后面三台照着按即可。
 
 ## 已知限制
 
-- 尚未在电视上完成端到端按键实测（APK 与 adb 通道已就绪，需人在电视前按键）。
-- 未注册鼠标集合，所以没有指针；触控板是方向键降级版。
+- **本次指针化改动尚未实机验证**：本机没有 Flutter / Dart SDK，也没有 JDK，无法重新打包；
+  描述符只做了结构校验（144 字节、三个 Report 长度正确）。要验证「电视上光标跟手」，
+  需要用能编译的环境出包后覆盖安装 —— 旧的 1.28.0 r1 仍只注册键盘 + Consumer 两集合。
+- 未注册鼠标集合时没有指针，触控板只能走方向键降级；现在 Report 3 已加上，但老包不受影响。
 - API 28+ 才支持 `BluetoothHidDevice`；Android 12+ 需要 `BLUETOOTH_CONNECT`，API 28–30 还需要定位权限。
 - 键位「后期可能会改」：直接改 `lib/bt/key_layouts.dart` 的数据即可，渲染与报文都不用动。
 - 本机编译需 `JAVA_HOME=D:\jdk-17.0.20.1+1`；`gradle.properties` 写死的 10808 代理
