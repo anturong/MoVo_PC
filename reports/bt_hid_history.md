@@ -231,6 +231,8 @@ adb shell reboot                               # 开机后蓝牙自启，读到�
 | 手机息屏与常亮 | `screen_off_timeout 2147483647`、`stay_on_while_plugged_in 7` | 已复原：`screen_off_timeout=1800000`（30 分钟，首次改动前读到的原值）、`stay_on_while_plugged_in=15`（原值） |
 | 手机调试文件 | `/sdcard/*.xml` uiautomator dump **157 个**（11-09~11-14 累积）、`/data/local/tmp/*.png|*.xml` **33 个** | 2026-11-14 20:20 已清空（删除前逐类校验过内容均为 `<hierarchy>` dump / 调试截图） |
 | 布局边界 / 动画缩放 | 只**读过**未改：`debug.layout=false`、三个动画缩放 `0/0/0`（会话首次读取即为 0，非本次调试所致） | 无需复原；如需恢复动画：`settings put global window_animation_scale 1`（另两个同名替换） |
+| 手机无线调试 | 调试期间开启（`adb_wifi_enabled=1`），收工置 `0` | 已关闭：`settings put global adb_wifi_enabled 0`，手机随即从 `adb devices` 消失（需 USB 线才能再接回） |
+| 坚果网络 adb | `service.adb.tcp.port=5555` 仅本次开机有效（`persist.adb.tcp.port` 为空） | 非持久化，重启投影即消失；未主动关（关了就无法再远程取证） |
 | 手机安装包 | 旧 `com.movo.input` v1.28.0（签名 `ff8fe87a`）与 `.dev` 调试包（`8eaa4310`）签名冲突 | 两者均已卸载，重装正式版 `com.movo.input` v1.29.0（versionCode 2035）；旧包本地记录随之清空 |
 | 坚果分区 | 无（只读 dd） | — |
 
