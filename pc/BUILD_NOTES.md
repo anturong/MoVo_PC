@@ -100,8 +100,19 @@ ssh ... 'C:\Users\anturong\MoVoPC-Setup-1.26.0.exe /VERYSILENT /NORESTART /SUPPR
 
 ## 九、手机端
 
-- APK 路径 `D:\MoVoBuild\build\app\outputs\flutter-apk\app-arm64-v8a-release.apk`
-- 版本号三处同步：`pubspec.yaml` + `lib/version.dart`（version/shortVersion）
+- **完整可复现步骤见仓库根目录 [`BUILD_REPRODUCE.md`](../BUILD_REPRODUCE.md)**（工具链版本表、出包命令、验收基准、可复现边界）。
+- 出包命令：`flutter build apk --release --target-platform android-arm64 --build-number=<2028+修订号>`。
+  `pubspec.yaml` 里的 `+15` 会被 Flutter 当成 versionCode=15，**必须显式传 `--build-number`**，否则覆盖安装报降级。
+- APK 里有 `arm64-v8a / armeabi-v7a / x86 / x86_64` 四个目录不算错：`--target-platform` 只管 Flutter 引擎与
+  Dart AOT，ML Kit 条码的 `libbarhopper_v3.so` 由 AAR 自带四架构；`libflutter.so`/`libapp.so` 只有 arm64。
+- release 包用的是 **debug 签名**（`android/app/build.gradle.kts` 的 `signingConfig = signingConfigs.getByName("debug")`），
+  所以 APK 哈希每次不同、也不能上架；验收看版本号 + 大小区间 + `aapt badging`，不要对哈希。
+- **`registerApp` 签名差异（compileSdk 36 的坑）**：SDK 36 的 stub 只暴露 API 33+ 的 5 参数签名
+  （`registerApp(settings, null, null, Executor, callback)`），而 API 28–32 运行时只有旧 4 参数签名，
+  直接调会 `NoSuchMethodError`。`BluetoothHidController.kt` 用反射兜底，升级 SDK 时不要删这段。
+- 体积基准：53.9 MB（字体 27.9 MB + arm64 so 20.4 MB + 其余 ABI 的 barhopper 14.7 MB + dex 2.3 MB）。
+  低于 50 MB 多半是字体没进包，高于 60 MB 多半是多打了 Flutter 引擎。
+- 版本号三处同步：`pubspec.yaml`、`lib/version.dart`（version / shortVersion / display）、`android/.../build.gradle.kts` 无需改（读 flutter.versionCode/Name）。
 - 手机↔PC 协议：from_pc / clipmon / mic on-off + 二进制 PCM 帧（44.1k int16）
 
 ## 十、安装向导品牌化（v1.26.1 踩坑）

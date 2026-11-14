@@ -127,6 +127,7 @@ flutter build apk --release
 
 | 文档 | 内容 |
 |---|---|
+| [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南：换机器从零出 APK 与 PC 安装包（版本锁定 / 命令 / 验收 / 可复现边界） |
 | [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 收工交班：本次修订说明、现存问题清单、下一轮工作重点与环境速查 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
 | [`pc/DEBUG_NOTES.md`](pc/DEBUG_NOTES.md) | 真实故障排障实录：服务起不来、二维码 IP 错、音频驱动崩溃、降噪失效 |
