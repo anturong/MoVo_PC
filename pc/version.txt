@@ -1,0 +1,8 @@
+; MoVo PC 版本号单点定义。PC 版本独立演进，与手机端 App 版本号无关。
+; 两个消费方：
+;   1) pc/installer.iss —— ISPP 的 ReadIni 读 [Version] Number；
+;   2) pc/app.py —— 启动时读本文件（源码运行读 pc/ 下这份，打包版读
+;      _MEIPASS 里随包带的那份，见 pc/MoVo PC.spec 的 datas）。
+; 升版只改这里的 Number 一行，改完重新出 PyInstaller 包与安装器即可。
+[Version]
+Number=1.27.0

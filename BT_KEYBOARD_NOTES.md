@@ -690,3 +690,49 @@ Guide 键自绘图形、手柄逐台真机回归。
 ### UX 反馈（用户）：模式开关命中区偏小
 
 触控板「方向键/指针」开关难以点中（用户与 adb 自动化均多次点偏），后续应加大命中区或改成长按面板切换。
+
+## v1.29.3 新增：覆盖安装 / 关机后键盘自恢复（HID 常驻服务 + 巡检）
+
+### 真机实测结论（2026-11-15 晚，OPPO Reno10 5G / ColorOS，电视 KANT-350C）
+
+**「覆盖安装后键盘失灵」的真因不是宿主 SDP 缓存，而是进程没人拉起：**
+
+- 同签名 `adb install -r` 会把 App 进程杀掉，且**系统不会重启它**（`logcat -s MoVoHid`
+  在装后 60s 完全为空、`pidof` 为空）；此前「必须去电视删配对重配」的直觉是错的——
+  手机主动 connect 就能连上，电视侧根本不需要重配。
+- 本 ROM 覆盖安装时**不发 `MY_PACKAGE_REPLACED`**（全量 logcat 无该广播记录；
+  只发 `PACKAGE_REMOVED` + `PACKAGE_ADDED`，且 `PACKAGE_ADDED` 只投递给系统/OEM 应用，
+  第三方 App 的静态接收器收不到）。我们已把三种广播都声明
+  （MY_PACKAGE_REPLACED / BOOT_COMPLETED / PACKAGE_ADDED+PACKAGE_REPLACED `data=package`），
+  接收器注册与过滤经 `dumpsys package` 核实无误，但系统这一层不投递。
+
+### 已落地的架构（v1.29.3）
+
+1. `BluetoothHidController` 改为**进程级单例**（`get(context)`）：Activity 与服务共用同一
+   注册持有者；Activity `onDestroy` 只 `detach()` 通道，不再注销 HID。
+2. `HidKeepAliveService`：前台服务（`connectedDevice` 类型 + 常驻通知「MoVo 键盘运行中」+
+   `START_STICKY`），持有注册并在注册成功/掉线后启动 60s 重连窗口（2s/4s/8s/15s/30s，
+   connected 即停；单实例守卫，防重复启动）。
+3. `PackageReplacedReceiver`（三路广播）+ `MoVoApp`（`Application.onCreate` 兜底）。
+4. `HidWatchdogJobService`：`JobScheduler` 15 分钟周期巡检（`setPersisted(true)`）——
+   实测 `result=1` 且 `dumpsys jobscheduler` 可见持久任务，首轮巡检真实执行并打出
+   `watchdog: 15min 巡检执行 service/registered/connected` 状态行。
+5. 设置页开关「开机/更新后自动保持键盘可用」（默认开，原生 prefs 唯一权威）。
+
+### ROM 基线（如实登记，别含糊）
+
+- ColorOS 上**「覆盖安装后 60s 零操作自动恢复」做不到**（广播被系统拦，App 侧无法绕过；
+  已在 3 次严格验收中复现：装前 TV `D4:BA=2` → `install -r` → 60s → `D4:BA=0`、
+  电视无 OPPO 枚举、手机无进程无日志）。
+- ColorOS 当前可达到的最好行为：**更新后首次打开 App 即零点击自动恢复**
+  （`MoVoApp.onCreate → 服务 → registerApp accepted=true → connect ok=true`，实测电视
+  回 2 且枚举 `OPPO Reno10 5G`）。
+- 若用户在系统「自启动管理」给 MoVo 放行，理论上广播/开机路径会生效，需真机复验后
+  才能改写本基线——**未验证前不得声称已支持**。
+
+### 真机复验 · 2026-11-16 晨（切换测试：电视 ⇄ PC 双向）
+
+- **电视 → PC**：连接主机列表点一下即发 `connect`；但这台 PC（DFJFUU4）的 Windows 侧配对记录已丢失（孤儿记录），HID 握手永不完成（`ok=true` 但 200 条报文被拒、`onConnectionStateChanged` 不触发）→ Windows 端重新添加配对一次后，点击即连、打字/触控正常。
+- **PC → 电视**：点「主卧的智慧屏」秒连，双向闭环。
+- **Windows 类宿主行为差异（重要结论）**：不接受设备端发起的 HID 重连——手机 `connect ok=true` 只是蓝牙层接受，需**主机侧回连**（PC 蓝牙开关切换实测有效）。App 侧对策：`noteConnectAttempt` 4s 看门狗识别假成功 → 失败计数 → 「电视没响应？」入口引导。
+- **覆盖安装 stopped state（平台语义定稿）**：Android 覆盖安装后 App 处于停止态，广播/Job/闹钟全部投不进（`MY_PACKAGE_REPLACED` 被 ColorOS 拦截 + 持久 Job 被注销均实测）——**零操作自恢复在平台层不可能**。当前最优行为：**用户打开一次 App 即自动恢复**（前台服务自起、注册、自动连回上次主机，实测 3s 内完成）。「重启手机 + 自启动放行」路径待验证。

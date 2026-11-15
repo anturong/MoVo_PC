@@ -30,6 +30,13 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
   bool _loading = true;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
+  /// 当前已连接的宿主地址（connected 态才非空）——列表里高亮「现在挂在哪台」。
+  String _connectedAddr = '';
+
+  /// 失败计数 / 4s 看门狗 / 「电视没响应？」可见性全部由 [BtHidChannel]
+  /// 单例持有（Q5）：点设备后本页会被 pushReplacement 掉并 dispose，
+  /// 放在 State 里会被 cancel 成死代码。页面只读同一份 ValueNotifier。
+
   /// 本页是否正被键盘页替换（`Navigator.pushReplacement`）。
   ///
   /// 被替换页的 `dispose()` 会和键盘页的 `initState()` 落在同一帧里，先后顺序
@@ -58,10 +65,47 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
       if (st == 'connected') {
         final String dev = s['device']?.toString() ?? '';
         if (dev.isNotEmpty) _lastHost = dev;
+        // 连上了：看门狗 / 失败计数 / 排查入口由 [BtHidChannel] 单例统一复位
+        // （Q5：计数不随本页 pushReplacement 的 dispose 清零），页面只跟随
+        // trouble ValueNotifier 重建入口可见性。
         setState(() {});
       }
+      setState(() {
+        _connectedAddr = st == 'connected' ? (s['address']?.toString() ?? '') : '';
+      });
     });
     _boot();
+  }
+
+  // 连接失败计数 / 4s 看门狗 / 「电视没响应？」入口可见性全部由
+  // [BtHidChannel] 单例持有（noteConnectAttempt / noteConnectFailure / trouble）。
+  // 本页不再持有本地副本：点设备后本页会被 pushReplacement 并 dispose，
+  // State 里的 Timer 会被 cancel 成死代码、计数每进页清零（QA-Q5）。
+
+  /// 排查步骤（点「电视没响应？」才出现）。语气是建议不是命令：
+  /// 第一步永远是最轻的「在电视里点一下设备」，删配对重配只是兜底。
+  void _showTroubleDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: _panel,
+        title: const Text('电视没响应？',
+            style: TextStyle(color: _ink, fontSize: 15)),
+        content: const Text(
+          '1. 先在电视的蓝牙列表里点一下本设备，通常这样就能连上。\n\n'
+          '2. 如果还是没反应，可以到电视的蓝牙设置里把本设备删除后重新配对一次'
+          '（电视会缓存配对时的旧服务记录；App 卸载重装或换了签名后，通常需要这一步）。\n\n'
+          '日常使用中掉线一般不需要做上面任何一步。',
+          style: TextStyle(color: _dim, fontSize: 12, height: 1.5),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('知道了', style: TextStyle(color: _accent)),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _boot() async {
@@ -137,7 +181,9 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
     });
     bool ok = false;
     try {
-      ok = await _hid.connect(address);
+      // 自愈式连接：未注册时原生会先重注册再 connect（注册掉线后裸 connect
+      // 必然失败）。这就是「配完对、点一下就连上」的保证。
+      ok = await _hid.reconnect(address);
     } catch (e) {
       ok = false;
       if (mounted) setState(() => _message = '连接异常: $e');
@@ -145,9 +191,13 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
     if (!mounted) return;
     setState(() => _busy = '');
     if (!ok) {
-      setState(() => _message = '连不上 $address。先在系统蓝牙里配对，或让电视处于可连接状态。');
+      _hid.noteConnectFailure(address);
+      setState(() => _message = '连不上 $address。可以到电视的蓝牙列表里点一下本设备试试。');
       return;
     }
+    // ok=true 只是「请求发出去了」：4s 后还没 connected 由单例记一次失败
+    // （覆盖宿主 SDP 缓存 / Windows 拒绝设备端重连这类假成功）。
+    _hid.noteConnectAttempt(address);
     if (!mounted) return;
     // 进键盘页 = 交棒横屏：先置位，保证随后执行的 dispose 不再锁竖屏。
     _replacingWithKeyboard = true;
@@ -181,6 +231,27 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               _header(),
+              // 「电视没响应？」入口：可见性由 BtHidChannel.trouble 持有
+              // （同一宿主失败 ≥5 次且历史上连过才亮，connected 自动消失）。
+              ValueListenableBuilder<String?>(
+                valueListenable: _hid.trouble,
+                builder: (BuildContext ctx, String? troubleAddr, _) {
+                  if (troubleAddr == null) return const SizedBox.shrink();
+                  return Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: _showTroubleDialog,
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('电视没响应？',
+                          style: TextStyle(color: _dim, fontSize: 11)),
+                    ),
+                  );
+                },
+              ),
               const SizedBox(height: 10),
               Expanded(child: _list()),
               const SizedBox(height: 8),
@@ -301,6 +372,9 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
             (String a) => a.toUpperCase() == addr.toUpperCase());
         final bool isLast = addr == _lastHost || hIdx == 0;
         final bool busy = _busy == addr;
+        // 当前已连接的宿主：高亮 + 「已连接」标签，用户一眼知道现在挂在哪台。
+        final bool connected = _connectedAddr.isNotEmpty &&
+            addr.toUpperCase() == _connectedAddr.toUpperCase();
         return Material(
           color: _panel,
           borderRadius: BorderRadius.circular(10),
@@ -332,7 +406,13 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
                       ],
                     ),
                   ),
-                  if (isLast)
+                  if (connected)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8),
+                      child: Text('已连接',
+                          style: TextStyle(color: _ok, fontSize: 11)),
+                    )
+                  else if (isLast)
                     const Padding(
                       padding: EdgeInsets.only(right: 8),
                       child: Text('上次使用',

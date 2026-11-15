@@ -8,7 +8,9 @@
 #ifndef PayloadDir
   #define PayloadDir "dist\MoVo PC"
 #endif
-#define MyAppVersion "1.27.0"
+; 版本号单点：从 version.txt 读（ISPP ReadIni；SourcePath 是本 .iss 所在目录）。
+; PC 版本独立演进，与手机端 App 版本号无关。
+#define MyAppVersion ReadIni(SourcePath + "\version.txt", "Version", "Number", "")
 #define MyAppPublisher "anturong"
 #define MyAppExeName "MoVo PC.exe"
 
@@ -23,8 +25,8 @@ AppSupportURL=https://github.com/anturong/MoVo_PC/issues
 AppUpdatesURL=https://github.com/anturong/MoVo_PC/releases
 AppComments=手机变电脑输入法 / 麦克风，MoVo PC 端服务与历史剪贴板
 AppContact=anturong
-VersionInfoVersion=1.27.0.0
-VersionInfoProductVersion=1.27.0.0
+VersionInfoVersion={#MyAppVersion}.0
+VersionInfoProductVersion={#MyAppVersion}.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=MoVo PC 安装程序（手机输入法 PC 端）
@@ -66,7 +68,7 @@ ButtonFinish=完成(&F)
 ButtonCancel=取消
 ClickNext=点击「下一步」继续，或点击「取消」退出安装。
 WelcomeLabel1=欢迎使用 MoVo PC 安装向导
-WelcomeLabel2=本向导将把 MoVo PC 1.27.0 安装到您的电脑。%n%nMoVo PC 是手机变电脑输入法 / 麦克风的 PC 端服务，搭配手机端 App 使用。%n%n安装前建议先关闭正在运行的 MoVo PC，向导会自动处理。%n%n继续前请确认本软件来自 anturong 的 MoVo_PC 仓库。
+WelcomeLabel2=本向导将把 MoVo PC {#MyAppVersion} 安装到您的电脑。%n%nMoVo PC 是手机变电脑输入法 / 麦克风的 PC 端服务，搭配手机端 App 使用。%n%n安装前建议先关闭正在运行的 MoVo PC，向导会自动处理。%n%n继续前请确认本软件来自 anturong 的 MoVo_PC 仓库。
 SelectDirLabel3=安装程序将把 MoVo PC 安装到以下文件夹。
 SelectDirBrowseLabel=要安装到其它文件夹，请点击「浏览」并选择该文件夹。
 ReadyLabel1=安装程序已准备就绪，即将把 MoVo PC 安装到您的电脑。
@@ -331,13 +333,13 @@ begin
   BrandW2 := MakeBrand(WizardForm.WizardBitmapImage.Parent,
     'P C   S E R V I C E', 9, False, True, 144, 20);
   BrandW3 := MakeBrand(WizardForm.WizardBitmapImage.Parent,
-    'v 1.27.0  -  anturong', 10, True, False, 266, 22);
+    'v {#MyAppVersion}  -  anturong', 10, True, False, 266, 22);
   BrandF1 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
     'MoVo PC', 18, True, False, 112, 30);
   BrandF2 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
     'P C   S E R V I C E', 9, False, True, 144, 20);
   BrandF3 := MakeBrand(WizardForm.WizardBitmapImage2.Parent,
-    'v 1.27.0  -  anturong', 10, True, False, 266, 22);
+    'v {#MyAppVersion}  -  anturong', 10, True, False, 266, 22);
   BrandF1.Visible := False;
   BrandF2.Visible := False;
   BrandF3.Visible := False;

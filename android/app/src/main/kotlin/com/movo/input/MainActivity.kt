@@ -41,7 +41,9 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        btHid = BluetoothHidController(this, flutterEngine.dartExecutor.binaryMessenger)
+        btHid = BluetoothHidController.get(this).also {
+            it.attach(this, flutterEngine.dartExecutor.binaryMessenger)
+        }
         keySound = KeySoundPlayer(this, flutterEngine.dartExecutor.binaryMessenger)
     }
 
@@ -190,7 +192,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        btHid?.dispose()
+        // 只拆通道，不 dispose：HID 注册由进程级单例持有（常驻服务也在用），
+        // Activity 退出/被划掉不能让键盘掉线。
+        btHid?.detach()
         btHid = null
         try {
             recognizer?.destroy()

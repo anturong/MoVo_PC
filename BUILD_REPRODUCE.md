@@ -1,18 +1,41 @@
 # 打包复现指南（Android APK + Windows 安装包）
 
 > ⚠️ **本文的基准产物与工具链是 2026-11-13（v1.28.0 r1）的历史快照，不是当前出包方式。**
-> 当前（**v1.29.2 / 2037**）出包用
-> `/usr/bin/bash tools/build_apk.sh release`（脚本走 `/d/tools/flutter329/bin/flutter.bat`、
-> Flutter **3.29.3** / JDK `D:\tools\jdk17`），产物
-> `build/app/outputs/flutter-apk/app-release.apk`，发布名 `MoVoPC-1.29.2-arm64.apk`；
-> `versionCode` 现在由 `pubspec.yaml` 的 `1.29.2+2037` 直接给出，
-> **不再需要 `--build-number=2028+修订号`**。Git Bash 的 `flutter` 包装脚本会拉起被禁的
-> `wsl.exe`，别直接敲 `flutter build apk`。详见
+> 当前（**v1.29.3 / 2038**）出包有两种方式：
+> 1. `bash tools/build_apk.sh release`——工具链路径**环境变量优先**：
+>    本机（2026-11-15 起）传 `MOVO_JDK=D:/jdk-17.0.20.1+1 MOVO_FLUTTER=/d/flutter/bin MOVO_SDK=D:/Android/Sdk`；
+>    不传时保持老机器默认 `/d/tools/*`。Flutter **3.29.2**（本机 `D:\flutter`）/ JDK `D:\jdk-17.0.20.1+1` / Android SDK `D:\Android\Sdk`。
+> 2. 中文路径仓库会打挂 gen_snapshot/impellerc（AOT 阶段 exit 255），**出包必须用 ASCII 工作副本**
+>    （现行做法：robocopy 仓库到 `D:\MoVoSrcBuild` 后在副本里构建），再回传 `build\MoVoPC-<版本>-arm64.apk`。
+> `versionCode` 由 `pubspec.yaml`（当前 `1.29.3+2038`）直接给出，
+> **不再需要 `--build-number=2028+修订号`**。release 用正式签名（见下「〇、正式签名 keystore 管理规程」）。
+> Git Bash 的 `flutter` 包装脚本会拉起被禁的 `wsl.exe`，别直接敲 `flutter build apk`。详见
 > [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) 第五、九、十节。
 > 以下正文保留为「当时如何从零复现」的完整记录，勿按其中的版本号 / 路径操作。
 
 > 目标：在一台干净的 Windows 10/11 上，从本仓库复现出与下面基准产物**功能、版本、结构一致**的包。
 > **先说边界**：SHA256 无法逐位复现（debug 签名 + zip/PyInstaller 内嵌时间戳），验收请按第五节口径，不要对哈希。
+
+---
+
+## 〇、正式签名 keystore 管理规程（2026-11-15 起，v1.29.3 生效）
+
+> **丢 keystore = 所有已装设备无法覆盖升级**（签名不一致只能卸载重装、应用数据全丢）。
+> 本节是唯一权威来源，改流程先改这里。
+
+- **keystore 本体**：`D:\Android\keystore\movo-release.jks`，alias `movo`，RSA 2048 / 10000 天，
+  生成参数 `keytool -genkeypair -v -keystore movo-release.jks -alias movo -keyalg RSA -keysize 2048
+  -validity 10000 -dname "CN=MoVo, OU=MoVo_PC, O=MoVo, C=CN"`。
+- **仓库接入**：`android/key.properties`（storeFile/storePassword/keyAlias/keyPassword）——
+  **该文件与任何 .jks 一律不进 git**（`android/.gitignore` 已忽略，提交前确认）。
+- **密码**：记录在 OneDrive 备份目录的 `密码说明.txt`，**由用户保管**，不写进仓库、不进聊天记录之外的任何渠道。
+- **备份（唯一灾备点，随 OneDrive 同步）**：
+  `C:\Users\41456\OneDrive\我编写的常用工具\MoVo\keystore\` 内放
+  `movo-release.jks` + `key.properties` 副本 + `密码说明.txt`。换电脑/重装系统先确认这份还在。
+- **构建行为**：`android/app/build.gradle.kts` 读 key.properties 配 release 签名；
+  文件缺失时回落 debug 签名并打警告（构建不挂，但产物**严禁发布**）。
+- **历史教训**：旧 debug keystore 随旧开发机环境丢失且从未备份，导致 1.29.2 → 1.29.3
+  只能卸载重装。此后**这个 keystore 就是唯一正式签名，绝对不能再丢**。
 > 本文只写「从零到出包」；每个坑的来龙去脉在 [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) 和 [`BT_KEYBOARD_NOTES.md`](BT_KEYBOARD_NOTES.md)。
 
 ---

@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('app_new.ico', '.'), ('models', 'models')]
+datas = [('app_new.ico', '.'), ('version.txt', '.'), ('models', 'models')]
 binaries = []
 hiddenimports = ['server', 'input_ops', 'cert', 'numpy', 'sounddevice', 'df', 'df.enhance', 'df.deepfilternet3',
                  'clip_history', 'ui_state']

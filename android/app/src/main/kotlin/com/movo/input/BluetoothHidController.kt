@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothHidDevice
 import android.bluetooth.BluetoothHidDeviceAppQosSettings
 import android.bluetooth.BluetoothHidDeviceAppSdpSettings
 import android.bluetooth.BluetoothProfile
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -32,17 +33,19 @@ import org.json.JSONObject
  * 主机走 report protocol 时三个集合都可用，只有协商到 boot protocol 才只认键盘。
  * 原生层只透传字节，键码 / usage / 指针位移全在 Dart，换映射不必重编。
  */
-class BluetoothHidController(
-    private val activity: MainActivity,
-    messenger: BinaryMessenger,
-) {
-    private val method = MethodChannel(messenger, "movo/bt_hid")
-    private val events = EventChannel(messenger, "movo/bt_hid_state")
+class BluetoothHidController private constructor(private val appContext: Context) {
+
+    private var messenger: BinaryMessenger? = null
+    private var method: MethodChannel? = null
+    private var events: EventChannel? = null
+
+    /** UI 前台时由 Activity 注入；服务场景为 null（服务不弹权限框、不跳设置页）。 */
+    private var activity: MainActivity? = null
 
     private var sink: EventChannel.EventSink? = null
     private val TAG = "MoVoHid"
     private val prefs by lazy {
-        activity.getSharedPreferences("movo_bt_hid", android.content.Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("movo_bt_hid", Context.MODE_PRIVATE)
     }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val mainExecutor = Executor { cmd -> mainHandler.post(cmd) }
@@ -51,9 +54,142 @@ class BluetoothHidController(
     private var hid: BluetoothHidDevice? = null
     private var host: BluetoothDevice? = null
     private var pendingStart: MethodChannel.Result? = null
+
+    /**
+     * 在途的 start() 回执。
+     *
+     * ⚠️ MethodChannel.Result **只能回复一次**：实测（2026-11-15）`svc bluetooth
+     * enable` 后系统会自动把 HID profile proxy 重连回原来的 ServiceListener，
+     * onServiceConnected 被第二次调起，拿第一次 start() 的 Result 再 reply 就
+     * `IllegalStateException: Reply already submitted` 直接崩进程 —— 表象是
+     * 「蓝牙一开一关，App 就没了」。所以回执对象只允许消费一次（见
+     * [profileListener]），重复回调一律走无回执的注册路径。
+     */
+    private var startResult: MethodChannel.Result? = null
     private var binding = false
+
+    /**
+     * 注册在途闸门：beginStart 置位，onAppStatusChanged 回调 / 注册被拒时清位。
+     *
+     * 真机日志抓到过并发三路同时 ensureStarted（服务 onCreate + watchdog 首轮
+     * + Dart start），同一毫秒发两次 registerApp，第二次被系统以
+     * "failed because another app is registered" 拒绝——其实是自己前一次注册
+     * 还没落定。这个闸门让并发的后来者直接拿 "registering" 回执并跳过。
+     */
+    private var registerInFlight = false
+
+    /**
+     * 闸门看门狗：5s 内没收到任何注册回调（accepted=true 但系统迟迟不回调、
+     * 或回调丢失）就强制复位，避免「只能杀进程」的永久卡死。
+     */
+    private val registerGateTimeout: Runnable = Runnable {
+        if (registerInFlight) {
+            Log.w(TAG, "register: 闸门超时强制复位（5s 未收到注册回调）")
+            registerInFlight = false
+        }
+    }
     private var registered = false
     private var stateName = "idle"
+
+    /**
+     * 注册掉线自动恢复（实测故障链 2026-11-15，tag MoVoHid）：
+     *   onAppStatusChanged registered=true → （几秒后）registered=false 掉线，
+     *   随后所有 connect() 都 bonded=true registered=false ok=false 必然失败，
+     *   唯一恢复手段是 force-stop 重拉 —— 用户视角 =「键盘忽然全失灵，只能杀 App」。
+     *
+     * 恢复策略：掉线后自动重注册，1s / 2s / 4s 退避共 3 次，每次写 MoVoHid 日志；
+     * 重注册成功后自动回连最近宿主（hostHistory 第一位），不用用户手动挑。
+     * profile proxy 也丢了（onServiceDisconnected）时整个重走 start 流程。
+     */
+    private var disposed = false
+    private var recoverAttempt = 0
+    private val recoverAction = Runnable { autoRecoverStep() }
+
+    /**
+     * 注册成功 ≠ 链路可用：宿主可能只是被系统「挂上」（virtual cable），
+     * 但 HID connection state 仍是 0（真机实测：registered=true host=电视，
+     * mInputDevices state=0，用户打字没有字符输出）。
+     *
+     * 重连窗口：注册成功 / 掉线恢复后 60 秒内按 2s→4s→8s→15s→30s 持续尝试
+     * 连接最近宿主；一旦 connected 立即停止并取消所有定时器。宿主侧
+     * 蓝牙栈恢复需要时间（电视休眠唤醒 / SDP 重新读取），单次 3s 太短。
+     */
+    private val connectRetryDelays = longArrayOf(2000, 4000, 8000, 15000, 30000)
+    private var connectRetryIndex = 0
+
+    /**
+     * 重连链是否在运行（单实例守卫）。
+     *
+     * 真机日志抓到过同一毫秒打两条「启动 60s 持续重连」——onAppStatusChanged(true)
+     * 与 ensureStarted() 会各调一次 startConnectRetry，导致两套定时器叠加、重复
+     * connect。这里用显式 running 标记做单实例，停止时统一清。
+     */
+    private var connectRetryRunning = false
+
+    /**
+     * 显式写 `: Runnable`：lambda 体内调用 startConnectRetry/stopConnectRetry，
+     * 而它们引用本字段自身，不标注类型时 Kotlin 推断会撞上递归问题
+     * （Type checking has run into a recursive problem）。
+     */
+    private val connectRetryAction: Runnable = Runnable {
+        if (!registered) {
+            stopConnectRetry("未注册")
+            return@Runnable
+        }
+        if (stateName == "connected") {
+            stopConnectRetry("已连接")
+            return@Runnable
+        }
+        val target = host?.address
+            ?: prefs.getString("last_host", "")?.takeIf { it.isNotBlank() }
+        if (target.isNullOrBlank()) {
+            stopConnectRetry("无最近宿主可连")
+            return@Runnable
+        }
+        Log.d(TAG, "connectRetry #${connectRetryIndex + 1}: 主动 connect $target")
+        connectInternal(target)
+        connectRetryIndex++
+        if (connectRetryIndex < connectRetryDelays.size) {
+            mainHandler.postDelayed(connectRetryAction, connectRetryDelays[connectRetryIndex])
+        } else {
+            stopConnectRetry("60s 窗口用尽仍未连上")
+        }
+    }
+
+    /** 单实例启动：已在运行则跳过（真机日志「两条启动」的根因修复）。 */
+    private fun startConnectRetry() {
+        if (connectRetryRunning) {
+            Log.d(TAG, "connectRetry: 已在运行（#${connectRetryIndex + 1}），跳过重复启动")
+            return
+        }
+        connectRetryRunning = true
+        connectRetryIndex = 0
+        Log.d(TAG, "connectRetry: 启动 60s 持续重连（2s/4s/8s/15s/30s）")
+        mainHandler.postDelayed(connectRetryAction, connectRetryDelays[0])
+    }
+
+    private fun stopConnectRetry(reason: String) {
+        mainHandler.removeCallbacks(connectRetryAction)
+        if (connectRetryRunning) Log.d(TAG, "connectRetry: 停止（$reason）")
+        connectRetryRunning = false
+        connectRetryIndex = 0
+    }
+
+    /** 巡检用只读视图。 */
+    fun isRegistered(): Boolean = registered
+
+    fun isConnected(): Boolean = stateName == "connected"
+
+    /** 自动恢复里重走 start 流程用的哑 Result：成败都只写日志，不回 Dart。 */
+    private val rebindResult = object : MethodChannel.Result {
+        override fun success(result: Any?) {}
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+            Log.w(TAG, "autoRecover 重绑定失败: $errorCode $errorMessage")
+        }
+
+        override fun notImplemented() {}
+    }
+
     private var caps = false
     private var num = false
     private var scroll = false
@@ -86,7 +222,22 @@ class BluetoothHidController(
     init {
         // 旧全局 key `legacy_host` 直接丢弃，不迁移（理由见 migrateLegacyGlobalFlag）。
         migrateLegacyGlobalFlag()
-        events.setStreamHandler(object : EventChannel.StreamHandler {
+    }
+
+    /**
+     * Activity 挂载：建通道、装 handler、回放当前状态。
+     *
+     * Activity 销毁只 [detach]，**不再 dispose**——HID 注册的持有者是进程级单例
+     * （前台服务也在用），UI 退出/被划掉不能把注册带走。
+     */
+    fun attach(activity: MainActivity, messenger: BinaryMessenger) {
+        this.activity = activity
+        this.messenger = messenger
+        val m = MethodChannel(messenger, "movo/bt_hid")
+        val e = EventChannel(messenger, "movo/bt_hid_state")
+        method = m
+        events = e
+        e.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 sink = events
                 emit()
@@ -96,8 +247,7 @@ class BluetoothHidController(
                 sink = null
             }
         })
-
-        method.setMethodCallHandler { call, result ->
+        m.setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
                     "start" -> start(result)
@@ -108,6 +258,8 @@ class BluetoothHidController(
                     "sendReport" -> sendReport(call.argument("id"), call.argument("bytes"), result)
                     "pairedDevices" -> pairedDevices(result)
                     "connect" -> connect(call.argument("address"), result)
+                    // Reconnect 按钮：未注册时原生先重注册再连（见 [reconnect]）。
+                    "reconnect" -> reconnect(call.argument("address"), result)
                     "lastHost" -> lastHost(result)
                     "hostHistory" -> hostHistory(result)
                     "setLegacy" -> {
@@ -134,8 +286,17 @@ class BluetoothHidController(
                         emit()
                         result.success(null)
                     }
+                    // 常驻服务开关（设置页：「开机/更新后自动保持键盘可用」）。
+                    "getKeepAlive" -> result.success(isKeepAliveEnabled())
+                    "setKeepAlive" -> {
+                        setKeepAlive(call.argument<Boolean>("on") == true)
+                        result.success(isKeepAliveEnabled())
+                    }
                     "openBluetoothSettings" -> {
-                        activity.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        appContext.startActivity(
+                            Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -144,6 +305,16 @@ class BluetoothHidController(
                 result.error("bt_error", e.message, null)
             }
         }
+    }
+
+    /** Activity 销毁：只拆通道，HID 注册继续由单例持有（服务在用）。 */
+    fun detach() {
+        activity = null
+        method?.setMethodCallHandler(null)
+        method = null
+        events?.setStreamHandler(null)
+        events = null
+        sink = null
     }
 
     // ---- HID report descriptor -------------------------------------------------
@@ -252,6 +423,18 @@ class BluetoothHidController(
         if (enableGamepadCollection) base + gamepadCollection else base
     }
 
+    /**
+     * SDP 注册参数（只依赖 [descriptor]，终值一次构造）。
+     * start / 自动恢复 / Reconnect 三条路径共用同一份，保证描述符只有一处定义。
+     */
+    private val sdpSettings = BluetoothHidDeviceAppSdpSettings(
+        "MoVo Keyboard & Gamepad",
+        "Bluetooth Keyboard",
+        "MoVo",
+        BluetoothHidDevice.SUBCLASS1_KEYBOARD,
+        descriptor,
+    )
+
     // ---- 权限 -----------------------------------------------------------------
     private fun requiredPermissions(): Array<String> {
         val perms = mutableListOf<String>()
@@ -270,7 +453,7 @@ class BluetoothHidController(
     }
 
     private fun hasPermissions(): Boolean = requiredPermissions().all {
-        activity.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        appContext.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun start(result: MethodChannel.Result) {
@@ -286,16 +469,72 @@ class BluetoothHidController(
             result.error("bt_off", "请先打开蓝牙", null)
             return
         }
+        // 用户主动重新开始（退出软件 B 后再进）：清掉 dispose 留下的终止标记，
+        // 自动恢复循环才能在本次会话里工作。
+        disposed = false
         if (!hasPermissions()) {
+            // 服务场景没有 Activity 可弹权限框：直接回错误，等用户打开 App 授权。
+            val act = activity
+            if (act == null) {
+                result.error("permission", "需要先打开 App 授权蓝牙权限", null)
+                return
+            }
             pendingStart = result
-            activity.requestPermissions(requiredPermissions(), REQ_BT)
+            act.requestPermissions(requiredPermissions(), REQ_BT)
             return
         }
         beginStart(result)
     }
 
-    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {
-        if (requestCode != REQ_BT) return
+    // ---- 常驻服务（HidKeepAliveService） --------------------------------------
+
+    /** 设置项：「开机/更新后自动保持键盘可用」，默认开。 */
+    fun isKeepAliveEnabled(): Boolean = prefs.getBoolean(kKeepAliveKey, true)
+
+    /**
+     * 服务场景的「保证注册」：无 Dart 调用、无权限框，失败只记日志。
+     *
+     * 覆盖安装（MY_PACKAGE_REPLACED）与开机（BOOT_COMPLETED）后由服务调用，
+     * 把 HID 注册和链路自动救回来——实测证据：覆盖安装会杀掉进程且系统不会
+     * 重启它，这就是「装完 App 就失灵」的真因，也是本方法的根治点。
+     */
+    @SuppressLint("MissingPermission")
+    fun ensureStarted() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        disposed = false
+        if (adapter == null) {
+            Log.d(TAG, "ensureStarted: 无蓝牙适配器，跳过")
+            return
+        }
+        if (adapter?.isEnabled != true) {
+            Log.d(TAG, "ensureStarted: 蓝牙未打开，跳过（打开后由自动恢复接手）")
+            return
+        }
+        if (!hasPermissions()) {
+            Log.d(TAG, "ensureStarted: 蓝牙权限缺失（服务无法弹权限框），等用户打开 App 授权")
+            return
+        }
+        if (hid != null && registered) {
+            Log.d(TAG, "ensureStarted: 已注册，启动 60s 重连窗口兜底")
+            startConnectRetry()
+            return
+        }
+        Log.d(TAG, "ensureStarted: 开始注册 HID（服务自恢复）")
+        beginStart(rebindResult)
+    }
+
+    private fun setKeepAlive(on: Boolean) {
+        prefs.edit().putBoolean(kKeepAliveKey, on).apply()
+        Log.d(TAG, "keepAlive=$on")
+        if (on) {
+            HidKeepAliveService.ensureRunning(appContext)
+        } else {
+            // 关掉开关 = 回到旧行为：服务停掉，HID 只随 App 前台注册。
+            appContext.stopService(Intent(appContext, HidKeepAliveService::class.java))
+        }
+    }
+
+    fun onRequestPermissionsResult(requestCode: Int, grantResults: IntArray) {        if (requestCode != REQ_BT) return
         val pending = pendingStart ?: return
         pendingStart = null
         if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
@@ -314,74 +553,102 @@ class BluetoothHidController(
             result.success("already_registered")
             return
         }
+        if (registerInFlight) {
+            // 并发重复启动（服务 + watchdog + Dart 同刻调用）：不重复注册。
+            Log.d(TAG, "beginStart: 注册进行中，跳过重复启动")
+            emit("正在注册 HID 设备")
+            result.success("registering")
+            return
+        }
+        // 已有 start 在途时不覆盖它的回执：给本次调用者一个进行中回执即可，
+        // 两个 caller 各自的 Result 谁也不能回复两次。
+        if (startResult == null) startResult = result else result.success("registering")
+        registerInFlight = true
         binding = true
         stateName = "registering"
         emit("正在注册 HID 设备")
-        val ok = adapter?.getProfileProxy(
-            activity,
-            object : BluetoothProfile.ServiceListener {
-                override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                    if (profile != BluetoothProfile.HID_DEVICE) return
-                    hid = proxy as BluetoothHidDevice
-                    registerApp(result)
-                }
-
-                override fun onServiceDisconnected(profile: Int) {
-                    hid = null
-                    registered = false
-                    binding = false
-                    // 服务断开 = 主机通道没了，三灯同断连路径一起归零。
-                    resetLeds()
-                    stateName = "idle"
-                    emit("HID profile 已断开")
-                }
-            },
-            BluetoothProfile.HID_DEVICE,
-        ) == true
+        // 闸门看门狗：注册回调丢失时 5s 后强制复位（见 registerGateTimeout 注释）。
+        mainHandler.removeCallbacks(registerGateTimeout)
+        mainHandler.postDelayed(registerGateTimeout, 5000)
+        val ok = adapter?.getProfileProxy(appContext, profileListener, BluetoothProfile.HID_DEVICE) == true
         if (!ok) {
+            registerInFlight = false
             binding = false
             stateName = "error"
             emit("getProfileProxy 失败")
-            result.error("no_profile", "本机不支持 Bluetooth HID Device 角色", null)
+            startResult?.error("no_profile", "本机不支持 Bluetooth HID Device 角色", null)
+            startResult = null
+        }
+    }
+
+    /**
+     * HID Device profile 的 ServiceListener（**单例字段**）。
+     *
+     * 系统在蓝牙服务重启后会自动把 proxy 重连回「第一次注册时传的同一个
+     * listener」，所以它必须是稳定字段，且 [onServiceConnected] 必须容忍被
+     * 反复调起：回执只消费一次，其余次数静默重注册（配合自动恢复闭环）。
+     */
+    private val profileListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            // ⚠️ 第一行就无条件放闸：若此时 registered 已是 true（proxy 重连与
+            // 注销回调时序竞争），下面的 registerApp 不会执行、也没有任何回调，
+            // 闸门会永久卡 true → 之后所有 beginStart 只回 "registering"，
+            // 用户只能杀进程。5s 超时看门狗是第二重兜底。
+            registerInFlight = false
+            mainHandler.removeCallbacks(registerGateTimeout)
+            if (profile != BluetoothProfile.HID_DEVICE) return
+            hid = proxy as BluetoothHidDevice
+            binding = false
+            val reply = startResult
+            startResult = null // 只消费一次，防 Reply already submitted 崩溃
+            if (!registered) registerApp(reply)
+        }
+
+        override fun onServiceDisconnected(profile: Int) {
+            hid = null
+            registered = false
+            binding = false
+            // proxy 没了 connect 也发不出去：停重连链，交给自动恢复（重注册成功后
+            // onAppStatusChanged(true) 会重新启动 60s 重连窗口）。
+            stopConnectRetry("proxy 丢失")
+            // 服务断开 = 主机通道没了，三灯同断连路径一起归零。
+            resetLeds()
+            stateName = "idle"
+            emit("HID profile 已断开")
+            // proxy 没了同样进自动恢复：重走 start 流程（重绑定 + 注册）。
+            startAutoRecover()
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun registerApp(result: MethodChannel.Result) {
+    private fun registerApp(reply: MethodChannel.Result?) {
         val h = hid ?: return
-        val settings = BluetoothHidDeviceAppSdpSettings(
-            "MoVo Keyboard & Gamepad",
-            "Bluetooth Keyboard",
-            "MoVo",
-            BluetoothHidDevice.SUBCLASS1_KEYBOARD,
-            descriptor,
-        )
+        val settings = sdpSettings
         Log.d(TAG, "sdp name=${settings.name} subclass=0x${Integer.toHexString(BluetoothHidDevice.SUBCLASS1_KEYBOARD.toInt())} desc=${descriptor.size}B ${descriptor.joinToString("") { "%02x".format(it) }}")
         // SDP 里的产品名 = PC「设备和打印机」/「游戏控制器」里显示的名字。
         // 这里必须带 Gamepad 字样：描述符已经注册了四集合（含 Report 4 手柄），
         // 只叫 "MoVo Keyboard" 会让用户在游戏控制器列表里认不出这块手柄。
         // compileSdk 36 的 stub 只暴露带 Executor 的 5 参数签名（API 33+）。
         // API 28-32 的运行时只有旧的 4 参数签名，反射兜底以免 NoSuchMethodError。
-        var accepted: Boolean = doRegisterApp(h, settings)
+        val accepted = doRegisterApp(h, settings)
         Log.d(TAG, "registerApp accepted=$accepted")
+        // 状态机（拒绝路径的刻意约定，别改回「先 unregisterApp 再同步重试」）：
+        //   accepted=true  → 等 onAppStatusChanged(true) 回调确认，正常路径才允许
+        //                    后续 unregister/disconnect 等操作；
+        //   accepted=false → **不发 unregisterApp**。实测这条路径会打出
+        //                    "unregisterApp sent after reject"，把系统侧的注册状态
+        //                    搅乱（下一次注册反而被阻塞）。改为交给 autoRecover 的
+        //                    1s/2s/4s 退避重试，成功与否由回调说话。
         if (!accepted) {
-            // 上一次进程被强杀时可能没注销，服务端 uid 记录残留 → 先注销再试一次。
-            try {
-                h.unregisterApp()
-                Log.d(TAG, "unregisterApp sent after reject")
-            } catch (e: Exception) {
-                Log.w(TAG, "unregisterApp failed: ${e.message}")
-            }
-            Thread.sleep(400)
-            accepted = doRegisterApp(h, settings)
-            Log.d(TAG, "registerApp retry accepted=$accepted")
-        }
-        if (!accepted) {
+            // 拒绝即结束本轮在途注册，让 autoRecover 能按退避继续试。
+            registerInFlight = false
+            mainHandler.removeCallbacks(registerGateTimeout)
             stateName = "error"
-            emit("registerApp 被拒绝")
-            result.error("register_failed", "registerApp 返回 false", null)
+            emit("registerApp 被拒绝，稍后自动重试")
+            reply?.error("register_failed", "registerApp 返回 false", null)
+            startAutoRecover()
         } else {
-            result.success("registering")
+            reply?.success("registering")
         }
     }
 
@@ -411,17 +678,29 @@ class BluetoothHidController(
         @SuppressLint("MissingPermission")
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, isRegistered: Boolean) {
             Log.d(TAG, "onAppStatusChanged registered=$isRegistered host=${pluggedDevice?.address}")
+            val wasRecovering = recoverAttempt > 0
             registered = isRegistered
+            // 回调落地 = 注册流程结束，放开在途闸门（成功/失败都由这次回调收口）。
+            registerInFlight = false
+            mainHandler.removeCallbacks(registerGateTimeout)
             binding = false
             if (pluggedDevice != null) host = pluggedDevice
             // 注销 = 已经没有宿主能给我们回 LED 了，三灯必须归零，
             // 否则顶栏会一直挂着上一个主机的假状态。
             if (!isRegistered) resetLeds()
             stateName = if (isRegistered) "registered" else "idle"
+            // 注册掉线（true → false）：启动自动重注册循环；恢复注册则停循环。
+            // 老行为是干等用户 force-stop，实测故障链见类头 autoRecover 注释。
+            if (isRegistered) stopAutoRecover(true) else startAutoRecover()
             // 系统把主机挂了上来（冷启动 / 后台重连）：也要按地址恢复设备级配置，
             // 不能只依赖 connect() 那条路径 —— 那时 Dart 可能还没起来。
             if (pluggedDevice != null) applyHostOverride(pluggedDevice.address)
             emit(if (isRegistered) "已注册，等待主机连接" else "已注销")
+            // 自动恢复刚把注册救回来、但系统没把宿主挂上来（pluggedDevice=null）：
+            // 自动回连最近宿主，不用用户手动挑。
+            if (isRegistered && wasRecovering && pluggedDevice == null) autoConnectLastHost()
+            // 通用兜底：注册成功即启动 60s 持续重连窗口（connected 时自动停）。
+            if (isRegistered) startConnectRetry() else stopConnectRetry("未注册")
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
@@ -429,6 +708,8 @@ class BluetoothHidController(
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
                     stateName = "connected"
+                    // 已连上：撤销「60s 持续重连」窗口。
+                    stopConnectRetry("已连接")
                     // 主机发起的连接（不是我们点 Reconnect）同样恢复该设备的配置。
                     applyHostOverride(device.address)
                     emit("已连接")
@@ -438,6 +719,8 @@ class BluetoothHidController(
                     // 真机现象：拔掉/断连后顶栏 SCR 仍亮绿（截图证据），属假状态。
                     resetLeds()
                     stateName = "registered"
+                    // 掉线后重开 60s 重连窗口：不靠用户手点。
+                    if (registered) startConnectRetry()
                     emit("连接已断开")
                 }
                 BluetoothProfile.STATE_CONNECTING -> {
@@ -566,8 +849,16 @@ class BluetoothHidController(
             result.success(false)
             return
         }
-        // 有的 OEM/系统版本 getBondedDevices() 只吐一部分（这台 OPPO 只返回 2 台，
-        // 卧室的坚果不在里面），所以配不到的地址再用 getRemoteDevice 兜底。
+        result.success(connectInternal(address))
+    }
+
+    /**
+     * 连接一台已配对主机（connect 与自动恢复共用的内部实现）。
+     * 有的 OEM/系统版本 getBondedDevices() 只吐一部分（这台 OPPO 只返回 2 台，
+     * 卧室的坚果不在里面），所以配不到的地址再用 getRemoteDevice 兜底。
+     */
+    @SuppressLint("MissingPermission")
+    private fun connectInternal(address: String): Boolean {
         val bonded = adapter?.bondedDevices?.firstOrNull { it.address.equals(address, true) }
         val dev = bonded ?: try {
             adapter?.getRemoteDevice(address)
@@ -575,10 +866,7 @@ class BluetoothHidController(
             Log.w(TAG, "getRemoteDevice 失败 $address", e)
             null
         }
-        if (dev == null) {
-            result.success(false)
-            return
-        }
+        if (dev == null) return false
         host = dev
         stateName = "connecting"
         emit("连接中")
@@ -598,11 +886,149 @@ class BluetoothHidController(
             applyHostOverride(dev.address)
         }
         Log.d(TAG, "connect $address bonded=${bonded != null} registered=$registered ok=$ok")
-        result.success(ok)
+        return ok
     }
 
     private fun lastHost(result: MethodChannel.Result) {
         result.success(prefs.getString("last_host", "") ?: "")
+    }
+
+    // ---- 注册掉线自动恢复 ------------------------------------------------------
+    //
+    // 实测故障链（2026-11-15）：注册掉线后 App 内所有重连只调 connect()，
+    // 未注册时 connect 必然 ok=false，用户只能 force-stop。这里三件事：
+    //   1. 掉线自动重注册（1s / 2s / 4s 退避，3 次，每次写 MoVoHid 日志）；
+    //   2. 恢复成功后自动回连最近宿主（hostHistory 第一位）；
+    //   3. Reconnect 按钮先重注册再连（见 [reconnect]）。
+
+    private fun startAutoRecover() {
+        if (disposed) return
+        if (recoverAttempt > 0) return // 恢复循环已在跑，别叠加
+        recoverAttempt = 1
+        Log.d(TAG, "autoRecover: 注册掉线，启动自动重注册（1s/2s/4s 共 3 次）")
+        emit("注册掉线，自动重试注册中")
+        mainHandler.postDelayed(recoverAction, 1000)
+    }
+
+    private fun stopAutoRecover(recovered: Boolean) {
+        mainHandler.removeCallbacks(recoverAction)
+        if (recoverAttempt == 0) return
+        if (recovered) {
+            Log.d(TAG, "autoRecover: 已恢复（第 $recoverAttempt 次尝试后）")
+        } else {
+            Log.w(TAG, "autoRecover: 3 次重注册均失败，放弃（可点 Reconnect 手动恢复）")
+        }
+        recoverAttempt = 0
+    }
+
+    /** 恢复循环的单步：优先重注册；proxy 没了就重走 start 流程（重绑定）。 */
+    @SuppressLint("MissingPermission")
+    private fun autoRecoverStep() {
+        if (registered) {
+            stopAutoRecover(true)
+            return
+        }
+        val attempt = recoverAttempt
+        if (attempt < 1 || attempt > 3) {
+            stopAutoRecover(false)
+            return
+        }
+        if (hid == null) {
+            if (adapter?.isEnabled == true && hasPermissions()) {
+                Log.d(TAG, "autoRecover #$attempt: profile proxy 丢失，重绑定")
+                beginStart(rebindResult)
+            } else {
+                Log.d(TAG, "autoRecover #$attempt: 蓝牙关闭或缺权限，本轮跳过")
+            }
+        } else {
+            val h = hid!!
+            Log.d(TAG, "autoRecover #$attempt: 重注册 registerApp")
+            try {
+                h.unregisterApp()
+            } catch (e: Exception) {
+                Log.w(TAG, "autoRecover unregisterApp: ${e.message}")
+            }
+            val accepted = try {
+                doRegisterApp(h, sdpSettings)
+            } catch (e: Exception) {
+                Log.w(TAG, "autoRecover registerApp 异常: ${e.message}")
+                false
+            }
+            Log.d(TAG, "autoRecover #$attempt registerApp accepted=$accepted")
+        }
+        // 无论本次同步结果如何都排下一次：注册成功与否由 onAppStatusChanged 回调
+        // 决定（registered=true → stopAutoRecover(true)），这里只把重试链排满。
+        if (attempt >= 3) {
+            stopAutoRecover(false)
+            return
+        }
+        recoverAttempt = attempt + 1
+        val delay = if (attempt == 1) 2000L else 4000L
+        mainHandler.postDelayed(recoverAction, delay)
+    }
+
+    /**
+     * 自动恢复成功后的宿主回连：当前 host 仍在 → 连它；否则取 hostHistory
+     * 第一位（最近连成功的排最前，见 [bumpHistory]），再不行退到 last_host。
+     */
+    @SuppressLint("MissingPermission")
+    private fun autoConnectLastHost() {
+        val history = (prefs.getString("host_history", "") ?: "")
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val target = host?.address
+            ?: history.firstOrNull()
+            ?: prefs.getString("last_host", "")?.takeIf { it.isNotBlank() }
+        if (target.isNullOrBlank()) {
+            Log.d(TAG, "autoRecover: 无最近宿主可回连")
+            return
+        }
+        Log.d(TAG, "autoRecover: 回连最近宿主 $target")
+        connectInternal(target)
+    }
+
+    /**
+     * Reconnect 按钮（蓝牙页顶栏）：先保证注册有效再 connect。
+     *
+     * 实测故障链：注册掉线后裸 connect() 必然 ok=false，这个按钮变成无效按钮。
+     * 未注册时先同步重注册一次（unregisterApp + registerApp）；注册不进去就
+     * 转入自动恢复循环兜底，恢复成功后 [autoConnectLastHost] 会自动回连。
+     */
+    @SuppressLint("MissingPermission")
+    private fun reconnect(address: String?, result: MethodChannel.Result) {
+        if (address.isNullOrBlank()) {
+            result.success(false)
+            return
+        }
+        if (hid == null) {
+            Log.d(TAG, "reconnect: profile proxy 丢失，转入自动恢复后回连最近宿主")
+            startAutoRecover()
+            result.success(false)
+            return
+        }
+        if (!registered) {
+            val h = hid!!
+            Log.d(TAG, "reconnect: 未注册，先重注册再连")
+            try {
+                h.unregisterApp()
+            } catch (e: Exception) {
+                Log.w(TAG, "reconnect unregisterApp: ${e.message}")
+            }
+            val accepted = try {
+                doRegisterApp(h, sdpSettings)
+            } catch (e: Exception) {
+                Log.w(TAG, "reconnect registerApp 异常: ${e.message}")
+                false
+            }
+            Log.d(TAG, "reconnect registerApp accepted=$accepted")
+            if (!accepted) {
+                startAutoRecover()
+                result.success(false)
+                return
+            }
+        }
+        result.success(connectInternal(address))
     }
 
     /**
@@ -864,6 +1290,20 @@ class BluetoothHidController(
 
     @SuppressLint("MissingPermission")
     fun dispose() {
+        // 用户主动退出软件 B：终止标记必须先于 unregisterApp 设置 ——
+        // 注销会触发 onAppStatusChanged(false)，没有这个标记自动恢复会把它
+        // 当成掉线又给注册回去，退出变成打不死。
+        disposed = true
+        registerInFlight = false
+        mainHandler.removeCallbacks(registerGateTimeout)
+        stopAutoRecover(false)
+        stopConnectRetry("dispose")
+        // 用户退出软件 B：常驻服务一并停掉，否则服务会立刻把注册救回来，
+        // 退出变成打不死。
+        try {
+            appContext.stopService(Intent(appContext, HidKeepAliveService::class.java))
+        } catch (_: Exception) {
+        }
         try {
             if (registered) hid?.unregisterApp()
             host?.let { hid?.disconnect(it) }
@@ -883,8 +1323,23 @@ class BluetoothHidController(
         stateName = "idle"
     }
 
-    private companion object {
+    companion object {
         const val REQ_BT = 0x4D58
+
+        /**
+         * 进程级单例：MainActivity（UI 通道）与 HidKeepAliveService（常驻持有者）
+         * **必须共用同一个实例**——两个实例会各自 registerApp，第二个必被拒，
+         * 且注册状态互相覆盖。
+         */
+        @Volatile
+        private var instance: BluetoothHidController? = null
+
+        fun get(context: Context): BluetoothHidController =
+            instance ?: synchronized(this) {
+                instance
+                    ?: BluetoothHidController(context.applicationContext)
+                        .also { instance = it }
+            }
 
         // HID Report ID（与 lib/bt/hid_codes.dart 里的 kReport* 保持一致）
         const val kReportKeyboardId = 1
@@ -902,5 +1357,8 @@ class BluetoothHidController(
 
         /** 记忆来源：用户手动改过（优先级高于档案）。 */
         const val kSourceManual = "manual"
+
+        /** 设置项：开机/更新后自动保持键盘可用（默认开，Kotlin 侧唯一权威）。 */
+        const val kKeepAliveKey = "keep_alive"
     }
 }

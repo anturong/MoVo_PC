@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../bt/hid_channel.dart';
 import '../bt/keyboard_theme.dart';
 import '../services/device_profile.dart';
 import '../services/orientation.dart';
@@ -34,6 +35,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
   int _profileCount = 0;
 
+  /// 键盘常驻开关（原生默认开）：开=覆盖安装/开机后自动恢复蓝牙键盘。
+  bool _keepAlive = true;
+
   static const lim = LcdSettings.limits;
 
   @override
@@ -43,8 +47,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     lockPortraitOnly();
     _s = widget.initial;
     _loadProfileCount();
+    _loadKeepAlive();
     // 读回磁盘上的选中主题（键盘屏可能还没被创建过）。
     _themeCtl.load();
+  }
+
+  /// 从原生读常驻开关；非 Android（widget 测试宿主机）或通道不可用时保持默认开。
+  Future<void> _loadKeepAlive() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final bool v = await BtHidChannel.instance.getKeepAlive();
+      if (mounted) setState(() => _keepAlive = v);
+    } catch (_) {
+      // 通道不可用不影响设置页其余功能。
+    }
   }
 
   @override
@@ -202,6 +218,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: const TextStyle(fontSize: 12, color: Color(0xFF757575)),
             ),
             onTap: _importProfile,
+          ),
+
+          // ── 键盘常驻（覆盖安装 / 开机后自动恢复，原生默认开）──
+          _sectionTitle('键盘常驻'),
+          SwitchListTile(
+            value: _keepAlive,
+            onChanged: (bool v) async {
+              setState(() => _keepAlive = v);
+              try {
+                final bool now = await BtHidChannel.instance.setKeepAlive(v);
+                if (mounted && now != v) setState(() => _keepAlive = now);
+              } catch (_) {
+                // 写失败保持原值即可（下次进入设置页会重新读）。
+              }
+            },
+            activeColor: const Color(0xFF4ECCA3),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('开机/更新后自动保持键盘可用',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: const Text(
+                '开=装完新版本、重启手机或从最近任务划掉 App 后都自动恢复蓝牙键盘'
+                '（状态栏会有一条常驻通知，点按可回到 App）；'
+                '关=只在本 App 打开时注册（更新后需要手动打开一次）',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
           // ── 调试（原主界面右上角小虫子）──

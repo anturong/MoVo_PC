@@ -1494,7 +1494,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       _showPairing();
       return;
     }
-    await _hid.connect(addr);
+    // Reconnect 走原生 reconnect：未注册时先重注册再连（注册掉线后裸 connect
+    // 必然 ok=false，老行为是无效按钮，用户只能 force-stop）。
+    final bool ok = await _hid.reconnect(addr);
+    if (ok) {
+      // ok=true 只是请求被接受：4s 没真连上由单例记失败（Windows 类宿主
+      // 不认设备端重连时的「电视没响应？」入口就靠这个点亮）。
+      _hid.noteConnectAttempt(addr);
+    } else {
+      _hid.noteConnectFailure(addr);
+    }
     await _loadDevices();
   }
 
@@ -2332,6 +2341,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     if (_addrCtrl.text.isEmpty && _lastAddress.isNotEmpty) {
       _addrCtrl.text = _lastAddress;
     }
+    // 当前已连接的宿主地址（只在 connected 态才高亮；断开后 _state.address
+    // 仍保留上一台，用来标「上次用的那台」会误导，所以按 connected 判定）。
+    final String curAddr = _state['state'] == 'connected'
+        ? (_state['address']?.toString() ?? '')
+        : '';
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1B2229),
@@ -2372,27 +2386,53 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                           shrinkWrap: true,
                           children: <Widget>[
                             for (final Map<String, String> d in _devices)
-                              ListTile(
-                                dense: true,
-                                title: Text(
-                                  d['name'] ?? '',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                subtitle: Text(
-                                  d['address'] ?? '',
-                                  style: const TextStyle(
-                                    color: Color(0xFF7C858E),
-                                    fontSize: 11,
-                                  ),
-                                ),
-                                onTap: () async {
-                                  Navigator.of(ctx).pop();
-                                  _lastAddress = d['address'] ?? '';
-                                  await _hid.connect(_lastAddress);
-                                  await _loadDevices();
+                              Builder(
+                                builder: (BuildContext _) {
+                                  final bool current =
+                                      curAddr.isNotEmpty &&
+                                      (d['address'] ?? '').toUpperCase() ==
+                                          curAddr.toUpperCase();
+                                  return ListTile(
+                                    dense: true,
+                                    title: Text(
+                                      d['name'] ?? '',
+                                      style: TextStyle(
+                                        color: current
+                                            ? _ok
+                                            : Colors.white,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                    subtitle: Text(
+                                      d['address'] ?? '',
+                                      style: const TextStyle(
+                                        color: Color(0xFF7C858E),
+                                        fontSize: 11,
+                                      ),
+                                    ),
+                                    // 当前已连接的宿主打勾高亮，用户一眼知道「现在挂在哪台」。
+                                    trailing: current
+                                        ? Icon(
+                                            Icons.check_circle,
+                                            color: _ok,
+                                            size: 18,
+                                          )
+                                        : null,
+                                    onTap: () async {
+                                      Navigator.of(ctx).pop();
+                                      _lastAddress = d['address'] ?? '';
+                                      // 走自愈式 reconnect：未注册会先重注册再连，
+                                      // 直接点即连（用户预期：配完对点进来就能用）。
+                                      final bool ok =
+                                          await _hid.reconnect(_lastAddress);
+                                      if (ok) {
+                                        _hid.noteConnectAttempt(_lastAddress);
+                                      } else {
+                                        _hid.noteConnectFailure(_lastAddress);
+                                      }
+                                      await _loadDevices();
+                                    },
+                                  );
                                 },
                               ),
                           ],
@@ -2426,7 +2466,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                             if (a.isEmpty) return;
                             Navigator.of(ctx).pop();
                             _lastAddress = a;
-                            await _hid.connect(a);
+                            // 手填 MAC 同样走 reconnect：先保证注册有效再连。
+                            final bool ok = await _hid.reconnect(a);
+                            if (ok) {
+                              _hid.noteConnectAttempt(a);
+                            } else {
+                              _hid.noteConnectFailure(a);
+                            }
                             await _loadDevices();
                           },
                           child: const Text('直连'),

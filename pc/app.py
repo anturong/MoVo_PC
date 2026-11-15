@@ -12,6 +12,7 @@ import pystray
 from PIL import Image, ImageDraw, ImageOps
 
 import clip_history
+import configparser
 import ui_state
 import server as server_module
 import ui_theme as ui
@@ -68,7 +69,33 @@ ICON_FILE = os.path.join(getattr(sys, '_MEIPASS', os.path.dirname(
     os.path.abspath(__file__))), "app_new.ico")
 # 安装器（Inno Setup）靠这个命名互斥量检测运行中的旧版本
 MUTEX_NAME = "MoVoPC-Mutex"
-APP_VERSION = "1.27.0"
+# 版本号单点：从 version.txt 读 [Version] Number（与 installer.iss 共用同一份）。
+# 源码运行读 pc/version.txt；PyInstaller 打包后 datas 落在 _MEIPASS（_internal），
+# 读随包带的那份；都读不到时回落兜底值，行为与旧硬编码保持一致。
+# PC 版本独立演进，与手机端 App 版本号无关。
+_FALLBACK_APP_VERSION = "1.27.0"
+
+
+def _load_app_version():
+    """从 version.txt 读版本号，读不到（文件缺失/格式坏）返回兜底值。"""
+    candidates = []
+    meipass = getattr(sys, '_MEIPASS', None)
+    if meipass:
+        candidates.append(os.path.join(meipass, "version.txt"))
+    candidates.append(os.path.join(APP_DIR, "version.txt"))
+    for path in candidates:
+        try:
+            parser = configparser.ConfigParser()
+            parser.read(path, encoding="utf-8-sig")
+            value = parser.get("Version", "Number", fallback="").strip()
+            if value:
+                return value
+        except Exception:
+            pass
+    return _FALLBACK_APP_VERSION
+
+
+APP_VERSION = _load_app_version()
 
 
 def _create_app_mutex():

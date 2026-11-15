@@ -14,9 +14,16 @@
 
         <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- HID 常驻前台服务：覆盖安装/开机后自动恢复键盘（targetSdk 35 必须声明类型权限） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <!-- Android 13+ 通知权限：缺了只是常驻通知不显示，服务照跑（代码已容错） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
     <application
         android:label="MoVo PC"
-        android:name="${applicationName}"
+        android:name=".MoVoApp"
         android:icon="@mipmap/ic_launcher">
         <activity
             android:name=".MainActivity"
@@ -40,6 +47,32 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- HID 常驻服务：持有蓝牙键盘注册，覆盖安装/被划掉后自动恢复 -->
+        <service
+            android:name=".HidKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"/>
+        <!-- 15 分钟定时巡检（best-effort 二层兜底，ColorOS 可能延迟/拦截） -->
+        <service
+            android:name=".HidWatchdogJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <!-- 覆盖安装 / 开机 → 拉起常驻服务。
+             ⚠️ ColorOS 覆盖安装实测发的是 PACKAGE_ADDED（不是 MY_PACKAGE_REPLACED），
+             见 PackageReplacedReceiver 注释；两种都收，代码里比对包名。 -->
+        <receiver
+            android:name=".PackageReplacedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PACKAGE_ADDED"/>
+                <action android:name="android.intent.action.PACKAGE_REPLACED"/>
+                <data android:scheme="package"/>
+            </intent-filter>
+        </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'host_override.dart';
@@ -136,6 +137,17 @@ class BtHidChannel {
     return ok == true;
   }
 
+  /// Reconnect 按钮：未注册时原生会先重注册（unregisterApp + registerApp）
+  /// 再 connect；注册不进去转自动恢复循环，恢复后原生会自动回连最近宿主。
+  /// 裸 [connect] 在注册掉线时必然 ok=false（实测故障链），别用在恢复场景。
+  Future<bool> reconnect(String address) async {
+    final dynamic ok = await _method.invokeMethod<dynamic>(
+      'reconnect',
+      <String, dynamic>{'address': address},
+    );
+    return ok == true;
+  }
+
   /// 上次成功连上的主机地址（原生 Side 存 SharedPreferences）。
   Future<String> lastHost() async {
     final dynamic r = await _method.invokeMethod<dynamic>('lastHost');
@@ -156,5 +168,93 @@ class BtHidChannel {
   /// 打开系统蓝牙设置，供「忘记设备后重新配对」引导使用。
   Future<void> openBluetoothSettings() async {
     await _method.invokeMethod<void>('openBluetoothSettings');
+  }
+
+  /// 常驻服务开关（设置页「开机/更新后自动保持键盘可用」，原生默认开）。
+  ///
+  /// 开=Android 前台服务持有 HID 注册：覆盖安装、开机、从最近任务划掉 App
+  /// 后都能自动恢复；关=回到旧行为，只在本 App 打开时注册。
+  Future<bool> getKeepAlive() async {
+    final dynamic v = await _method.invokeMethod<dynamic>('getKeepAlive');
+    return v == true;
+  }
+
+  Future<bool> setKeepAlive(bool on) async {
+    final dynamic v = await _method.invokeMethod<dynamic>(
+      'setKeepAlive',
+      <String, dynamic>{'on': on},
+    );
+    return v == true;
+  }
+
+  // ---- 连接失败计数 / 4s 看门狗（Q5：放在单例里，页面 dispose 不清）--------
+  //
+  // 老实现把计数与 Timer 放在「连接主机页」的 State 里：点设备后立刻
+  // Navigator.pushReplacement 进键盘页，dispose 会把 Timer cancel 掉，
+  // 4s 看门狗永不触发、计数每次进页清零 →「电视没响应？」入口形同死代码。
+  // 这里由单例持有：跨页面存活，connected 时统一清零，入口读同一份数据。
+
+  final Map<String, int> _connectFails = <String, int>{};
+  final Map<String, Timer> _connectWatchdogs = <String, Timer>{};
+  final Set<String> _knownHosts = <String>{};
+  Map<String, dynamic> _lastState = <String, dynamic>{};
+  StreamSubscription<Map<String, dynamic>>? _watchSub;
+
+  /// 「电视没响应？」小入口的可见性：值为需要排查的宿主地址（null=不显示）。
+  final ValueNotifier<String?> trouble = ValueNotifier<String?>(null);
+
+  void _ensureWatching() {
+    if (_watchSub != null) return;
+    _watchSub = states.listen((Map<String, dynamic> s) {
+      _lastState = s;
+      if (s['state'] == 'connected') {
+        _connectFails.clear();
+        for (final Timer t in _connectWatchdogs.values) {
+          t.cancel();
+        }
+        _connectWatchdogs.clear();
+        trouble.value = null;
+        final String a = s['address']?.toString() ?? '';
+        if (a.isNotEmpty) _knownHosts.add(a.toUpperCase());
+      }
+    });
+    _loadKnownHosts();
+  }
+
+  Future<void> _loadKnownHosts() async {
+    try {
+      for (final String h in await hostHistory()) {
+        if (h.isNotEmpty) _knownHosts.add(h.toUpperCase());
+      }
+      final String last = await lastHost();
+      if (last.isNotEmpty) _knownHosts.add(last.toUpperCase());
+    } catch (_) {
+      // 通道不可用时按「无历史」处理，不抛异常打断页面。
+    }
+  }
+
+  /// 连接请求已发出（ok=true）：4s 后若仍未 connected，记一次失败。
+  void noteConnectAttempt(String address) {
+    _ensureWatching();
+    final String key = address.toUpperCase();
+    if (key.isEmpty) return;
+    _connectWatchdogs[key]?.cancel();
+    _connectWatchdogs[key] = Timer(const Duration(seconds: 4), () {
+      _connectWatchdogs.remove(key);
+      final bool connected = _lastState['state'] == 'connected' &&
+          (_lastState['address']?.toString() ?? '').toUpperCase() == key;
+      if (!connected) noteConnectFailure(address);
+    });
+  }
+
+  /// 直接失败（connect 返回 false）；同一宿主累计 ≥5 次且历史上连过 → 亮入口。
+  void noteConnectFailure(String address) {
+    _ensureWatching();
+    final String key = address.toUpperCase();
+    if (key.isEmpty) return;
+    final int n = (_connectFails[key] ?? 0) + 1;
+    _connectFails[key] = n;
+    debugPrint('MoVoHid connectFail $key #$n');
+    if (n >= 5 && _knownHosts.contains(key)) trouble.value = address;
   }
 }
