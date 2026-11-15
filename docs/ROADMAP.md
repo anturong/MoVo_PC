@@ -104,7 +104,10 @@ XInput 是 Windows 游戏事实上的手柄标准。用户拿手机当 PC 手柄
 
 > **实现状态**：B1–B5 全部落地，版本号 `1.29.1+2036`。核心验收点已在 `DESKTOP-RECSLPS`
 > 真机通过：`applyHostOverride 00:1A:7D:DA:71:11 legacy=false source=auto`，顶栏 `Std·自动`，
-> 换主机不再串味。其余清单（坚果 Compat 回连、冷启动重连、升级迁移、三灯、B4 回落）仍待逐台补测。
+> 换主机不再串味。坚果投影也已实测接入：重连重走 SDP，缓存写入 229B 四集合描述符，
+> `Handlers=sysrq kbd mouse0 event10` 键鼠同机；切回 PC 后 `Std·自动`、三灯全灭、
+> 40 条标准键盘报文无 `(compat)`。字节级佐证因 logcat 被清有缺口，详见交班记录第九节。
+> 仍待补：冷启动重连、升级迁移、B5 主动点亮三灯、坚果保持 Compat 时切 PC。
 >
 > - `legacy_host` 改为按蓝牙地址存于 SharedPreferences 单 key `device_overrides`
 >   （JSON `{ "AA:BB:..": { legacy, nav, dpad, source } }`）
