@@ -48,8 +48,19 @@ enum GamepadDpadMode {
   final String label;
   final String description;
 
-  GamepadDpadMode next() =>
-      GamepadDpadMode.values[(index + 1) % GamepadDpadMode.values.length];
+  GamepadDpadMode next() {
+    // Web 档入口已隐藏（2026-11-16 用户决策：浏览器游戏场景未用到；
+    // 枚举与编码逻辑保留，需要时把 web 加回 [visible] 即可）。
+    // 历史状态/档案重放落在已隐藏的 web 档时，下一次点击直接回到 native。
+    if (!visible.contains(this)) return GamepadDpadMode.native;
+    return visible[(visible.indexOf(this) + 1) % visible.length];
+  }
+
+  /// 顶栏 Mode chip 可循环的档位（Web 已隐藏，见 [next] 注释）。
+  static const List<GamepadDpadMode> visible = <GamepadDpadMode>[
+    GamepadDpadMode.native,
+    GamepadDpadMode.android,
+  ];
 }
 
 // ---- 配色（全部取自原版）----
