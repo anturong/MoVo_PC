@@ -136,6 +136,7 @@ flutter build apk --release
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | **路线图**：重点计划（Windows XInput 兼容 / ViGEmBus 桥接）、设备级配置记忆、宿主能力表（三合一码表）、待评估项 |
 | [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B/229B）的成因与修法、Windows 服务未启用与 SDP 缓存两个不同的坑、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
 | [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南：换机器从零出 APK 与 PC 安装包（版本锁定 / 命令 / 验收 / 可复现边界） |
+| [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) | **最新交班**：四集合在 Windows PC 上的完整验收、三个真 bug（键帽少边 / 摇杆拖不动 / 断连三灯）、五个踩坑记录、现存问题清单、下一轮四个优先级与环境速查 |
 | [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 收工交班：本次修订说明、现存问题清单、下一轮工作重点与环境速查 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
 | [`pc/DEBUG_NOTES.md`](pc/DEBUG_NOTES.md) | 真实故障排障实录：服务起不来、二维码 IP 错、音频驱动崩溃、降噪失效 |
