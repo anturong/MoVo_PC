@@ -748,3 +748,9 @@ Guide 键自绘图形、手柄逐台真机回归。
 
 - 重启手机后用户双切 TV⇄PC：**打字/触控确认正常**（PC 端 `HID Keyboard Device` 在线，App 顶栏绿点 DESKTOP-DFJFUU4）。
 - ⚠️ 异常观察：App 进程存活、UI 显示已连接、功能正常，但 `logcat -d -b all -s MoVoHid` **0 行**（重启后全程）。疑似 ColorOS 重启后抑制应用 debug 日志输出（系统层日志正常）。**不影响功能**，下次复现时先用 `adb shell run-as` 或 debug 包核对，暂不排查。
+
+### 补记 · 2026-11-16 07:09（日志修复 + 双切字节级证据 + 1.29.4 前提修正）
+
+- **日志抑制已修复**：`adb shell setprop persist.log.tag V`（persist 属性，重启不丢）。ColorOS 重启后会把应用日志级别重置导致"没眼睛"——交接文档已收录此恢复命令。修复后 122 行日志即刻恢复。
+- **双切字节级证据（07:08:59–07:09:08 全链）**：registerApp accepted → 系统挂回电视 → connectRetry #1 connect 电视 ok → 用户随即点 PC（hostHistory 翻转）→ applyHostOverride PC → connect PC ok → **07:09:02 停止重连（已连接）** → sendReport 键码正常流出。快速连点两台设备无时序竞争，hostHistory/override/重连停止全部正确。
+- **1.29.4 前提修正**：「Windows 不认设备端 HID 重连」来自脏状态会话（反复切换叠加）；干净会话里 PC 设备端直连成功。被动待连大改**暂缓**，仅保留小项：切换时立即停发旧宿主报文。待周六坚果/小米样本再定是否需要宿主类型分流。
