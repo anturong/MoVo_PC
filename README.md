@@ -181,3 +181,7 @@ pyinstaller --name "MoVo PC" --icon app_new.ico --windowed \
 - v1.26.7：安装链修好。`CloseApplications=no` 改成 yes（装之前让系统关掉占着 exe 的旧进程，不再 `DeleteFile code 5` 回滚）；去掉 `skipifsilent`（静默安装完自动启动，托盘图标不再消失）；主程序补单实例判断（重复点击桌面图标直接提示「已在运行」而不是起第二个实例抢端口）；启动时清掉残留的 `MoVo 剪贴板.exe`（它占着单实例锁会让新窗口起不来）。
 - v1.26.6：拖放兜底真正落地。目标窗口不在前台时 `WM_PASTE` 会返回成功但一个字都不进去，改为「抢前台 → 在落点补一次点击定插入符 → WM_PASTE → 读回校验」，校验不过才退到 Ctrl+V；多行文本按落点插入而不是贴到开头。成功判据从 `SendMessage` 返回值改成读回目标文本比对。
 - v1.26.5：兜底真正能粘出字——剪贴板改用 Win32 `SetClipboardData(CF_UNICODETEXT)` 同步落地，不再依赖 Qt 的 OLE 惰性渲染（拖放刚结束时取不到数据，目标只能粘出空内容）；同时修正 `GetClipboardData/GlobalAlloc` 未声明 64 位返回值导致的句柄截断（日志里 `clip=0` 的另一个原因）。
+
+## 许可证
+
+本项目以 [GPL-3.0](LICENSE) 发布。
