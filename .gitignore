@@ -82,3 +82,10 @@ screenshots/*.png
 screenshots/*.xml
 !screenshots/0*.png
 !screenshots/reference_*.png
+
+# 项目根的临时取证文件（screencap / uiautomator dump / bt_config 快照）。
+# 这些是本机排查时的一次性素材，只留在本地磁盘、不进仓库；
+# 需要长期留存的证据请归档到 backup/ 或写进 reports/。
+/.tmp/
+/.tmp_*.png
+/.tmp_*.txt
