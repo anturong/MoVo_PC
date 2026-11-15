@@ -250,8 +250,8 @@ keys:                # 每个界面键的兜底顺序
 | 3 | 改一份内置 md 重新出包、覆盖安装，确认新档案生效且 prefs 里不落内置内容 | v1.29.2 升级换内置档 | 出包即可，无需 root |
 | 4 | 坚果保持 `Compat·手动` **不清除**时切 PC，应仍 `Std·自动`、无 `(compat)` | B1/B2 串味强场景 | 开投影 |
 | 5 | 坚果切 Compat → 断开重连仍 `Compat·手动`；B4 长按清除回落 `Std·自动`（要字节级日志） | B1/B4 | 开投影 |
-| 6 | 方向键模式下左/中/右键仍发 `ok` / `home` / `back`，不夹带鼠标键位 | 触控板三键退化 | 任一主机 |
-| 7 | 冷启动 / 后台重连：`applyHostOverride` 在任何 Dart 下发之前；`_maybeApplyProfile` 不阻塞 UI（真机计时） | B 批次 / v1.29.2 | USB adb |
+| 6 | ✅ 2026-11-15 华为实测通过：左键 `KEY_ENTER`、中键 `KEY_HOMEPAGE`、右键 `KEY_BACK`，鼠标事件零出现（证据 `BT_KEYBOARD_NOTES.md` 真机复验节） | 触控板三键退化 | 任一主机 |
+| 7 | ✅（核心判据）2026-11-15 华为实测：冷启动 `onAppStatusChanged → applyHostOverride source=auto` 先于 Dart（证据同上）；`_maybeApplyProfile` UI 计时未测（无阻塞症状） | B 批次 / v1.29.2 | USB adb |
 | 8 | 连 A 点亮 CAPS/SCR → 断开或直连 B，三灯立刻全灭 | B5 | 两台主机 |
 | 9 | 旧版留过 `legacy_host=true` → 装新版 → 该 key 消失、`device_overrides` 初始为空 | 升级迁移 | 需读 `shared_prefs`（root 或 debug 包） |
 | 10 | 手柄轴/按键映射在 `joy.cpl` 里逐个核对（目前只确认过枚举成功） | 四集合 | PC |
@@ -274,3 +274,4 @@ keys:                # 每个界面键的兜底顺序
 | 切到无档案主机残留上一台能力表/指针初值 | N2 之前就存在的既有行为（_applyQuirks 只在有档案时重置）；建议断连时清 `_profile`/`_capability`/`_padPointer` |
 | 档案重放盖回触控板手动选择 | 用户手动切过触控板 Switch 后，换设备/清手动设置触发档案重放会把 pointer 盖回档案值；可考虑指针选择按 MAC 记忆 |
 | 华为档案 Consumer 清单偏保守 | 音量/播放等实测可用的 usage 未列入（Fn 层键不受能力表裁决，行为不变）；补探针时逐键登记 |
+| 触控板模式开关命中区偏小（用户反馈） | 「方向键/指针」开关难以点中（人与 adb 自动化均多次点偏），应加大命中区或改交互 |

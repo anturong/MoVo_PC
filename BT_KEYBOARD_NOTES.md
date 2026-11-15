@@ -650,3 +650,43 @@ TV 键盘不再有网格编辑器；需要改键位就改 `lib/bt/key_layouts.da
 
 摇杆 Report 5 / Joystick 集合（飞行手柄仍无报文出口）、`GamepadController` 布局持久化、
 Guide 键自绘图形、手柄逐台真机回归。
+
+
+## 真机复验 · 2026-11-15 晚（华为 KANT-350C，v1.29.2）
+
+### #6 方向键模式三键退化 ✅ 通过
+
+背景：重新配对后 HID 通道重建（手机侧删配对 → 电视重新配对 → force-stop 重拉 /bt 触发 registerApp）。
+
+电视侧 `getevent -lt /dev/input/event5`（Device 11: OPPO Reno10 5G），手机触控板面板切「方向键」模式后依次点三键：
+
+```
+左键 → EV_KEY KEY_ENTER    DOWN/UP   (00070028)  = ok
+中键 → EV_KEY KEY_HOMEPAGE DOWN/UP   (c0223)     = 主页
+右键 → EV_KEY KEY_BACK     DOWN/UP   (c0224)     = 返回
+```
+
+`BTN_MOUSE / BTN_MIDDLE / BTN_RIGHT` 与 `REL_X / REL_Y` **零出现**——方向键模式下三键不夹带鼠标键位，验收通过。
+指针模式对照（同坐标）：三键分别发 `BTN_MOUSE / BTN_MIDDLE / BTN_RIGHT`，两模式语义分离清晰。
+
+### #7 冷启动时序 ✅ 核心判据通过
+
+`am force-stop` → `am start --es route /bt`，logcat 单条证据：
+
+```
+11-15 19:16:05.874 D MoVoHid : onAppStatusChanged registered=true host=00:1A:7D:DA:71:11
+11-15 19:16:05.874 D MoVoHid : applyHostOverride 00:1A:7D:DA:71:11 legacy=false source=auto
+```
+
+`applyHostOverride` 由原生 `onAppStatusChanged` 路径触发（`source=auto`），先于任何 Dart 下发。重新配对后 host MAC 变为
+`C4:2B:44:04:72:66`，同样走 `source=auto` 恢复。`_maybeApplyProfile` 的 UI 计时未测（无阻塞症状，留待有症状时再测）。
+
+### 新坑（进 PROBE_HOWTO）：重新配对后宿主不自动回连
+
+重装 / force-stop 之后历史经验是电视会自动回连；但**两端删配对重新配对后**，华为这台电视停在状态 0 不主动回连
+（手机 `registerApp accepted=true`、电视 `mInputDevices` 状态 0），电视蓝牙 toggle 三次、原装遥控器按键均无效，
+最终由用户在电视设置里手动重新配对/切换后恢复（`D4:BA…: 0 → 2`）。已登记 ROADMAP → PROBE_HOWTO 坑清单。
+
+### UX 反馈（用户）：模式开关命中区偏小
+
+触控板「方向键/指针」开关难以点中（用户与 adb 自动化均多次点偏），后续应加大命中区或改成长按面板切换。
