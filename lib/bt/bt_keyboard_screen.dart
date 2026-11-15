@@ -9,6 +9,7 @@ import 'gamepad_panel.dart';
 import 'hid_channel.dart';
 import 'hid_codes.dart';
 import 'hid_protocol.dart';
+import 'host_override.dart';
 import 'key_layouts.dart';
 import 'input_mode.dart';
 import 'key_sound.dart';
@@ -104,6 +105,17 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 旧主机兼容（顶栏 Host chip）。真状态在原生侧，这里跟随上报。
   bool _legacyHost = false;
 
+  /// 当前 Compat 值的来历：`manual`（用户手动改过）/ `auto`（档案或默认）。
+  /// 原生每次 emit 都会带 `legacySource`，顶栏 chip 据此显示「手动 / 自动」。
+  String _legacySource = HostOverride.kSourceAuto;
+
+  /// 当前主机在原生 `device_overrides` 表里的记忆（null = 这台设备还没记忆）。
+  /// 手动记忆优先于机型档案，`_applyQuirks` 会先看它再决定要不要套档案值。
+  HostOverride? _override;
+
+  /// 已经同步过设备记忆的主机地址，避免每次状态上报都去读一遍表。
+  String _overrideSyncedFor = '';
+
   /// 机型适配档案（profiles/*.md 导入）：连接宿主时按蓝牙名前缀自动匹配。
   final DeviceProfileStore _profileStore = DeviceProfileStore();
 
@@ -113,10 +125,39 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 已做过匹配检查的设备名，避免每次状态上报都重复匹配/弹提示。
   String _profileCheckedFor = '';
 
+  /// 当前主机的蓝牙地址（设备级记忆的主键）。原生状态里带了 `address`；
+  /// 老原生没有这个字段时才退回「上次连过的地址」，而且**只在已连接状态**退回 ——
+  /// 没连主机时用旧地址会把这次改动错记到别人头上（就是串味本身）。
+  String get _currentAddress {
+    final String fromState = _state['address']?.toString() ?? '';
+    if (fromState.isNotEmpty) return fromState;
+    return _state['state'] == 'connected' ? _lastAddress : '';
+  }
+
+  /// 手动切 Compat：写「当前这台设备」的记忆（原生按地址落表，来源记 manual）。
+  ///
+  /// 没连主机时没有可归属的地址 —— 原生只改内存态、不落表，这里如实提示，
+  /// 不能假装记住了（否则换台设备还以为带着 Compat）。
   Future<void> _toggleLegacy() async {
     final bool next = !_legacyHost;
-    await _hid.setLegacy(next);
-    if (mounted) setState(() => _legacyHost = next);
+    final String address = _currentAddress;
+    try {
+      await _hid.setLegacy(next, source: HostOverride.kSourceManual);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _legacyHost = next;
+      _legacySource = HostOverride.kSourceManual;
+      if (address.isNotEmpty) {
+        _override = (_override ?? HostOverride(address: address)).copyWith(
+          legacy: next,
+          source: HostOverride.kSourceManual,
+        );
+      }
+    });
+    if (address.isEmpty) {
+      _toast('未连接主机：Compat 只对本次生效，连上后按那台设备自己的记忆');
+    }
   }
 
   /// 触控板模式：true = 真鼠标指针（Report 3，宿主肯建鼠标设备时出光标）；
@@ -209,21 +250,83 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _loadProfiles();
     _sub = _hid.states.listen(
       (Map<String, dynamic> s) {
-        if (mounted) {
-          setState(() {
-            // 先拿新旧值比对、把主机已确认的锁键 pending 清掉，再覆盖 _state。
-            _confirmLocksFromHost(s);
-            _state = s;
-            if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
-          });
-          _maybeApplyProfile(s['device']?.toString() ?? '');
-        }
+        if (!mounted) return;
+        setState(() {
+          // 先拿新旧值比对、把主机已确认的锁键 pending 清掉，再覆盖 _state。
+          _confirmLocksFromHost(s);
+          _state = s;
+          if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
+          if (s['legacySource'] is String) {
+            _legacySource = s['legacySource'] as String;
+          }
+        });
+        // 设备级记忆要先于机型档案生效（手动记忆优先级更高）。
+        _afterState(s);
       },
       onError: (Object e) {
         if (mounted) setState(() => _message = '状态通道错误: $e');
       },
     );
     _boot();
+  }
+
+  /// 状态变化后的异步补差，顺序不能反：
+  /// 1. 主机地址变了 → 读原生设备记忆，恢复 nav / dpad / 来源（B2/B3）；
+  /// 2. 再按设备名匹配机型档案（档案只填「这台设备还没记忆」的部分）。
+  Future<void> _afterState(Map<String, dynamic> s) async {
+    final String address = s['address']?.toString() ?? '';
+    if (address.isEmpty) {
+      if (_overrideSyncedFor.isNotEmpty) {
+        _overrideSyncedFor = '';
+        if (mounted) setState(() => _override = null);
+      }
+    } else if (address != _overrideSyncedFor) {
+      _overrideSyncedFor = address;
+      await _loadOverrideFor(address);
+    }
+    if (!mounted) return;
+    await _maybeApplyProfile(s['device']?.toString() ?? '');
+  }
+
+  /// 读某台主机的设备级记忆并落到 UI。没有条目 = 没记忆，什么都不做
+  /// （legacy 用原生上报的安全默认 Std，nav/dpad 保持当前值）。
+  Future<void> _loadOverrideFor(String address) async {
+    HostOverrides all = HostOverrides.empty();
+    try {
+      all = await _hid.getOverrides();
+    } catch (_) {
+      // 读记忆失败不影响键盘主功能：当成「没记忆」，一切走默认。
+    }
+    if (!mounted) return;
+    // 读表期间用户可能又切了主机：地址已经变了就别拿旧结果套上去。
+    if (_overrideSyncedFor != address) return;
+    final HostOverride? entry = all[address];
+    setState(() {
+      _override = entry;
+      // 表里的 `source` 是**条目级**单值（legacy / nav / dpad 三个字段共用一份），
+      // 而 chip 的「·手动 / ·自动」描述的是 legacy 这一个值。所以只有当这条记忆
+      // 里真的有 legacy 时，entry.source 才是 legacy 的权威来源；否则（典型：
+      // 只手动改过 dpad）保留原生上报的 legacySource —— 不能凭空告诉用户
+      // 「你手动设过 Compat」，那个标签对应的是错误的开关。
+      if (entry != null && entry.legacy != null) {
+        _legacySource = entry.source;
+      }
+    });
+    if (entry == null) return;
+    if (entry.nav != null) {
+      final NavScheme nav = kNavSchemes.firstWhere(
+        (NavScheme scheme) => scheme.id == entry.nav,
+        orElse: () => _nav,
+      );
+      if (nav.id != _nav.id) setState(() => _nav = nav);
+    }
+    if (entry.dpad != null) {
+      final GamepadDpadMode mode = GamepadDpadMode.values.firstWhere(
+        (GamepadDpadMode m) => m.label.toLowerCase() == entry.dpad,
+        orElse: () => _dpadMode,
+      );
+      if (mode != _dpadMode) setState(() => _dpadMode = mode);
+    }
   }
 
   /// 键盘页是 App 里唯一的横屏页：进页锁横屏，而且**首帧后再补一次**。
@@ -313,26 +416,58 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 把档案里的 quirks 落到现有开关：legacyHost → 原生开关通道，
   /// nav_scheme → 键盘屏 NavScheme，dpad_mode → 手柄面板 GamepadDpadMode。
   /// 其余 quirks（consumer_keys / touchpad.* / axes_supported）只存档不生效。
+  ///
+  /// **手动记忆优先**：这台设备被用户手动改过的那一项不回退到档案值。
+  /// 另外 legacy 走 `source: auto` 下发 —— 档案值不是用户的选择，若记成
+  /// manual，之后「清除本机手动设置」就恢复不回档案值了。
   Future<void> _applyQuirks(DeviceProfile p) async {
+    final bool manualLegacy = _override?.isManual == true && _override?.legacy != null;
     // legacyHost：只在与原生当前状态不同时下发，避免触发无谓的 emit 回环。
-    if (p.keyboard.legacyHost != _legacyHost) {
+    if (!manualLegacy && p.keyboard.legacyHost != _legacyHost) {
       try {
-        await _hid.setLegacy(p.keyboard.legacyHost);
+        await _hid.setLegacy(
+          p.keyboard.legacyHost,
+          source: HostOverride.kSourceAuto,
+        );
         if (mounted) setState(() => _legacyHost = p.keyboard.legacyHost);
       } catch (_) {}
     }
     // nav_scheme：按 id 找现有 NavScheme，找不到保持当前方案。
-    final NavScheme nav = kNavSchemes.firstWhere(
-      (NavScheme s) => s.id == p.keyboard.navScheme,
-      orElse: () => _nav,
-    );
-    if (nav.id != _nav.id) setState(() => _nav = nav);
+    if (_override?.nav == null) {
+      final NavScheme nav = kNavSchemes.firstWhere(
+        (NavScheme s) => s.id == p.keyboard.navScheme,
+        orElse: () => _nav,
+      );
+      if (nav.id != _nav.id) setState(() => _nav = nav);
+    }
     // dpad_mode：native / android / web。
-    final GamepadDpadMode mode = GamepadDpadMode.values.firstWhere(
-      (GamepadDpadMode m) => m.label.toLowerCase() == p.gamepad.dpadMode,
-      orElse: () => _dpadMode,
-    );
-    if (mode != _dpadMode) setState(() => _dpadMode = mode);
+    if (_override?.dpad == null) {
+      final GamepadDpadMode mode = GamepadDpadMode.values.firstWhere(
+        (GamepadDpadMode m) => m.label.toLowerCase() == p.gamepad.dpadMode,
+        orElse: () => _dpadMode,
+      );
+      if (mode != _dpadMode) setState(() => _dpadMode = mode);
+    }
+  }
+
+  /// 手柄 D-pad 档位也记进当前设备的记忆（原生单字段写入，来源 manual）。
+  /// 没连主机就不落表：没有地址可归属，宁可下次用默认值。
+  Future<void> _persistDpadMode(GamepadDpadMode mode) async {
+    final String address = _currentAddress;
+    if (address.isEmpty) return;
+    final String value = mode.label.toLowerCase();
+    try {
+      await _hid.setOverrideField(address, 'dpad', value);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _override = (_override ?? HostOverride(address: address)).copyWith(
+        dpad: value,
+        source: HostOverride.kSourceManual,
+      );
+    });
   }
 
   void _onPadChanged() {
@@ -649,7 +784,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
               GamepadDpadMode.native => Icons.gamepad,
             },
             label: 'Mode: ${_dpadMode.label}',
-            onTap: () => setState(() => _dpadMode = _dpadMode.next()),
+            onTap: () {
+              final GamepadDpadMode next = _dpadMode.next();
+              setState(() => _dpadMode = next);
+              // 记进当前设备的记忆（B2 的 dpad 字段），换设备不互相覆盖。
+              _persistDpadMode(next);
+            },
           ),
           if (_pad.edit && _pad.modified)
             _chip(
@@ -672,13 +812,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           ),
           _vibrationChip(s),
         ],
-        // 旧主机兼容开关：TV 键盘也要能看见（老电视把报文当成鼠标的兜底）
+        // 旧主机兼容开关：TV 键盘也要能看见（老电视把报文当成鼠标的兜底）。
+        // B1/B2：值是「这台设备」的记忆；B3：`·手动 / ·自动` 区分来源，
+        // 用户手动切过的能一眼看出来（自动 = 档案匹配或安全默认）。
+        // B4：长按弹面板，可清除本机手动设置回到自动。
         _chip(
           s,
-          icon: Icons.usb,
-          label: _legacyHost ? 'Compat' : 'Std',
+          icon: _legacySource == HostOverride.kSourceManual
+              ? Icons.push_pin_outlined
+              : Icons.usb,
+          label:
+              '${_legacyHost ? 'Compat' : 'Std'}·'
+              '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
           active: _legacyHost,
           onTap: _toggleLegacy,
+          onLongPress: _showHostOverrideSheet,
         ),
         _chip(
           s,
@@ -1147,6 +1295,115 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             ),
           ),
     );
+  }
+
+  /// B4：长按 Compat chip 弹出的设备级设置面板。
+  ///
+  /// 显示「当前这台上次记了什么 + 来源」，并提供「清除本机手动设置 / 恢复自动」。
+  /// 清除 = 删掉原生表里这条地址的条目：有档案回到档案匹配值，没档案回到 Std。
+  void _showHostOverrideSheet() {
+    final String address = _currentAddress;
+    final String device = _state['device']?.toString() ?? '';
+    final HostOverride? entry = _override;
+    final bool canClear = entry != null && address.isNotEmpty;
+    final String sourceLabel =
+        _legacySource == HostOverride.kSourceManual ? '手动' : '自动';
+    const TextStyle kTitle = TextStyle(fontSize: 13, color: Colors.white);
+    const TextStyle kCaption = TextStyle(
+      fontSize: 11,
+      color: Color(0xFF8B959D),
+      height: 1.4,
+    );
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1B2229),
+      builder:
+          (BuildContext ctx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                ListTile(
+                  dense: true,
+                  leading: Icon(Icons.memory, size: 18, color: _accent),
+                  title: Text(
+                    device.isEmpty ? '未连接主机' : device,
+                    style: kTitle,
+                  ),
+                  subtitle: Text(
+                    address.isEmpty
+                        ? '没有地址：改 Compat 只对本次生效，不记入设备记忆'
+                        : '$address · ${_legacyHost ? 'Compat' : 'Std'} · 来源：$sourceLabel',
+                    style: kCaption,
+                  ),
+                ),
+                const Divider(height: 1, color: Color(0xFF2A333B)),
+                ListTile(
+                  dense: true,
+                  enabled: canClear,
+                  leading: Icon(
+                    Icons.settings_backup_restore,
+                    size: 18,
+                    color: canClear ? _accent : const Color(0xFF59646D),
+                  ),
+                  title: Text(
+                    '清除本机手动设置',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: canClear ? Colors.white : const Color(0xFF6F7A83),
+                    ),
+                  ),
+                  subtitle: Text(
+                    canClear
+                        ? '恢复自动：有档案按档案匹配值，没档案回到 Std'
+                        : (address.isEmpty ? '先连一台主机再设置' : '这台设备还没有记忆，当前就是自动值'),
+                    style: kCaption,
+                  ),
+                  onTap:
+                      canClear
+                          ? () {
+                            Navigator.of(ctx).pop();
+                            _clearCurrentOverride();
+                          }
+                          : null,
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+                  child: Text(
+                    '兼容开关按蓝牙地址记忆，换一台主机各自独立。'
+                    'Compat 会把键盘报文改写成 2 字节 —— 在 PC 上一个字都打不出来时请切回 Std。',
+                    style: kCaption,
+                  ),
+                ),
+              ],
+            ),
+          ),
+    );
+  }
+
+  /// 清除当前设备的手动设置。
+  ///
+  /// 原生侧删条目 + 把内存里的 legacy 复位成 Std 并 emit；这里再按档案重新
+  /// 匹配一次，「有档案回档案值 / 没档案回 Std」这条语义才算闭环。
+  Future<void> _clearCurrentOverride() async {
+    final String address = _currentAddress;
+    if (address.isEmpty) {
+      _toast('未连接主机：没有可清除的设备记忆');
+      return;
+    }
+    bool ok = false;
+    try {
+      ok = await _hid.clearOverride(address);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _override = null;
+      _legacyHost = false;
+      _legacySource = HostOverride.kSourceAuto;
+    });
+    _toast(ok ? '已清除本机设置，恢复自动' : '这台设备本来就没有手动设置');
+    _profileCheckedFor = '';
+    await _maybeApplyProfile(_state['device']?.toString() ?? '');
   }
 
   void _toggleSound() {

@@ -18,7 +18,9 @@ import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.util.Locale
 import java.util.concurrent.Executor
+import org.json.JSONObject
 
 /**
  * 软件 B：手机当电视的蓝牙键盘 / 触控板。
@@ -65,11 +67,25 @@ class BluetoothHidController(
      * 打开后：键盘报文改写为 id=2 的 2 字节（修饰键 + 单键码），Consumer 报文
      * 直接丢弃（旧主机的描述符里没有 Consumer 集合）。代价是桌面/语音/静音/
      * 播放这几个遥控键失效，重新配对刷新描述符后关掉即可。
+     *
+     * ⚠️ 这个开关是**设备级**的（B1）：真值按当前主机的蓝牙地址存在
+     * [kOverridesKey] 表里，由 [applyHostOverride] 在连上新主机时恢复。绝对不能
+     * 再退回全局单布尔 —— 在坚果 H70 上开过 Compat 之后换到 Windows PC 依然
+     * 带着，Compat 把键盘报文改写成 id=2 的 2 字节，标准主机当 Consumer 解析，
+     * PC 上一个字都打不出来（实测日志 `sendReport id=2 len=2 00 39 (compat)`）。
      */
     private var legacyHost: Boolean = false
 
+    /**
+     * 当前 legacyHost 的来历：`auto`（机型档案匹配 / 安全默认）或 `manual`
+     * （用户手动改过）。顶栏 chip 靠它区分「自动 / 手动」，与 [kOverridesKey]
+     * 表里同名字段的语义一致。
+     */
+    private var legacySource: String = kSourceAuto
+
     init {
-        legacyHost = prefs.getBoolean("legacy_host", false)
+        // 旧全局 key `legacy_host` 直接丢弃，不迁移（理由见 migrateLegacyGlobalFlag）。
+        migrateLegacyGlobalFlag()
         events.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 sink = events
@@ -95,12 +111,22 @@ class BluetoothHidController(
                     "lastHost" -> lastHost(result)
                     "hostHistory" -> hostHistory(result)
                     "setLegacy" -> {
-                        legacyHost = call.argument<Boolean>("on") == true
-                        prefs.edit().putBoolean("legacy_host", legacyHost).apply()
-                        Log.d(TAG, "legacyHost=$legacyHost")
-                        emit()
-                        result.success(legacyHost)
+                        setLegacy(
+                            call.argument<Boolean>("on") == true,
+                            call.argument<String>("source") ?: kSourceManual,
+                            result,
+                        )
                     }
+                    // 设备级记忆表：整表读取（Dart 侧用来恢复 nav / dpad）。
+                    "getOverrides" -> result.success(loadOverrides().toString())
+                    "clearOverride" -> result.success(clearOverride(call.argument<String>("address") ?: ""))
+                    "setOverrideField" -> result.success(
+                        setOverrideField(
+                            call.argument<String>("address") ?: "",
+                            call.argument<String>("field") ?: "",
+                            call.argument<String>("value") ?: "",
+                        ),
+                    )
                     "disconnect" -> {
                         host?.let { hid?.disconnect(it) }
                         host = null
@@ -392,6 +418,9 @@ class BluetoothHidController(
             // 否则顶栏会一直挂着上一个主机的假状态。
             if (!isRegistered) resetLeds()
             stateName = if (isRegistered) "registered" else "idle"
+            // 系统把主机挂了上来（冷启动 / 后台重连）：也要按地址恢复设备级配置，
+            // 不能只依赖 connect() 那条路径 —— 那时 Dart 可能还没起来。
+            if (pluggedDevice != null) applyHostOverride(pluggedDevice.address)
             emit(if (isRegistered) "已注册，等待主机连接" else "已注销")
         }
 
@@ -400,6 +429,8 @@ class BluetoothHidController(
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
                     stateName = "connected"
+                    // 主机发起的连接（不是我们点 Reconnect）同样恢复该设备的配置。
+                    applyHostOverride(device.address)
                     emit("已连接")
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -558,8 +589,13 @@ class BluetoothHidController(
             false
         }
         if (ok) {
+            // B5：换主机后三灯必须先归零。LED 状态只由「上一台」主机回传过，
+            // 新主机还没说话，顶着旧状态就是假信息（真机截图里 SCR 残留成绿）。
+            resetLeds()
             prefs.edit().putString("last_host", dev.address).apply()
             bumpHistory(dev.address)
+            // B1/B2：按目标地址恢复设备级配置，原生自主生效并 emit。
+            applyHostOverride(dev.address)
         }
         Log.d(TAG, "connect $address bonded=${bonded != null} registered=$registered ok=$ok")
         result.success(ok)
@@ -594,6 +630,217 @@ class BluetoothHidController(
         result.success(list)
     }
 
+    // ---- 设备级配置记忆 -------------------------------------------------------
+    //
+    // 一张表记住「哪台主机该怎么发报文」，单 JSON key 存在 SharedPreferences 里：
+    //   { "AA:BB:CC:DD:EE:FF": { "legacy": true, "nav": "remote",
+    //                            "dpad": "native", "source": "manual" } }
+    // 字段名与 Dart 侧 lib/bt/host_override.dart 逐一对齐。
+    //
+    // 为什么必须按地址、而不是全局或按名字：
+    //  * 全局 → 坚果 H70 上开过 Compat 之后换到 Windows PC 依然带着，PC 上打不出字；
+    //  * 按蓝牙名 → 同品牌不同型号（坚果 M4 要 Std / G9 要 Compat）互相覆盖，
+    //    宿主改个名字还会丢记忆；
+    //  * 按地址 → 一台一条，换机器各自独立，谁也不覆盖谁。
+    //
+    // 表是**增量生长**的形状：没有条目 = 没记忆，[applyHostOverride] 走
+    // legacy=false（Std）这个安全默认。不存在「必须凑齐所有机型才能工作」的分支，
+    // 也不需要迁移脚本，随时可加条目、可单独清一台。
+
+    /** 读整表；坏数据退化成空表（读记忆失败最多回到默认值，不能让键盘塌掉）。 */
+    private fun loadOverrides(): JSONObject {
+        val raw = prefs.getString(kOverridesKey, "") ?: ""
+        if (raw.isBlank()) return JSONObject()
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            Log.w(TAG, "device_overrides 解析失败，按空表处理: ${e.message}")
+            JSONObject()
+        }
+    }
+
+    private fun saveOverrides(all: JSONObject) {
+        prefs.edit().putString(kOverridesKey, all.toString()).apply()
+    }
+
+    /** 地址规范化：统一大写，避免 Dart 写小写、原生读大写变成「两份记忆」。 */
+    private fun canonicalAddress(address: String): String =
+        address.trim().uppercase(Locale.US)
+
+    /** 大小写不敏感地找已存在的 key（历史数据可能是小写）。 */
+    private fun findOverrideKey(all: JSONObject, address: String): String? {
+        val want = canonicalAddress(address)
+        if (want.isEmpty()) return null
+        val it = all.keys()
+        while (it.hasNext()) {
+            val key = it.next()
+            if (canonicalAddress(key) == want) return key
+        }
+        return null
+    }
+
+    /** 读一条记忆；没有返回 null（= 没记忆）。 */
+    private fun readOverride(address: String): JSONObject? {
+        if (address.isBlank()) return null
+        val all = loadOverrides()
+        val key = findOverrideKey(all, address) ?: return null
+        return all.optJSONObject(key)
+    }
+
+    /**
+     * 写单个字段。`source` 记录这次写入的来历（manual / auto），顶栏 chip
+     * 靠它显示「手动 / 自动」。同一条目里 source 只有一份（表结构这么定的），
+     * 语义是「这条记忆最近一次写入的来源」。
+     */
+    private fun writeOverride(address: String, field: String, value: Any, source: String): Boolean {
+        val key = canonicalAddress(address)
+        if (key.isEmpty()) return false
+        val all = loadOverrides()
+        val found = findOverrideKey(all, key)
+        val entry = found?.let { all.optJSONObject(it) } ?: JSONObject()
+        entry.put(field, value)
+        entry.put("source", if (source == kSourceManual) kSourceManual else kSourceAuto)
+        // 大小写不同的旧 key 必须先删掉再写规范 key：`findOverrideKey` 的注释
+        // 明说「历史数据可能是小写」，写入侧不闭环的话同一台设备会留两条，
+        // readOverride 取迭代序第一条就可能读到旧值（改了 Compat 却不生效）。
+        // found == key 时 remove 后再 put 同一个 key，无副作用。
+        found?.let { all.remove(it) }
+        all.put(key, entry)
+        saveOverrides(all)
+        Log.d(TAG, "override[$key].$field=$value source=$source")
+        return true
+    }
+
+    /**
+     * 按目标主机地址把设备级记忆落到内存开关上，并 emit。
+     *
+     * **原生必须能独立生效**：连上新主机时自己查表，不能等 Dart 侧下发 ——
+     * App 冷启动 / 后台被系统重连时 Dart 可能还没跑起来，等下发就会先带着
+     * 上一台设备（或旧全局值）的 Compat 打一堆废报文出去。
+     *
+     * 查不到条目 = 没记忆 → legacy=false（Std）安全默认。
+     */
+    private fun applyHostOverride(address: String?) {
+        val entry = if (address.isNullOrBlank()) null else readOverride(address)
+        if (entry != null && entry.has("legacy")) {
+            legacyHost = entry.optBoolean("legacy", false)
+            legacySource = if (entry.optString("source", kSourceAuto) == kSourceManual) {
+                kSourceManual
+            } else {
+                kSourceAuto
+            }
+        } else {
+            // 没记忆 → Std。绝不复用上一个主机 / 旧全局的值（串味 bug 的根源）。
+            legacyHost = false
+            legacySource = kSourceAuto
+        }
+        Log.d(TAG, "applyHostOverride ${address ?: "-"} legacy=$legacyHost source=$legacySource")
+        emit()
+    }
+
+    /**
+     * 当前「选中的」主机地址，没有则为空串。
+     *
+     * ⚠️ 口径（刻意这么定，不是漏了）：这里的「未选中主机」= **从未连过任何设备**
+     * （host 为 null），而不是「刚刚断开」。[STATE_DISCONNECTED] 与
+     * [onVirtualCableUnplug] 都**不**清 host，`connect()` 也在拿到 ok 之前就先
+     * `host = dev`（见 [connect]），所以断开之后本函数仍返回上一台设备的地址。
+     *
+     * 为什么保留：断开后顶栏仍显示那台设备的名字，此时用户点 Compat，意图明确
+     * 就是「针对这台设备」，落表到它名下是正确的归属；如果断开就清 host，emit 的
+     * `device` / `address` 会立刻变空，顶栏退化成「未连接设备」，用户反而失去
+     * 上下文，也没法对着「刚才那台」改设置。
+     *
+     * 这与「不得把改动错记到别的设备头上」的约束不冲突：能走到这里的地址只有
+     * 「刚连过 / 正在连」的那一台，不存在拿 A 的地址去改 B 的路径；真正危险的是
+     * 「完全没地址却随便挑一个」（早期版本的空地址写表），那条路径仍然被
+     * [setLegacy] 的 `address.isBlank()` 分支挡住，只改内存不落表。
+     */
+    private fun currentAddress(): String = host?.address ?: ""
+
+    /**
+     * 旧全局 key `legacy_host` 的处置：**直接丢弃，不迁移**。
+     *
+     * 理由（刻意这么定，不是漏了）：旧 key 是「全局单布尔」，不带任何设备归属
+     * 信息。把它迁移到某台设备名下等于凭空指定了一台机器，会把这个 bug 本身
+     * （坚果上开了 Compat → Windows PC 也带着 Compat → PC 上一个字都打不出来）
+     * 原样搬进新表。「不迁移」的代价只是第一台设备连上后要重新点一次 Compat，
+     * 风险远小于串味。
+     */
+    private fun migrateLegacyGlobalFlag() {
+        if (!prefs.contains("legacy_host")) return
+        val old = prefs.getBoolean("legacy_host", false)
+        prefs.edit().remove("legacy_host").apply()
+        Log.d(TAG, "丢弃旧全局 legacy_host=$old（不迁移，理由见 migrateLegacyGlobalFlag）")
+    }
+
+    /**
+     * 旧主机兼容开关：写**当前已连接主机**的条目，来源记 [source]。
+     *
+     * 没连主机时没有可归属的地址 —— 只改内存态并记日志，绝不往表里写：
+     * 随便写一个地址会把这次改动错记到别的设备头上（另一条串味路径）。
+     * Dart 侧对这个场景会给出「仅本次生效」的提示，两边语义一致。
+     */
+    private fun setLegacy(on: Boolean, source: String, result: MethodChannel.Result) {
+        legacyHost = on
+        legacySource = if (source == kSourceManual) kSourceManual else kSourceAuto
+        val address = currentAddress()
+        if (address.isBlank()) {
+            Log.d(TAG, "setLegacy=$on source=$legacySource 无已连接主机，仅本次生效，不落表")
+        } else {
+            writeOverride(address, "legacy", on, legacySource)
+        }
+        emit()
+        result.success(on)
+    }
+
+    /**
+     * 清除一台设备的手动设置（B4）：删条目；当前主机若是它就同步复位成 Std
+     * 并 emit（Dart 侧随后按档案重新匹配 —— 有档案回到档案值，没档案就是 Std）。
+     * 返回是否真的删掉了条目。
+     */
+    private fun clearOverride(address: String): Boolean {
+        val key = canonicalAddress(address)
+        if (key.isEmpty()) return false
+        val all = loadOverrides()
+        val found = findOverrideKey(all, key)
+        val isCurrent = key == canonicalAddress(currentAddress())
+        if (found == null) {
+            Log.d(TAG, "clearOverride $key 无条目")
+            if (isCurrent) applyHostOverride(key) else emit()
+            return false
+        }
+        all.remove(found)
+        saveOverrides(all)
+        Log.d(TAG, "clearOverride $key 已删除")
+        if (isCurrent) applyHostOverride(key) else emit()
+        return true
+    }
+
+    /** 写单个字段（Dart 侧手动改 nav / dpad 时用），来源固定 manual。 */
+    private fun setOverrideField(address: String, field: String, value: String): Boolean {
+        if (canonicalAddress(address).isEmpty()) return false
+        return when (field) {
+            // 只认 true / false（trim + 忽略大小写）。其它值一律拒绝、不写表 ——
+            // 之前把任何非 "true" 都写成 false，等于「传个空串就记住了 Std」，
+            // 上游传参错误会被悄悄固化成用户设置。返回 false 让调用方知道没记。
+            "legacy" -> when (value.trim().lowercase(Locale.US)) {
+                "true" -> writeOverride(address, "legacy", true, kSourceManual)
+                "false" -> writeOverride(address, "legacy", false, kSourceManual)
+                else -> {
+                    Log.w(TAG, "setOverrideField legacy 拒绝非法值 '$value'（只接受 true/false）")
+                    false
+                }
+            }
+            "nav", "dpad" -> if (value.isBlank()) false
+            else writeOverride(address, field, value.trim(), kSourceManual)
+            else -> {
+                Log.w(TAG, "setOverrideField 未知字段 '$field'")
+                false
+            }
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun emit(message: String? = null) {
         mainHandler.post {
@@ -601,10 +848,14 @@ class BluetoothHidController(
                 mapOf(
                     "state" to stateName,
                     "device" to (host?.name ?: ""),
+                    // 设备级记忆的主键：Dart 侧要靠它知道「这次改动属于哪台」。
+                    "address" to (host?.address ?: ""),
                     "caps" to caps,
                     "num" to num,
                     "scroll" to scroll,
                     "legacy" to legacyHost,
+                    // 兼容开关的来历：manual = 用户手动改过 / auto = 档案或默认。
+                    "legacySource" to legacySource,
                     "message" to (message ?: ""),
                 ),
             )
@@ -625,6 +876,10 @@ class BluetoothHidController(
         binding = false
         // 会话结束，别把上一台主机的 LED 状态留给下一次 start。
         resetLeds()
+        // 同理，Compat 也不该跨会话残留：下次连上谁由那台设备的记忆说了算，
+        // 没连上时按安全默认 Std。
+        legacyHost = false
+        legacySource = kSourceAuto
         stateName = "idle"
     }
 
@@ -638,5 +893,14 @@ class BluetoothHidController(
 
         /** 旧主机（combo 描述符）眼里的键盘 Report ID。 */
         const val kReportLegacyKeyboardId = 2
+
+        /** 设备级配置记忆表：整张表一个 JSON key（便于「清除全部」）。 */
+        const val kOverridesKey = "device_overrides"
+
+        /** 记忆来源：机型档案匹配 / 安全默认。 */
+        const val kSourceAuto = "auto"
+
+        /** 记忆来源：用户手动改过（优先级高于档案）。 */
+        const val kSourceManual = "manual"
     }
 }
