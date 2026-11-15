@@ -1,7 +1,10 @@
-# 报告索引 · 蓝牙 HID 跨机型取证（2026-11-13 ~ 11-14）
+# 报告索引 · 蓝牙 HID 跨机型取证（2026-11-13 ~ 11-14，2026-11-15 补充）
 
 本目录是「手机当电视/投影蓝牙键盘」这条线的全部取证记录。所有结论都来自设备侧 adb 只读实测
 （`getevent -lt` / `dumpsys` / `input keyevent` 帧差比对），没有一条是照抄开源实现的推测。
+
+> 各报告正文按当时时间线保留、不回改；**11-15 坚果投影复测修正的结论**统一写在下方
+> 「三句话读懂全部」第 2、3 条。当前进度与后续计划见 [`docs/ROADMAP.md`](../docs/ROADMAP.md)。
 
 | 文档 | 内容 |
 |---|---|
@@ -13,20 +16,24 @@
 | [探针报告-华为KANT-350C](huawei_KANT-350C.md) | 华为电视的对照样本（也是唯一一台触控板有反馈的机型） |
 | [逆向报告-小米蓝牙飞鼠](xiaomi_airmouse_reverse.md) | 闭源小米遥控服务与 BT Remote App 的逆向分析，以及对照实验 |
 | [逆向报告-坚果蓝牙遥控器(superli)](bt_rc_app_compare.md) | 坚果 H70 上闭源「蓝牙遥控器」App 的 HID 能力取证，与我们技术路线的逐项差异 |
-| [排障手册（v1.29）](../docs/BT_HID_TROUBLESHOOTING.md) | **踩坑总表**：三层取证方法、描述符缓存的写回机制、UI/adb 各类坑、一键验收脚本、调试痕迹还原清单 |
+| [排障手册（四集合 229B）](../docs/BT_HID_TROUBLESHOOTING.md) | **踩坑总表**：三层取证方法、描述符缓存的写回机制与「缓存为空会重走 SDP」的正向补充、UI/adb 各类坑、一键验收脚本、调试痕迹还原清单 |
 
 ## 三句话读懂全部
 
 1. **键码不是猜的**：同一套 `NavScheme` 在华为 KANT-350C（Android 5.1）和小米 MiTV2-49（Android 4.3）
    上逐键实测同构；坚果 H70（Android 5.1.1）的差异不在键码，而在 HID 描述符缓存。
-2. **唯一真坑是描述符缓存**：主机配对时把对端 SDP 的 `HidDescriptor` 写进
-   `/data/misc/bluedroid/bt_config.xml`，此后永不重做 SDP —— 改包不生效、光标不出现、滑动冒 `KEY_F/Y/M/J`，
-   全是这一个原因。用户侧等价解法：主机「忘记此设备」后重新配对。
-3. **技术路线**：经典蓝牙 HID Device（`BluetoothHidDevice.registerApp`），同时注册
-   Keyboard(Report 1) + Consumer(Report 2) + Mouse(Report 3) 三个集合 —— 「按键全中」和
-   「返回/主页/音量」在所有接受第三方 HID 的主机上成立；「真指针」只在宿主肯给 HID 建鼠标
-   输入设备的机型上成立，小米 MiTV2-49 不给，闭源 App 同样失败。
-   superli 缺 Consumer、小米飞鼠缺 Mouse、Bluke 四集合被整包拒收。
+2. **描述符缓存是有条件的**（2026-11-15 修正）：主机配对时把对端 SDP 的 `HidDescriptor` 写进
+   `/data/misc/bluedroid/bt_config.xml`；**只要设备块里还缓存着 `Hid*` 字段**，此后重连不再走 SDP
+   —— 改包不生效、光标不出现、滑动冒 `KEY_F/Y/M/J`，全是这一个原因。用户侧解法：主机「忘记此设备」后重新配对。
+   **正向补充**：若宿主开机后该设备块里**没有** `Hid*` 字段，重连会**自动重走 SDP** 并写入当前描述符
+   （坚果投影实测 229B / `HidSubClass=0x40`，`hidraw` 实读 229B，`Handlers=sysrq kbd mouse0 event10`），
+   不必手工改文件，也不必靠忘记设备绕过缓存。证据与快照见 `HANDOFF_2026-11-15.md` 第九节、
+   排障手册 3.2.3 节。
+3. **技术路线**：经典蓝牙 HID Device（`BluetoothHidDevice.registerApp`）。11-14 取证时是
+   Keyboard(1) + Consumer(2) + Mouse(3) **三集合 144B**；**当前（v1.29.2）是四集合 229B**，
+   多了 Gamepad(4)。「按键全中」与「返回/主页/音量」在接受第三方 HID 的主机上成立；
+   「真指针」只在宿主肯给 HID 建鼠标输入设备的机型上成立，小米 MiTV2-49 不给，闭源 App 同样失败。
+   superli 缺 Consumer、小米飞鼠缺 Mouse、Bluke 四集合被整包拒收 —— 这些是当时的对照结论。
 
 ## 范围（2026-11-14 定稿）
 

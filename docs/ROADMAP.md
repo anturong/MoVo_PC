@@ -1,13 +1,31 @@
-# 路线图
+# 路线图 · 当前进度与后续计划
 
-> 最后更新：2026-11-15
+> 最后更新：2026-11-15（v1.29.2 收尾后）
 
-本文件记录**已规划但未实现**的工作。已完成的能力见 [USER_GUIDE.md](USER_GUIDE.md)，
-历史演进见 [BT_KEYBOARD_NOTES.md](../BT_KEYBOARD_NOTES.md)。
+本文件记录**当前进度与后续计划**：已闭环的能力只留结论、证据指针与遗留缺口，
+未开工的部分保留设计要点与验收标准。面向使用者的说明见 [USER_GUIDE.md](USER_GUIDE.md)，
+实现演进见 [BT_KEYBOARD_NOTES.md](../BT_KEYBOARD_NOTES.md)，
+当日过程与取证见 [HANDOFF_2026-11-15.md](../HANDOFF_2026-11-15.md)。
+
+## 当前进度总览
+
+| 项 | 状态 |
+|---|---|
+| 发布版本 | `1.29.2+2037`；Release 资产 `MoVoPC-1.29.2-arm64.apk` + `MoVoPC-1.29.2-arm64.encrypted.rar`（同一 APK 的加密分发包） |
+| 验证基线 | `flutter analyze` No issues found / `flutter test` **181 条全绿**（18 个 suite）/ 真机 PHW110 装机验证 |
+| 计划 2 设备级配置记忆 | ✅ v1.29.1 已发版，PC 真机验收通过（下文只留结论） |
+| 计划 3 两块地基 | ✅ v1.29.1 `device_overrides` + v1.29.2 机型档案内置 |
+| **下一步（优先）** | **计划 3 主体**：N1 拆 `bt_name` 别名并加词边界 → N2 宿主能力表与每键兜底顺序 |
+| 之后 | 计划 1 Windows XInput / ViGEmBus 桥接（选型设计已备好，未开工） |
+| 真机遗留 | 见文末「待补测（真机，统一清单）」10 项，均不阻塞开发 |
+| PC 端 | 未改动，仍 v1.27.0 安装包 |
 
 ---
 
 # 重点计划 1：Windows XInput 兼容（ViGEmBus 桥接）
+
+> **状态（2026-11-15）**：未开工，排在计划 3 之后。以下是选型设计与验收标准，尚未实施；
+> ViGEmBus 的停更状态实施前需重新核实，不要把本节当作已验证的结论。
 
 ## 为什么需要
 
@@ -102,47 +120,25 @@ XInput 是 Windows 游戏事实上的手柄标准。用户拿手机当 PC 手柄
 
 # 计划 2：设备级配置记忆 ✅ 已实现并随 v1.29.1 发版（2026-11-15）
 
-> **实现状态**：B1–B5 全部落地，版本号 `1.29.1+2036`。核心验收点已在 `DESKTOP-RECSLPS`
-> 真机通过：`applyHostOverride 00:1A:7D:DA:71:11 legacy=false source=auto`，顶栏 `Std·自动`，
-> 换主机不再串味。坚果投影也已实测接入：重连重走 SDP，缓存写入 229B 四集合描述符，
-> `Handlers=sysrq kbd mouse0 event10` 键鼠同机；切回 PC 后 `Std·自动`、三灯全灭、
-> 40 条标准键盘报文无 `(compat)`。字节级佐证因 logcat 被清有缺口，详见交班记录第九节。
-> 仍待补：冷启动重连、升级迁移、B5 主动点亮三灯、坚果保持 Compat 时切 PC。
->
-> - `legacy_host` 改为按蓝牙地址存于 SharedPreferences 单 key `device_overrides`
->   （JSON `{ "AA:BB:..": { legacy, nav, dpad, source } }`）
-> - 原生在 **三条路径**自主恢复该设备的配置：`connect()` 成功、`onAppStatusChanged`（主机挂上来）、
->   `onConnectionStateChanged(CONNECTED)`——不依赖 Dart 主动下发，冷启动 / 后台重连同样正确
-> - Dart 侧修正 `getOverrides()` 恢复 nav / dpad；顶栏 chip 显示 `Std·自动 / Compat·手动`
-> - 长按 chip 可「清除本机手动设置 / 恢复自动」（回落档案值，无档案则 Std）
-> - 旧全局 key `legacy_host` **主动丢弃不迁移**（无法判断归属，迁移等于把串味 bug 搬进新表）
-> - B5：`connect()` 成功分支补 `resetLeds()`，换主机不再残留上一台的灯
-> - 测试：**152 条全绿**（基线 70 + 本轮新增 82），`flutter analyze` 干净；加上第八节的鼠标键修复后当前为 **156 条**
->
-> **尚未验证**：整包 APK 构建（本机沙箱把 `wsl.exe` 列入程序黑名单，flutter 工具链起不来）、
-> 真机回归（见 `HANDOFF_2026-11-15.md` 第七节的验收清单）。
+> 本计划已闭环，**本节只留结论与设计决策**。实施前的设计稿（三个症状 /
+> B1–B5 改动清单 / 存储依据）已清理，过程见 `HANDOFF_2026-11-15.md` 第七节。
 
-## 要解决的三个症状
+- `legacy_host` 全局布尔改为按蓝牙 MAC 存 `device_overrides`
+  （JSON `{ "AA:BB:..": { legacy, nav, dpad, source } }`），`source` = `auto` / `manual`；
+  旧全局 key **主动丢弃不迁移**（无法判断归属，迁移等于把串味 bug 搬进新表）
+- 原生在三条路径自主恢复：`connect()` 成功、`onAppStatusChanged`、
+  `onConnectionStateChanged(CONNECTED)` —— 不依赖 Dart 下发，冷启动 / 后台重连同样正确
+- 顶栏 chip 显示 `Std·自动 / Compat·手动`；长按可「清除本机手动设置 / 恢复自动」
+- B5：`connect()` 成功分支补 `resetLeds()`，换主机不残留上一台的灯
+- 真机（`DESKTOP-RECSLPS` / `00:1A:7D:DA:71:11`）：
+  `applyHostOverride … legacy=false source=auto`、`Std·自动`、40 条 `id=1 len=8` 无 `(compat)`；
+  坚果投影重连重走 SDP 写入 229B、`Handlers=sysrq kbd mouse0 event10` 键鼠同机
+- **整包 APK 构建与真机回归均已完成**：当天曾因 `wsl.exe` 黑名单受阻，
+  已由 `tools/build_apk.sh` 改走 `flutter.bat` 解决，v1.29.1 / v1.29.2 均已出包并发 Release
+  （交班第九、十节）。收尾基线：`flutter analyze` 干净、**181 条全绿**
 
-1. **`legacy_host` 跨设备污染**：该开关是全局存储（`BluetoothHidController.kt:99` 的 `prefs`），给坚果 H70 开过 `Compat` 后，换到 Windows 也带着。而 Compat 模式下键盘报文会改成 2 字节塞进 `id=2`，在标准主机上**打不出字**（实测日志 `sendReport id=2 len=2 00 39 (compat)`）
-2. **同品牌不同型号无法各记各的**：坚果 M4（与通用逻辑兼容）和 G9（需要 Compat）必须共用一个全局开关，来回切换要手动改
-3. **看不出当前是自动匹配还是手动设的**
-
-## 改动清单
-
-| # | 内容 |
-|---|---|
-| B1 | `legacy_host` 改为按蓝牙地址存储，默认 Std |
-| B2 | 新增设备级 override 表：`{ "AA:BB:..": { nav, legacy, dpad, source } }`，`source` 为 `auto` / `manual` |
-| B3 | 顶栏 chip 显示来源（手动改过加标记），自动时保持原样 |
-| B4 | 长按 chip 弹面板，提供「清除本机手动设置 / 恢复自动」 |
-| B5 | 顺带：`connect()` 切新主机时补 `resetLeds()` |
-
-## 依据
-
-- 经典蓝牙 MAC 不随机化，作为主键稳定（BLE 会随机化，但本项目只走经典 HID）
-- 手动切换后立即落盘，避免下次连接丢配置
-- 存储用一个 JSON key 存全部设备，便于「清除全部」
+**遗留缺口**（字节级佐证，见文末统一清单）：坚果保持 Compat 时切 PC、冷启动后台重连、
+B5 主动点亮三灯后换主机、升级迁移。
 
 ---
 
@@ -156,6 +152,18 @@ XInput 是 Windows 游戏事实上的手柄标准。用户拿手机当 PC 手柄
 > **状态（2026-11-15）**：主体未开工，但两块地基已随发版落地 —— v1.29.1 的设备级
 > override 表（按 MAC 逐台积累），v1.29.2 的机型档案随包内置（assets + 运行时合并）。
 > 能力表将来可直接沿用同一个「随包发布 + 按设备覆盖」的容器，不必另起炉灶。
+
+## 下一步（按顺序，当前有效）
+
+| # | 事项 | 为什么现在做 / 判据 |
+|---|---|---|
+| **N1** | 档案 `bt_name` 拆 `model_aliases`（参与自动匹配）/ `brand_aliases`（仅提示，不套参数）；型号类别名加**词边界** | v1.29.2 的 `name.contains(alias)` 只是过渡实现：`H70` 会误命中 `OPPO H700`，最短别名「坚果」2 字符也有风险。补单测覆盖 `H70` / `H700` / `H7` / 中文前缀名「卧室的坚果投影」/ PC 负例 |
+| **N2** | 宿主能力表 + 每键兜底顺序 | 按下节结构替换 3 套 `NavScheme` 硬编码；沿用 `device_overrides` 的「随包内置 + 按设备覆盖」容器，未知设备走保守安全默认；改动面涉及 `hid_codes.dart` / `device_profile.dart` / 渲染层 |
+| **N3** | 逐台补 `getevent -i` 位图 + `getevent -lt` 抓包 | **长期累积，不是开工门槛**；每补一台加一条、随时可发版，没有「等数据齐」的分支 |
+| **N4** | 真机补测收口 | 按文末「待补测（真机，统一清单）」逐项划掉，优先需要开投影的第 1、4、5 项 |
+| **N5** | 非阻塞整洁项 | `saveAll()` 私有化、`_profileKey` 转义（brand/model 含 `::` 会碰撞）—— 与 N1/N2 一起改，不单独发版 |
+
+> 计划 1（XInput 桥接）排在计划 3 之后；两者代码基本不重叠，可并行但不建议同时开工。
 
 ## 需要的能力表结构
 
@@ -189,24 +197,37 @@ keys:                # 每个界面键的兜底顺序
    「随包内置 + 用户层覆盖」这条发布链路可用，能力表沿用即可
 3. **改动面大**：从「3 套枚举」改成「能力表 + 每键兜底顺序」，涉及 `hid_codes.dart`、`device_profile.dart`、渲染层
 
-## 顺带修复
+## 已落地的地基（v1.29.2）
 
-- 档案 `bt_name` 拆成 `model_aliases`（参与自动匹配）/ `brand_aliases`（仅用于提示，不套参数）
-  —— **仍待计划 3 主体**
-- ✅ **v1.29.2 已做**：`matchesDeviceName` 改为别名子串匹配并删掉反向 `startsWith`
-  （`H7` 不再误命中 `H70`，「卧室的坚果投影」能命中坚果档案）。
-  这是**过渡实现**，拆分字段时记得给型号类别名加词边界：`H70` 目前会误命中 `OPPO H700`
-- ✅ **v1.29.2 已做**：`profiles/华为-KANT-350C.md` / `坚果-H70.md` 随 APK 内置发布，
-  `loadAll()` 运行时叠加、内置档不写回 prefs，真机设置页显示「已加载 2 份机型档案」
+- ✅ `profiles/华为-KANT-350C.md` / `坚果-H70.md` 随 APK 内置发布，`loadAll()` 运行时叠加、
+  内置档不写回 prefs；真机设置页显示「已加载 2 份机型档案」
+- ✅ `matchesDeviceName` 改为别名子串匹配、删掉反向 `startsWith`（`H7` 不再误命中 `H70`，
+  「卧室的坚果投影」能命中坚果档案）—— **过渡实现**，遗留 `H70` 误命中 `OPPO H700`，由 N1 收口
+- ✅ QA 的 `QA-N` 已改造为不依赖 `saveAll()` 可见性的 B2 不变量（反复写入循环不许把内置档落盘），
+  因此 N5 收口私有化**无测试阻塞**
 
-### 移交计划 3 的非阻塞优化（v1.29.2 QA 提出，本轮未实施）
+---
 
-| 项 | 说明 |
-|---|---|
-| `saveAll()` 仍是 public | 实仓唯一调用点是 `importFromText()`，当前无 bug；但加「编辑/删除档案」时若误传 `loadAll()` 合并结果，会把内置档固化进 prefs。`QA-N` 已改造为**不依赖该 API 可见性**的 B2 不变量（反复写入循环不许把内置档落盘），**收口无测试阻塞**；仍留到计划 3 一并处理 |
-| `_profileKey` 裸拼 `brand::model` | brand/model 含 `::` 会碰撞（真实档案不含），可换转义或 record |
-| 子串匹配的词边界 | 最短别名「坚果」2 字符；型号类别名（如 `H70`）需禁止后面紧跟字母/数字 |
-| 真机正例匹配 | 需开坚果投影：连「卧室的坚果投影」应弹 toast「已套用机型档案：坚果-H70」；连 PC 应为负例 |
+# 待补测（真机，统一清单）
+
+> 交班第九、十节的两份「仍待补测」已合并去重为这 10 项。**均为发布后补测，不阻塞后续开发**；
+> 做一台划一台，需要开投影的第 1、4、5 项尽量一次开机跑完。
+
+| # | 项 | 归属 | 前置 |
+|---|---|---|---|
+| 1 | 连「卧室的坚果投影」应弹「已套用机型档案：坚果-H70」；连「主卧的智慧屏」命中华为档；连 PC 为负例 | v1.29.2 正例匹配 | 开坚果投影 |
+| 2 | `OPPO H700` 不应命中 `H70`（N1 加词边界后回归） | v1.29.2 子串误命中 | N1 |
+| 3 | 改一份内置 md 重新出包、覆盖安装，确认新档案生效且 prefs 里不落内置内容 | v1.29.2 升级换内置档 | 出包即可，无需 root |
+| 4 | 坚果保持 `Compat·手动` **不清除**时切 PC，应仍 `Std·自动`、无 `(compat)` | B1/B2 串味强场景 | 开投影 |
+| 5 | 坚果切 Compat → 断开重连仍 `Compat·手动`；B4 长按清除回落 `Std·自动`（要字节级日志） | B1/B4 | 开投影 |
+| 6 | 方向键模式下左/中/右键仍发 `ok` / `home` / `back`，不夹带鼠标键位 | 触控板三键退化 | 任一主机 |
+| 7 | 冷启动 / 后台重连：`applyHostOverride` 在任何 Dart 下发之前；`_maybeApplyProfile` 不阻塞 UI（真机计时） | B 批次 / v1.29.2 | USB adb |
+| 8 | 连 A 点亮 CAPS/SCR → 断开或直连 B，三灯立刻全灭 | B5 | 两台主机 |
+| 9 | 旧版留过 `legacy_host=true` → 装新版 → 该 key 消失、`device_overrides` 初始为空 | 升级迁移 | 需读 `shared_prefs`（root 或 debug 包） |
+| 10 | 手柄轴/按键映射在 `joy.cpl` 里逐个核对（目前只确认过枚举成功） | 四集合 | PC |
+
+> **取证纪律**：先约定「谁都不清 logcat」，每做完一小段立刻 `logcat -d` 读走；
+> 状态类结论优先看 UI / 宿主缓存 / input 枚举（见交班第九节「logcat 被清的教训」）。
 
 ---
 

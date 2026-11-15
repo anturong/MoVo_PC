@@ -24,7 +24,7 @@ MoVo 里打包了**互不依赖的两套东西**，请分开理解：
 
 > 📖 **第一次用蓝牙键盘？先看 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)** —— 三个面板怎么切、Windows 必须勾选 HID 服务、三颗灯是什么意思、`Std`/`Compat` 该用哪个，都写在那里。
 
-- **蓝牙键盘模式（软件 B）**：手机注册成经典蓝牙 HID 键盘，给电视发方向键 / 确认 / 返回 / 输入 / 音量、触控板指针与游戏手柄报文。SDP 注册**四个顶层集合、共 229B**：Keyboard(Report 1, 8B) / Consumer(2) / Mouse(3) / Gamepad(4, 14B)，即 `65+25+54+85=229`。**已配对过的宿主升级后必须删除配对重连**，否则主机沿用缓存的旧 SDP 描述符，新增集合不生效（见 [BT_HID_TROUBLESHOOTING.md](docs/BT_HID_TROUBLESHOOTING.md) 3.1 / 3.2.1 节）。入口 `openBtKeyboard(context)` / 路由 `/bt`；键盘皮肤（8 套内置预设 + 自定义配色）在顶栏主题 chip 或「设置 > 键盘外观」切换。详见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)
+- **蓝牙键盘模式（软件 B）**：手机注册成经典蓝牙 HID 键盘，给电视发方向键 / 确认 / 返回 / 输入 / 音量、触控板指针与游戏手柄报文。SDP 注册**四个顶层集合、共 229B**：Keyboard(Report 1, 8B) / Consumer(2) / Mouse(3) / Gamepad(4, 14B)，即 `65+25+54+85=229`。**已配对过、且缓存里仍是旧描述符的宿主需删除配对重连**，否则主机沿用缓存的旧 SDP 描述符，新增集合不生效；若宿主缓存为空，重连会自动重走 SDP（2026-11-15 坚果投影实测，见 [BT_HID_TROUBLESHOOTING.md](docs/BT_HID_TROUBLESHOOTING.md) 3.1 / 3.2.1 / 3.2.3 节）。入口 `openBtKeyboard(context)` / 路由 `/bt`；键盘皮肤（8 套内置预设 + 自定义配色）在顶栏主题 chip 或「设置 > 键盘外观」切换。详见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)
 - **文字转发**（默认模式）：手机上打字（含语音转文字），停顿自动发送，文字直接粘贴进电脑光标处
 - **电脑剪贴板同步**（设置页开关）：电脑上复制的内容自动推送到手机并写入手机剪贴板，液晶屏确认显示；点历史记录一键复制
 - **麦克风模式**（设置页开关）：手机变身为电脑的无线麦克风，44.1kHz PCM 流 + DeepFilterNet3 AI 降噪；声音送入 VB-CABLE 虚拟声卡，可直接被录音/会议软件当作麦克风使用（也可本机扬声器监听）
@@ -73,6 +73,8 @@ adb shell cat /system/usr/keylayout/Generic.kl                            # keyc
 见 [Releases](https://github.com/anturong/MoVo_PC/releases)：Windows 安装版 / 免安装绿色版 / Android arm64 APK。
 
 Android 最新为 **v1.29.2**（`MoVoPC-1.29.2-arm64.apk`，包名 `com.movo.input`，minSdk 26）。
+同一 Release 另附 `MoVoPC-1.29.2-arm64.encrypted.rar`，内容就是上面这个 APK 的加密压缩包
+（仅用于分发，密码不随仓库或文档提供）。
 从 v1.28 覆盖安装若提示签名不一致，先卸载旧包再装（旧包的本地记录会清空）。
 
 > 麦克风模式需要 [VB-CABLE 虚拟声卡](https://vb-audio.com/Cable/)（第三方驱动，未随安装包分发）。
@@ -111,8 +113,12 @@ pyinstaller --name "MoVo PC" --icon app_new.ico --windowed \
 ## 手机端构建
 
 ```bash
-flutter build apk --release
+/usr/bin/bash tools/build_apk.sh release
 ```
+
+> 本机 Git Bash 的 `flutter` 包装脚本会拉起被安全策略拦掉的 `wsl.exe`，直接
+> `flutter build apk` 会失败；脚本内部走 `/d/tools/flutter329/bin/flutter.bat` + JDK 17。
+> 注意 `C:\Windows\System32` 在 PATH 里时，必须用绝对路径调 `bash`（详见交班第九、十节）。
 
 字体（江城圆体）已随 `assets/fonts/` 附带，克隆即编。
 
@@ -133,11 +139,11 @@ flutter build apk --release
 | 文档 | 内容 |
 |---|---|
 | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | **使用指南（面向使用者）**：四个通道分别是什么、三个面板怎么切、Android TV / Windows 两条连接路径、Windows 必须手动勾选 HID 服务、顶栏控件对照、三颗灯的语义、`Std`/`Compat` 差异、常见问题速查 |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | **路线图**：重点计划（Windows XInput 兼容 / ViGEmBus 桥接）、设备级配置记忆、宿主能力表（三合一码表）、待评估项 |
-| [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B/229B）的成因与修法、Windows 服务未启用与 SDP 缓存两个不同的坑、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
-| [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南：换机器从零出 APK 与 PC 安装包（版本锁定 / 命令 / 验收 / 可复现边界） |
-| [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) | **最新交班**：四集合在 Windows PC 上的完整验收、三个真 bug（键帽少边 / 摇杆拖不动 / 断连三灯）、五个踩坑记录、现存问题清单、下一轮四个优先级与环境速查 |
-| [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 收工交班：本次修订说明、现存问题清单、下一轮工作重点与环境速查 |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | **当前进度与后续计划**（最新）：进度总览、计划 2 已闭环结论、计划 3 下一步 N1–N5、XInput 桥接设计、真机待补测统一清单、待评估项 |
+| [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B/229B）的成因、修法与「缓存为空自动重走 SDP」正向补充（3.2.3）、Windows 服务未启用与 SDP 缓存两个不同的坑、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
+| [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南（**基准为 11-13 的 1.28.0 r1**，当前出包方式见文首横幅）：版本锁定 / 命令 / 验收 / 可复现边界 |
+| [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) | **最新交班（十节）**：四集合 PC 验收、三个真 bug 与踩坑记录、B1–B5 设备级记忆、触控板三键修复、v1.29.1 / v1.29.2 出包与真机验收、投影缓存闭环、当日优先级落地对照表与环境速查 |
+| [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 11-13 收工交班（**历史快照**，环境路径与待办均已过期）：r1 修订说明与取证记录 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
 | [`pc/DEBUG_NOTES.md`](pc/DEBUG_NOTES.md) | 真实故障排障实录：服务起不来、二维码 IP 错、音频驱动崩溃、降噪失效 |
 

@@ -1,5 +1,16 @@
 # 打包复现指南（Android APK + Windows 安装包）
 
+> ⚠️ **本文的基准产物与工具链是 2026-11-13（v1.28.0 r1）的历史快照，不是当前出包方式。**
+> 当前（**v1.29.2 / 2037**）出包用
+> `/usr/bin/bash tools/build_apk.sh release`（脚本走 `/d/tools/flutter329/bin/flutter.bat`、
+> Flutter **3.29.3** / JDK `D:\tools\jdk17`），产物
+> `build/app/outputs/flutter-apk/app-release.apk`，发布名 `MoVoPC-1.29.2-arm64.apk`；
+> `versionCode` 现在由 `pubspec.yaml` 的 `1.29.2+2037` 直接给出，
+> **不再需要 `--build-number=2028+修订号`**。Git Bash 的 `flutter` 包装脚本会拉起被禁的
+> `wsl.exe`，别直接敲 `flutter build apk`。详见
+> [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) 第五、九、十节。
+> 以下正文保留为「当时如何从零复现」的完整记录，勿按其中的版本号 / 路径操作。
+
 > 目标：在一台干净的 Windows 10/11 上，从本仓库复现出与下面基准产物**功能、版本、结构一致**的包。
 > **先说边界**：SHA256 无法逐位复现（debug 签名 + zip/PyInstaller 内嵌时间戳），验收请按第五节口径，不要对哈希。
 > 本文只写「从零到出包」；每个坑的来龙去脉在 [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) 和 [`BT_KEYBOARD_NOTES.md`](BT_KEYBOARD_NOTES.md)。
