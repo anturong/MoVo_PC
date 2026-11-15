@@ -743,3 +743,8 @@ Guide 键自绘图形、手柄逐台真机回归。
 - 证据链（同日 logcat + 电视 dumpsys）：两个方向均观测到 `connect <宿主MAC> … ok=true` + `applyHostOverride <MAC> source=auto` + 电视侧 `dumpsys input` OPPO 枚举随切换出现/消失；PC 端 `HID Keyboard Device` 在线 + 记事本打字、触控板用户确认正常。
 - 前提条件（一次性，已实测）：Windows 类宿主首次使用需在 PC 侧完成一次配对；宿主端配对记录被清理后（孤儿记录）需重新添加一次。此后进「点一下就切」的正常池子。
 - 遗留监控项：PC→TV 回切后电视侧 getevent 打字取证未单独留档（用户确认无问题），下次顺路补一条 getevent 记录即可。
+
+### 补记 · 2026-11-16 06:51（重启后双切 + 日志异常观察）
+
+- 重启手机后用户双切 TV⇄PC：**打字/触控确认正常**（PC 端 `HID Keyboard Device` 在线，App 顶栏绿点 DESKTOP-DFJFUU4）。
+- ⚠️ 异常观察：App 进程存活、UI 显示已连接、功能正常，但 `logcat -d -b all -s MoVoHid` **0 行**（重启后全程）。疑似 ColorOS 重启后抑制应用 debug 日志输出（系统层日志正常）。**不影响功能**，下次复现时先用 `adb shell run-as` 或 debug 包核对，暂不排查。
