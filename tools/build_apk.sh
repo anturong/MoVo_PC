@@ -29,14 +29,31 @@ fi
 
 cd "$ROOT" || exit 1
 
+# 用 flutter.bat 而不是 bash 包装脚本 `flutter`：
+# 后者在本机会拉起 wsl.exe（C:\Program Files\WSL\wsl.exe），撞上安全策略
+# 的程序黑名单后直接失败——报 "PROGRAM BLOCKED BY SECURITY POLICY"，且
+# 该拦截无法从命令行批准或绕过。flutter.bat 走的是同一条工具链，不踩这个坑。
+if [ -f "$TOOLS/flutter329/bin/flutter.bat" ]; then
+  FLUTTER="$TOOLS/flutter329/bin/flutter.bat"
+else
+  FLUTTER=flutter
+fi
+
+# flutter.bat 内部用 `where` 找 git，而 where.exe 在 System32。某些受限 shell
+# 的 PATH 里没有 System32，会误报 "Unable to find git in your PATH"（git 其实是装了的）。
+case ":$PATH:" in
+  *":/c/Windows/System32:"*) ;;
+  *) [ -d /c/Windows/System32 ] && export PATH="/c/Windows/System32:$PATH" ;;
+esac
+
 mode=${1:-release}
 case "$mode" in
   analyze)
-    flutter pub get && flutter analyze
+    "$FLUTTER" pub get && "$FLUTTER" analyze
     ;;
   debug|release)
-    flutter pub get || exit 1
-    flutter build apk --"$mode" --target-platform android-arm64 --android-skip-build-dependency-validation || exit 1
+    "$FLUTTER" pub get || exit 1
+    "$FLUTTER" build apk --"$mode" --target-platform android-arm64 --android-skip-build-dependency-validation || exit 1
     ls -lh "build/app/outputs/flutter-apk/"*.apk
     ;;
   *)

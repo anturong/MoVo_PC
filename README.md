@@ -72,7 +72,7 @@ adb shell cat /system/usr/keylayout/Generic.kl                            # keyc
 
 见 [Releases](https://github.com/anturong/MoVo_PC/releases)：Windows 安装版 / 免安装绿色版 / Android arm64 APK。
 
-Android 最新为 **v1.29.0**（`MoVoPC-1.29-arm64.apk`，包名 `com.movo.input`，minSdk 26）。
+Android 最新为 **v1.29.1**（`MoVoPC-1.29.1-arm64.apk`，包名 `com.movo.input`，minSdk 26）。
 从 v1.28 覆盖安装若提示签名不一致，先卸载旧包再装（旧包的本地记录会清空）。
 
 > 麦克风模式需要 [VB-CABLE 虚拟声卡](https://vb-audio.com/Cable/)（第三方驱动，未随安装包分发）。
@@ -143,7 +143,9 @@ flutter build apk --release
 
 ## 版本
 
-当前 **v1.29.0**（versionCode 2035；手机端蓝牙键盘四集合描述符 229B 落地，键盘 / Consumer / 鼠标 / 手柄四通路，8 套键盘皮肤可切换；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+当前 **v1.29.1**（versionCode 2036；手机端蓝牙键盘四集合描述符 229B 落地，键盘 / Consumer / 鼠标 / 手柄四通路，8 套键盘皮肤可切换；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+
+- **v1.29.1（2026-11-15）**：两处修 bug + 出包实测。**① 触控板三颗按键改发真鼠标键**——之前「左/中/右键」一律走导航键（`ok` / `home` / `back`），PC 上点右键触发「返回」而不是上下文菜单；指针模式现在发 Report 3 的 `0x01 / 0x04 / 0x02`，方向键模式保留老电视的导航退化。**② 设备级配置记忆 B1–B5**——`legacy_host` 由全局布尔改为按蓝牙地址存 `device_overrides`，解决「给坚果开过 Compat 后换到 PC 打不出字」的串味；顶栏 chip 显示 `Std·自动 / Compat·手动`，长按可清除手动设置；换主机补 `resetLeds()`。已在 `DESKTOP-RECSLPS` 上实测：三键报文 `id=3` 的 `01 / 04 / 02` 各带抬起帧，Windows 底层鼠标钩子捕获到 `WM_RBUTTONDOWN/UP`；`applyHostOverride … legacy=false source=auto` 按主机自主生效。测试 156 条全绿。
 
 - **2026-11-15 增量（版本号仍为 v1.29.0）**：描述符由三集合 144B 扩为**四集合 229B**（新增 Generic Desktop / Gamepad，Report 4：19 个按钮 + Hat Switch + 5 根 16 位轴，D-pad 支持 Native / Android / Web 三档，bit18 触摸板按键）；键盘主题系统（8 内置预设 + 自定义配色，shared_preferences 持久化，顶栏 chip 与设置页共用选择器）；键帽「少边」修复（板内 0.16u 虚拟边距 + `Stack` 不裁剪）。**已配对宿主需删除配对重连**。下面带日期的 144B / 三集合条目是当时的历史档案，保留不改。
 
