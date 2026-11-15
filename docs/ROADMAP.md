@@ -227,7 +227,7 @@ keys:                # 每个界面键的兜底顺序
 | 2 | 逐步命令：识别宿主（蓝牙名 / MAC）、`getevent -i` 抓位图、`getevent -lt` 逐键抓包、把 usage 对应到界面键 |
 | 3 | 三合一文件的**完整字段说明 + 一份可照抄的模板**（`keyboard` / `consumer` / `mouse` + `keys` 兜底顺序），逐项解释含义与留空语义 |
 | 4 | 验收判据：怎么算采全、导入后怎么确认生效（输入枚举 / 报文 / UI 显示）、如何区分「宿主缓存旧描述符」与「码表写错」 |
-| 5 | 坑清单：logcat 环形缓冲易失、`#32768` / `GetAsyncKeyState` 假阴性、宿主 SDP 缓存、中文 asset 与两层配置；可链接 [`BT_HID_TROUBLESHOOTING.md`](BT_HID_TROUBLESHOOTING.md) 作为细节 |
+| 5 | 坑清单：logcat 环形缓冲易失、`#32768` / `GetAsyncKeyState` 假阴性、宿主 SDP 缓存、中文 asset 与两层配置；可链接 [`BT_HID_TROUBLESHOOTING.md`](BT_HID_TROUBLESHOOTING.md) 作为细节。**必须含「HID 回连恢复」操作步骤（用户实测踩坑）**：force-stop / 重装 / 重新配对后，宿主不一定会自动回连手机（实测华为：手机 `registerApp accepted=true`、宿主侧状态停在 0）→ 依次给三招：① 宿主蓝牙关闭再开启（`svc bluetooth disable/enable`，原装遥控器会先回连）；② 仍不连则两端删除配对重新配对（手机蓝牙里删宿主后，**宿主侧也要删**，否则键不匹配永远连不上）；③ 配对时手机保持 MoVo 蓝牙键盘页在前台（显示「已注册，等待主机连接」） |
 
 **验收标准**：拿一台仓库里没有的设备，只靠这份文档 + 任意 AI，从零采集到成功适配，
 期间**未修改仓库任何代码**。文档是 N3「逐台累积」的对外接口——能力表按设备增量生长，
