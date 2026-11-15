@@ -1825,11 +1825,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             height: 34 * s,
             child: Row(
               children: <Widget>[
-                _padButton('左键', 'ok', s),
+                _padButton('左键', kMouseLeft, 'ok', s),
                 SizedBox(width: 6 * s),
-                _padButton('中键', 'home', s),
+                _padButton('中键', kMouseMiddle, 'home', s),
                 SizedBox(width: 6 * s),
-                _padButton('右键', 'back', s),
+                _padButton('右键', kMouseRight, 'back', s),
               ],
             ),
           ),
@@ -1900,25 +1900,55 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     );
   }
 
-  Widget _padButton(String label, String role, double s) => Expanded(
-    child: GestureDetector(
-      onTap: () {
-        KeySound.tap();
-        _tapNav(role);
-      },
-      child: Container(
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: _chipBg,
-          borderRadius: BorderRadius.circular(5 * s),
+  /// 触控板上方三个按键（左 / 中 / 右）。
+  ///
+  /// **指针模式下这三个是真鼠标按键**：发 Report 3 的按键位
+  /// （0x01 左 / 0x04 中 / 0x02 右），主机表现为左键点击、中键、右键菜单。
+  ///
+  /// 此前这里一律走 [_tapNav]，把「右键」发成了导航返回键——PC 上点右键会
+  /// 直接触发「返回上一页」，不会弹上下文菜单；「中键」发 Home 更危险。
+  /// 按钮名写着鼠标键、报文却是键盘键，是典型的语义错位。
+  ///
+  /// 方向键模式（老电视没有鼠标集合、指针发不出去）才退化成导航键：
+  /// 确认 / 首页 / 返回。
+  Widget _padButton(String label, int mouseBit, String navRole, double s) =>
+      Expanded(
+        child: GestureDetector(
+          onTap: () {
+            KeySound.tap();
+            _clickPadButton(mouseBit, navRole);
+          },
+          child: Container(
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _chipBg,
+              borderRadius: BorderRadius.circular(5 * s),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(color: const Color(0xFFCFD6DC), fontSize: 10 * s),
+            ),
+          ),
         ),
-        child: Text(
-          label,
-          style: TextStyle(color: const Color(0xFFCFD6DC), fontSize: 10 * s),
-        ),
-      ),
-    ),
-  );
+      );
+
+  /// 点一次上方按键：指针模式发真鼠标键（按下 → 45ms → 抬起），
+  /// 方向键模式发导航键。
+  ///
+  /// 按下期间用 `prev | bit` 而不是直接赋值：万一触控板正按着（长按拖拽 = 左键
+  /// 已置位），点右键只该叠加一位，抬手时也不能把左键一起清掉。
+  Future<void> _clickPadButton(int mouseBit, String navRole) async {
+    if (!_padPointer) {
+      await _tapNav(navRole);
+      return;
+    }
+    final int prev = _padButtons;
+    _padButtons = prev | mouseBit;
+    await _send(kReportMouse, mouseReport(buttons: _padButtons));
+    await Future<void>.delayed(const Duration(milliseconds: 45));
+    _padButtons = prev & ~mouseBit;
+    await _send(kReportMouse, mouseReport(buttons: _padButtons));
+  }
 
   /// 压感 → 指针速度增益。设备不报压感（pressureMax - pressureMin 几乎为 0）时恒为 1。
   double _pressGain(double p, double pMin, double pMax) {
