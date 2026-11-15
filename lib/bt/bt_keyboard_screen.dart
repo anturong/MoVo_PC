@@ -12,6 +12,7 @@ import 'hid_protocol.dart';
 import 'key_layouts.dart';
 import 'input_mode.dart';
 import 'key_sound.dart';
+import 'mouse_throttle.dart';
 import '../services/device_profile.dart';
 import '../services/orientation.dart';
 import '../widgets/theme_picker.dart';
@@ -110,23 +111,33 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   bool _padPointer = true;
 
   final Map<int, Offset> _padPointers = <int, Offset>{};
-  Offset? _glowAt;
+
+  /// 方向键降级模式的指尖光晕位置。改用 ValueNotifier + 局部刷新：PointerMove
+  /// 每帧只重建这一小块，不再 setState 刷整屏（触控板 + 顶栏十几颗 chip 全重绘
+  /// 会占满 UI 线程，PC 上的指针就跟不上手指了）。显隐仍由 [_glowOn] 的
+  /// setState 驱动（低频：按下 / 抬起后 200ms）。
+  final ValueNotifier<Offset?> _glowAtNotifier = ValueNotifier<Offset?>(null);
   bool _glowOn = false;
   Timer? _glowOff;
   Timer? _holdTimer;
 
   /// 荧光指针位置：归一化到触控板可用区（0..1），窗口尺寸变化不会丢。
-  Offset _cursorPos = const Offset(0.5, 0.5);
+  /// 同样走 ValueNotifier，拖动时只有荧光点那一小块重建。
+  final ValueNotifier<Offset> _cursorPosNotifier =
+      ValueNotifier<Offset>(const Offset(0.5, 0.5));
   Size _padSize = Size.zero;
-  double _moveAccX = 0;
-  double _moveAccY = 0;
-  double _wheelAcc = 0;
   double _padTravel = 0;
   int _padButtons = 0;
   bool _padWheeled = false;
   DateTime _padDownAt = DateTime.now();
   double _dx = 0;
   double _dy = 0;
+
+  /// 触控板位移 / 滚轮的发送节流器（16ms 一帧 + 尾帧补发，抬手前 flush）。
+  /// 报文组装留在 [_emitPadMove]：按钮位必须读当下最新的 [_padButtons]。
+  late final MouseMoveThrottle _padThrottle = MouseMoveThrottle(
+    emit: _emitPadMove,
+  );
 
   // ---------- 配色：全部由当前主题提供 ----------
   // 原来是 21 个 static const Color（写死木框 + 奶油键帽）。现在换成同名实例
@@ -328,6 +339,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _addrCtrl.dispose();
     _reportUiTimer?.cancel();
     _lastReportNotifier.dispose();
+    // 触控板的几个 Timer / Notifier 一起收尾：退出页面时不能留下补发帧
+    // （否则会在 dispose 之后往原生通道丢报文）或未 dispose 的监听源。
+    _padThrottle.dispose();
+    _glowOff?.cancel();
+    _holdTimer?.cancel();
+    _glowAtNotifier.dispose();
+    _cursorPosNotifier.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     // 把方向交还给调用页：[unlockKeyboardOrientation] 先清「键盘页接管」位，
     // 再锁回竖屏。顺序不能反——先锁竖屏会被接管位忽略掉，退出键盘页就残留横屏。
@@ -1518,7 +1536,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   _padPointer = v;
                   // 切回指针模式时把荧光点放回中心，免得它停在上次边缘位置
                   // 让人以为没动。
-                  if (v) _cursorPos = const Offset(0.5, 0.5);
+                  if (v) _cursorPosNotifier.value = const Offset(0.5, 0.5);
                 }),
                 activeColor: _accent,
                 activeTrackColor: _accent,
@@ -1602,10 +1620,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                 ),
                 // 指针模式：荧光点常驻，跟着相对位移走（宿主不画光标，这里给本地反馈）；
                 // 方向键模式：只有按住时的指尖光晕，避免两套指示混在一起。
-                if (_padPointer)
-                  _cursorDot(s, c)
-                else if (_glowAt != null)
-                  _glowDot(),
+                // 两层都用 Positioned.fill + ValueListenableBuilder：拖动时只有
+                // 这一小块重建 / 重绘，不再整屏 setState。
+                if (_padPointer) _cursorDot(s, c) else _glowDot(),
               ],
             ),
           );
@@ -1615,62 +1632,81 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   );
 
   /// 常驻荧光点：位置用归一化坐标存，窗口尺寸变化（旋转/分屏）不会丢。
+  ///
+  /// 位置来自 [_cursorPosNotifier]（每帧只重建这一小块），按下脉冲环读
+  /// [_padButtons]。外层 RepaintBoundary 让荧光点重绘不牵连整块触控板。
   Widget _cursorDot(double s, BoxConstraints c) {
-    final double x = (_cursorPos.dx * c.maxWidth).clamp(0.0, c.maxWidth);
-    final double y = (_cursorPos.dy * c.maxHeight).clamp(0.0, c.maxHeight);
-    final bool pressed = _padButtons != 0;
-    final double halo = (pressed ? 64.0 : 54.0) * s;
-    final double core = 11 * s;
-    return Positioned(
-      left: x - halo / 2,
-      top: y - halo / 2,
+    return Positioned.fill(
       child: IgnorePointer(
-        child: SizedBox(
-          width: halo,
-          height: halo,
-          child: Stack(
-            alignment: Alignment.center,
-            children: <Widget>[
-              // 外层荧光晕
-              Container(
-                decoration: const BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: <Color>[
-                      Color(0x884DFFC2),
-                      Color(0x2E4DFFC2),
-                      Color(0x004DFFC2),
-                    ],
-                  ),
-                ),
-              ),
-              // 按下时加一圈脉冲环
-              if (pressed)
-                Container(
-                  width: halo * 0.52,
-                  height: halo * 0.52,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(color: const Color(0xCC4DFFC2), width: 1.4 * s),
-                  ),
-                ),
-              Container(
-                width: core,
-                height: core,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFFD8FFF0),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: const Color(0xCC4DFFC2),
-                      blurRadius: 12 * s,
-                      spreadRadius: 3 * s,
+        child: ValueListenableBuilder<Offset>(
+          valueListenable: _cursorPosNotifier,
+          builder: (BuildContext ctx, Offset pos, Widget? _) {
+            final double x = (pos.dx * c.maxWidth).clamp(0.0, c.maxWidth);
+            final double y = (pos.dy * c.maxHeight).clamp(0.0, c.maxHeight);
+            final bool pressed = _padButtons != 0;
+            final double halo = (pressed ? 64.0 : 54.0) * s;
+            final double core = 11 * s;
+            return Stack(
+              children: <Widget>[
+                Positioned(
+                  left: x - halo / 2,
+                  top: y - halo / 2,
+                  child: RepaintBoundary(
+                    child: SizedBox(
+                      width: halo,
+                      height: halo,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: <Widget>[
+                          // 外层荧光晕
+                          Container(
+                            decoration: const BoxDecoration(
+                              shape: BoxShape.circle,
+                              gradient: RadialGradient(
+                                colors: <Color>[
+                                  Color(0x884DFFC2),
+                                  Color(0x2E4DFFC2),
+                                  Color(0x004DFFC2),
+                                ],
+                              ),
+                            ),
+                          ),
+                          // 按下时加一圈脉冲环
+                          if (pressed)
+                            Container(
+                              width: halo * 0.52,
+                              height: halo * 0.52,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: const Color(0xCC4DFFC2),
+                                  width: 1.4 * s,
+                                ),
+                              ),
+                            ),
+                          Container(
+                            width: core,
+                            height: core,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: const Color(0xFFD8FFF0),
+                              boxShadow: <BoxShadow>[
+                                BoxShadow(
+                                  color: const Color(0xCC4DFFC2),
+                                  blurRadius: 12 * s,
+                                  spreadRadius: 3 * s,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1679,12 +1715,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   void _padDown(PointerDownEvent e) {
     _padPointers[e.pointer] = e.localPosition;
     _glowOff?.cancel();
-    if (mounted) {
-      setState(() {
-        _glowAt = e.localPosition;
-        _glowOn = true;
-      });
-    }
+    // 位置走 ValueNotifier（局部刷新），显隐仍走 setState（低频）。
+    _glowAtNotifier.value = e.localPosition;
+    if (mounted) setState(() => _glowOn = true);
     if (!_padPointer) return;
     if (_padPointers.length == 1) {
       _padDownAt = DateTime.now();
@@ -1709,7 +1742,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _padPointers[e.pointer] = e.localPosition;
     final Offset d = e.localPosition - prev;
     _glowOff?.cancel();
-    if (mounted) setState(() => _glowAt = e.localPosition);
+    // 关键：这里**不 setState**。原来每帧 setState 会把触控板 + 顶栏十几颗
+    // chip 整屏重建，120Hz 移动直接占满 UI 线程，PC 上指针就明显滞后。
+    // 现在只更新 ValueNotifier，荧光点 / 指尖光晕那一小块自己重建。
+    _glowAtNotifier.value = e.localPosition;
 
     if (!_padPointer) {
       _dx += d.dx;
@@ -1727,38 +1763,36 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     }
 
     if (_padPointers.length > 1) {
-      _wheelAcc -= d.dy / 26;
-      final int w = _wheelAcc.truncate();
-      if (w != 0) {
-        _wheelAcc -= w;
-        final int clamped = w > 4 ? 4 : (w < -4 ? -4 : w);
-        _send(kReportMouse, mouseReport(buttons: _padButtons, wheel: clamped));
-      }
+      // 双指上下滑 = 滚轮。同一套节流：格数先累积，到点后按 ±4 格/帧分段发出。
+      _padThrottle.add(0, 0, wheel: -d.dy / 26);
+      _flushPadMove();
       return;
     }
 
     _padTravel += d.distance;
     final double gain = _pressGain(e.pressure, e.pressureMin, e.pressureMax);
-    _moveAccX += d.dx * gain;
-    _moveAccY += d.dy * gain;
+    _padThrottle.add(d.dx * gain, d.dy * gain);
     // 荧光点只做视觉反馈：按板面像素归一化跟手移动，边到边钳住不越界。
     if (_padSize.width > 8 && _padSize.height > 8) {
-      _cursorPos = Offset(
-        (_cursorPos.dx + d.dx / _padSize.width).clamp(0.02, 0.98),
-        (_cursorPos.dy + d.dy / _padSize.height).clamp(0.02, 0.98),
+      final Offset cur = _cursorPosNotifier.value;
+      _cursorPosNotifier.value = Offset(
+        (cur.dx + d.dx / _padSize.width).clamp(0.02, 0.98),
+        (cur.dy + d.dy / _padSize.height).clamp(0.02, 0.98),
       );
     }
     _flushPadMove();
   }
 
-  /// 把累积的亚像素位移凑成整数再发，避免碎报文把蓝牙带宽吃满。
-  void _flushPadMove() {
-    final int dx = _moveAccX.truncate();
-    final int dy = _moveAccY.truncate();
-    if (dx == 0 && dy == 0) return;
-    _moveAccX -= dx;
-    _moveAccY -= dy;
-    _send(kReportMouse, mouseReport(buttons: _padButtons, dx: dx, dy: dy));
+  /// 把累积的亚像素位移凑成整数，按 16ms 一帧发出去（尾部会被补发，终态不丢）。
+  /// 抬手路径不走这里，见 [_padUp] 与 [_padThrottle.flush]。
+  void _flushPadMove() => _padThrottle.schedule();
+
+  /// 一帧位移的出口：按钮位读当下最新的 [_padButtons]。
+  void _emitPadMove(int dx, int dy, int wheel) {
+    _send(
+      kReportMouse,
+      mouseReport(buttons: _padButtons, dx: dx, dy: dy, wheel: wheel),
+    );
   }
 
   void _padUp(PointerEvent e) {
@@ -1766,6 +1800,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     final bool wasDragging = _padButtons != 0;
     final bool multi = _padPointers.length > 1;
     _padPointers.remove(e.pointer);
+    // 抬手前先把节流里攒下的最后一截位移 / 滚轮落地，再掐掉尾部补发 Timer：
+    // 顺序反了会让补发帧在点击上报之后才到，光标被拖走一格。这两步零延迟直发、
+    // 不受节流影响。
+    _padThrottle.cancel();
+    _padThrottle.flush();
     if (_padPointer) {
       if (wasDragging) {
         _padButtons = 0;
@@ -1787,46 +1826,61 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     });
   }
 
+  /// 方向键模式的指尖光晕：位置来自 [_glowAtNotifier]（每帧只重建这一小块），
+  /// 显隐仍由 [_glowOn] 的 setState 驱动 —— 抬手 200ms 后淡出（160ms）。
+  /// 视觉与原实现一致，只是整块从「整屏 setState 才动」变成「自己跟手」。
   Widget _glowDot() {
-    final Offset? p = _glowAt;
-    if (p == null) return const SizedBox.shrink();
-    return Positioned(
-      left: p.dx - 26,
-      top: p.dy - 26,
+    return Positioned.fill(
       child: IgnorePointer(
-        child: AnimatedOpacity(
-          opacity: _glowOn ? 1 : 0,
-          duration: const Duration(milliseconds: 160),
-          child: Container(
-            width: 52,
-            height: 52,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: RadialGradient(
-                colors: <Color>[
-                  _accent.withValues(alpha: 0.47),
-                  _accent.withValues(alpha: 0.13),
-                  _accent.withValues(alpha: 0.0),
-                ],
-              ),
-            ),
-            child: Container(
-              width: 10,
-              height: 10,
-              decoration: BoxDecoration(
-                color: _capTop,
-                shape: BoxShape.circle,
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: _accent.withValues(alpha: 0.6),
-                    blurRadius: 10,
-                    spreadRadius: 2,
+        child: ValueListenableBuilder<Offset?>(
+          valueListenable: _glowAtNotifier,
+          builder: (BuildContext ctx, Offset? p, Widget? _) {
+            if (p == null) return const SizedBox.shrink();
+            return Stack(
+              children: <Widget>[
+                Positioned(
+                  left: p.dx - 26,
+                  top: p.dy - 26,
+                  child: AnimatedOpacity(
+                    opacity: _glowOn ? 1 : 0,
+                    duration: const Duration(milliseconds: 160),
+                    child: RepaintBoundary(
+                      child: Container(
+                        width: 52,
+                        height: 52,
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: RadialGradient(
+                            colors: <Color>[
+                              _accent.withValues(alpha: 0.47),
+                              _accent.withValues(alpha: 0.13),
+                              _accent.withValues(alpha: 0.0),
+                            ],
+                          ),
+                        ),
+                        child: Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: _capTop,
+                            shape: BoxShape.circle,
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: _accent.withValues(alpha: 0.6),
+                                blurRadius: 10,
+                                spreadRadius: 2,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ],
-              ),
-            ),
-          ),
+                ),
+              ],
+            );
+          },
         ),
       ),
     );

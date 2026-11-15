@@ -1014,6 +1014,19 @@ class _GamepadPanelState extends State<GamepadPanel> {
 
   // ───────────────────────── 摇杆 ─────────────────────────
 
+  /// 单个摇杆：底座凹槽（手势层）+ 视差投影 + 帽体 + L3/R3 保持键。
+  ///
+  /// **装饰层（投影 / 帽体）必须包 IgnorePointer**：Stack 的命中测试从最后一个
+  /// child 往前找，而 Flutter 的 `RenderCustomPaint.hitTestSelf` 是
+  /// `_painter != null && (_painter!.hitTest(position) ?? true)`——`CustomPainter.hitTest`
+  /// 默认返回 null，`?? true` 就把整块 CustomPaint 区域算成命中。于是帽体那层
+  /// （76*k）会先吃掉指针，下面的 GestureDetector 永远收不到 onPanStart/Update。
+  /// 真机现象（PHW110 横屏，HID 四集合枚举正常）：从摇杆**圆心**按下拖动完全
+  /// 没反应、帽体不跟手也不发报文；改从帽体之外、底座之内的环带起拖则立刻正常
+  /// （`00 00 00 0F FB FF 32 7E FF 7F`）——正是「帽体圆形区域被吃掉、环带漏给
+  /// 手势层」的特征。
+  ///
+  /// 只包装饰层：手势层（第 1 层）要接 pan，L3/R3（第 4 层）要接 tap，都不能包。
   Widget _stick(double k, String label, bool isLeft) {
     final bool held = isLeft ? _l3Held : _r3Held;
     final double ox = isLeft ? _lx : _rx;
@@ -1097,7 +1110,8 @@ class _GamepadPanelState extends State<GamepadPanel> {
       child: Stack(
         clipBehavior: Clip.none,
         children: <Widget>[
-          // 1. 底座凹槽
+          // 1. 底座凹槽（手势层：pan 全靠这一层；坐标系是 90*k，
+          //    update() 里的圆心 45*k 与之配套，改尺寸必须同步改那个算式）
           Center(
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -1112,32 +1126,37 @@ class _GamepadPanelState extends State<GamepadPanel> {
               ),
             ),
           ),
-          // 2. 视差投影（跟手但只走 60%）
+          // 2. 视差投影（跟手但只走 60%）——纯装饰，IgnorePointer 让指针穿过。
           Center(
-            child: Transform.translate(
-              offset: Offset(ox * 0.6, oy * 0.6),
-              child: SizedBox(
-                width: 82 * k,
-                height: 82 * k,
-                child: CustomPaint(painter: _StickShadowPainter()),
+            child: IgnorePointer(
+              child: Transform.translate(
+                offset: Offset(ox * 0.6, oy * 0.6),
+                child: SizedBox(
+                  width: 82 * k,
+                  height: 82 * k,
+                  child: CustomPaint(painter: _StickShadowPainter()),
+                ),
               ),
             ),
           ),
-          // 3. 帽体（不裁剪，允许压出凹槽边缘）
+          // 3. 帽体（不裁剪，允许压出凹槽边缘）——纯装饰，同样不能吃掉手势，
+          //    否则圆心处按下会被这层 CustomPaint 命中（见 _stick 的注释）。
           Center(
-            child: Transform.translate(
-              offset: Offset(ox, oy),
-              child: AnimatedScale(
-                scale: held ? 0.9 : 1.0,
-                duration: const Duration(milliseconds: 120),
-                child: SizedBox(
-                  width: 76 * k,
-                  height: 76 * k,
-                  child: CustomPaint(
-                    painter: _StickThumbPainter(
-                      k: k,
-                      clicked: held,
-                      cup: Offset(ox * 0.12, oy * 0.12),
+            child: IgnorePointer(
+              child: Transform.translate(
+                offset: Offset(ox, oy),
+                child: AnimatedScale(
+                  scale: held ? 0.9 : 1.0,
+                  duration: const Duration(milliseconds: 120),
+                  child: SizedBox(
+                    width: 76 * k,
+                    height: 76 * k,
+                    child: CustomPaint(
+                      painter: _StickThumbPainter(
+                        k: k,
+                        clicked: held,
+                        cup: Offset(ox * 0.12, oy * 0.12),
+                      ),
                     ),
                   ),
                 ),
