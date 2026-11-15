@@ -203,7 +203,7 @@ keys:                # 每个界面键的兜底顺序
 
 | 项 | 说明 |
 |---|---|
-| `saveAll()` 仍是 public | 实仓唯一调用点是 `importFromText()`，当前无 bug；但加「编辑/删除档案」时若误传 `loadAll()` 合并结果，会把内置档固化进 prefs。收口为私有 `_saveStored` 时**需同步改** `test/qa_profile_attack_test.dart` 的 `QA-N` 用例（它直接调 public `saveAll()` 实证该风险） |
+| `saveAll()` 仍是 public | 实仓唯一调用点是 `importFromText()`，当前无 bug；但加「编辑/删除档案」时若误传 `loadAll()` 合并结果，会把内置档固化进 prefs。`QA-N` 已改造为**不依赖该 API 可见性**的 B2 不变量（反复写入循环不许把内置档落盘），**收口无测试阻塞**；仍留到计划 3 一并处理 |
 | `_profileKey` 裸拼 `brand::model` | brand/model 含 `::` 会碰撞（真实档案不含），可换转义或 record |
 | 子串匹配的词边界 | 最短别名「坚果」2 字符；型号类别名（如 `H70`）需禁止后面紧跟字母/数字 |
 | 真机正例匹配 | 需开坚果投影：连「卧室的坚果投影」应弹 toast「已套用机型档案：坚果-H70」；连 PC 应为负例 |

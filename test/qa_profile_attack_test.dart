@@ -6,7 +6,7 @@
 //
 // 覆盖：默认构造走 rootBundle、prefs 原始值核对、非法 UTF-8/空字节、
 // 同 brand 不同 model 去重边界、双层同时命中优先级、实例级缓存不串味、
-// 子串匹配遗留误命中、App 升级换内置档不固化、saveAll public 风险实证。
+// 子串匹配遗留误命中、App 升级换内置档不固化、反复写入循环不固化内置档。
 import 'dart:convert';
 import 'dart:io';
 
@@ -383,19 +383,45 @@ void main() {
     expect(all[2].brand, '坚果');
   });
 
-  test('QA-N 风险实证：saveAll 是 public，误传 loadAll() 合并结果会固化内置', () async {
-    // 这不是「当前 bug」：实仓 lib/ 下 saveAll 仅被 importFromText 调用。
-    // 这里给出可执行证据，证明该 API 一旦被误用后果是什么。
+  test('QA-N B2 不变量：反复写入循环绝不把内置档固化进 prefs', () async {
+    // 不直接调用 saveAll()：该写入 API 既可能保持 public、也可能收口成私有
+    // _saveStored()、或改成「内部过滤内置档」的安全写入。本用例只走公开写入路径
+    // importFromText()，因此对三种实现都成立；同时仍能抓住「有人把 loadAll() 的
+    // 合并结果传进写入路径」这个回归（prefs 里一旦出现内置内容即失败）。
     _resetPrefs();
     final DeviceProfileStore store = _storeWith(_realAssets());
-    final List<DeviceProfile> merged = await store.loadAll();
-    await store.saveAll(merged); // 模拟外部误用
+    expect((await store.loadAll()).length, 2, reason: '先触发内置层解析');
+
+    for (int i = 0; i < 3; i++) {
+      await store.loadAll(); // 每轮都先读合并结果，模拟用户长期使用
+      await store.importFromText(
+        '---\nbrand: 小米\nmodel: MiTV2-49\nbt_name: [小米电视]\n'
+        '---\n用户档 第 $i 轮',
+      );
+    }
+
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String raw = prefs.getString(DeviceProfileStore.kProfilesKey)!;
     final List<dynamic> list = jsonDecode(raw) as List<dynamic>;
-    expect(list.length, 2, reason: '误用会把 2 份内置档写进 prefs');
-    expect(raw, contains('KANT-350C'));
-    expect(raw, contains('H70'));
+    expect(list.length, 1, reason: '写入只作用于用户层；内置档一份都不许落盘');
+    final Map<String, dynamic> item =
+        Map<String, dynamic>.from(list.single as Map);
+    expect(item['brand'], '小米');
+    expect(item['model'], 'MiTV2-49');
+    expect(item['evidence'], contains('第 2 轮'), reason: '同型号覆盖，最后一轮胜出');
+    for (final String forbidden in <String>[
+      'KANT-350C',
+      'H70',
+      'JMGO',
+      '坚果',
+      '华为',
+      '主卧的智慧屏',
+    ]) {
+      expect(raw, isNot(contains(forbidden)),
+          reason: 'prefs 出现内置内容即代表合并结果被写进了写入路径：$forbidden');
+    }
+    expect((await store.loadAll()).length, 3,
+        reason: '合并结果不随写入轮数增长：1 用户 + 2 内置，内置仍只在运行时叠加');
   });
 
   test('QA-O 默认构造 matchFor 命中真实内置档案（无注入、无用户导入）', () async {
