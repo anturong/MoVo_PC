@@ -6,7 +6,7 @@
 //
 // 覆盖：默认构造走 rootBundle、prefs 原始值核对、非法 UTF-8/空字节、
 // 同 brand 不同 model 去重边界、双层同时命中优先级、实例级缓存不串味、
-// 子串匹配遗留误命中、App 升级换内置档不固化、反复写入循环不固化内置档。
+// 别名词边界误命中修复（原 QA-I 遗留已翻正）、App 升级换内置档不固化、反复写入循环不固化内置档。
 import 'dart:convert';
 import 'dart:io';
 
@@ -247,7 +247,7 @@ void main() {
     const DeviceProfile p = DeviceProfile(
       brand: 'X',
       model: 'Y',
-      btName: <String>['  JmGo  ', '  坚果  ', ''],
+      modelAliases: <String>['  JmGo  ', '  坚果  ', ''],
     );
     expect(p.matchesDeviceName('  JMGO H70  '), isTrue);
     expect(p.matchesDeviceName('卧室的坚果投影'), isTrue);
@@ -257,35 +257,39 @@ void main() {
     expect(p.matchesDeviceName(''), isFalse);
 
     const DeviceProfile noAlias =
-        DeviceProfile(brand: 'X', model: 'Y', btName: <String>[]);
+        DeviceProfile(brand: 'X', model: 'Y', modelAliases: <String>[]);
     expect(noAlias.matchesDeviceName('JMGO H70'), isFalse);
 
     const DeviceProfile blankAlias =
-        DeviceProfile(brand: 'X', model: 'Y', btName: <String>['', '   ']);
+        DeviceProfile(brand: 'X', model: 'Y', modelAliases: <String>['', '   ']);
     expect(blankAlias.matchesDeviceName('任意设备'), isFalse);
   });
 
-  test('QA-I 遗留：子串匹配会让 H70 误命中 OPPO H700；反向短名已删除', () {
+  test('QA-I 已修复：词边界让 H70 不再误命中 OPPO H700；裸品牌词移出 model_aliases', () {
     const DeviceProfile h70 =
-        DeviceProfile(brand: '坚果', model: 'H70', btName: <String>['H70']);
-    expect(h70.matchesDeviceName('OPPO H700'), isTrue,
-        reason: '已知遗留：name.contains(alias) 把 H700 当成 H70，需真机评估');
+        DeviceProfile(brand: '坚果', model: 'H70', modelAliases: <String>['H70']);
+    expect(h70.matchesDeviceName('OPPO H700'), isFalse,
+        reason: 'N1 词边界已修复：命中处右侧紧贴数字 0，不是 token 边界');
     expect(h70.matchesDeviceName('H7'), isFalse,
-        reason: '反向 p.startsWith(name) 已删除');
+        reason: '短名反向匹配早已删除，此处不应命中');
     expect(h70.matchesDeviceName('OPPO Reno10'), isFalse);
+    expect(h70.matchesDeviceName('JMGO H70'), isTrue, reason: '左侧空格、右侧串尾');
+    expect(h70.matchesDeviceName('H70'), isTrue, reason: '整名即别名');
 
-    // 评估误命中面：真实档案里最短别名有多长。
+    // 评估误命中面：真实档案里最短别名与裸品牌词分布。
     final DeviceProfile jmgo =
         DeviceProfileStore().parse(File(_kJmgoKey).readAsStringSync());
     final DeviceProfile hw =
         DeviceProfileStore().parse(File(_kHuaweiKey).readAsStringSync());
-    final int minAlias = <String>[...jmgo.btName, ...hw.btName].fold<int>(
-      1 << 30,
-      (int m, String s) => s.trim().length < m ? s.trim().length : m,
-    );
-    expect(minAlias, 2, reason: '最短别名是「坚果」2 字符，误命中面需真机确认');
-    expect(jmgo.btName, <String>['JMGO', '坚果', 'H70']);
-    expect(hw.btName, <String>['主卧的智慧屏', 'KANT-350C', '智慧屏']);
+    expect(jmgo.modelAliases, <String>['JMGO', 'H70', '坚果投影'],
+        reason: '坚果档 N1 迁移：裸品牌词「坚果」移出参与匹配的别名');
+    expect(jmgo.brandAliases, <String>['坚果'], reason: '品牌词降级为仅提示');
+    expect(hw.modelAliases, <String>['主卧的智慧屏', 'KANT-350C', '智慧屏']);
+    expect(hw.brandAliases, <String>['华为']);
+    expect(jmgo.modelAliases.contains('坚果'), isFalse,
+        reason: '最短误命中源「坚果」（2 字符）不再参与自动匹配');
+    expect(jmgo.matchesDeviceName('卧室的坚果投影'), isTrue,
+        reason: '改由「坚果投影」纯 CJK 子串命中');
   });
 
   test('QA-J 缓存实例级：多个 store 注入不同 fake asset 不串味', () async {

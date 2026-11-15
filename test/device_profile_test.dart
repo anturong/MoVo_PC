@@ -10,7 +10,7 @@ void main() {
         'brand: 华为\r\n'
         'model: KANT-350C\r\n'
         'os: Android 10 / EMUI 12\r\n'
-        'bt_name:\r\n'
+        'model_aliases:\r\n'
         '  - 主卧的智慧屏\r\n'
         '  - KANT-350C\r\n'
         'tested_by: anturong\r\n'
@@ -29,7 +29,7 @@ void main() {
     final DeviceProfile p = DeviceProfileStore().parse(md);
     expect(p.brand, '华为');
     expect(p.model, 'KANT-350C');
-    expect(p.btName, <String>['主卧的智慧屏', 'KANT-350C']);
+    expect(p.modelAliases, <String>['主卧的智慧屏', 'KANT-350C']);
     expect(p.keyboard.legacyHost, isFalse);
     expect(p.keyboard.navScheme, 'remote');
     expect(p.keyboard.consumerKeys, isTrue); // partial → fallback true
@@ -40,9 +40,9 @@ void main() {
 
   test('front-matter 解析：内联数组 + 缺字段报错', () {
     final DeviceProfile p = DeviceProfileStore().parse(
-      '---\nbrand: 坚果\nmodel: H70\nbt_name: [JMGO, 坚果]\n---\n正文',
+      '---\nbrand: 坚果\nmodel: H70\nmodel_aliases: [JMGO, 坚果投影]\n---\n正文',
     );
-    expect(p.btName, <String>['JMGO', '坚果']);
+    expect(p.modelAliases, <String>['JMGO', '坚果投影']);
     expect(p.matchesDeviceName('JMGO H70'), isTrue);
     expect(p.matchesDeviceName('OPPO Reno10'), isFalse);
 
@@ -61,7 +61,7 @@ void main() {
       brand: '小米',
       model: 'MiTV2-49',
       os: 'Android 6',
-      btName: <String>['小米电视'],
+      modelAliases: <String>['小米电视'],
       keyboard: KeyboardQuirks(legacyHost: true, navScheme: 'hybrid'),
     );
     final DeviceProfile back =
@@ -69,7 +69,7 @@ void main() {
     expect(back.displayName, '小米-MiTV2-49');
     expect(back.keyboard.legacyHost, isTrue);
     expect(back.keyboard.navScheme, 'hybrid');
-    expect(back.btName, <String>['小米电视']);
+    expect(back.modelAliases, <String>['小米电视']);
   });
 
   test('值含冒号：取第一个冒号之后整段（os / evidence 类字段不被截断）', () {
@@ -88,7 +88,7 @@ void main() {
     expect(p.touchpad.sensitivity, 1.0);
     expect(p.gamepad.dpadMode, 'native');
     expect(p.gamepad.axesSupported, isTrue);
-    expect(p.btName, isEmpty);
+    expect(p.modelAliases, isEmpty);
   });
 
   test('非法 nav_scheme / dpad_mode 回落默认（native / remote）', () {
@@ -105,7 +105,7 @@ void main() {
     const DeviceProfile p = DeviceProfile(
       brand: 'A',
       model: 'B',
-      btName: <String>['', '  '],
+      modelAliases: <String>['', '  '],
     );
     expect(p.matchesDeviceName(''), isFalse);
     expect(p.matchesDeviceName('   '), isFalse);
@@ -150,10 +150,11 @@ void main() {
     );
   });
 
-  test('matchFor：按 bt_name 前缀命中已导入档案，未命中返回 null', () async {
+  test('matchFor：按 model_aliases 别名命中已导入档案，未命中返回 null', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final DeviceProfileStore store = DeviceProfileStore();
+    // 旧键 bt_name 兼容路径：缺 model_aliases 时回读 bt_name。
     await store.importFromText(
       '---\nbrand: 坚果\nmodel: H70\nbt_name: [JMGO]\n---\n',
     );

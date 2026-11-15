@@ -2,10 +2,8 @@
 brand: 华为
 model: KANT-350C
 os: Android 10 / EMUI 12
-bt_name:
-  - 主卧的智慧屏
-  - KANT-350C
-  - 智慧屏
+model_aliases: [主卧的智慧屏, KANT-350C, 智慧屏]
+brand_aliases: [华为]
 tested_by: anturong
 date: 2026-11-13
 quirks.keyboard.legacy_host: false

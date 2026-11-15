@@ -37,10 +37,12 @@ const String _huaweiMd = '''---
 brand: 华为
 model: KANT-350C
 os: Android 10 / EMUI 12
-bt_name:
+model_aliases:
   - 主卧的智慧屏
   - KANT-350C
   - 智慧屏
+brand_aliases:
+  - 华为
 tested_by: anturong
 date: 2026-11-13
 quirks.keyboard.legacy_host: false
@@ -55,10 +57,12 @@ const String _jmgoMd = '''---
 brand: 坚果
 model: H70
 os: Android 5.1 / Realtek 栈
-bt_name:
+model_aliases:
   - JMGO
-  - 坚果
   - H70
+  - 坚果投影
+brand_aliases:
+  - 坚果
 tested_by: anturong
 date: 2026-11-14
 quirks.keyboard.legacy_host: false
@@ -131,7 +135,7 @@ void main() {
       final DeviceProfile p = store.parse(File(key).readAsStringSync());
       expect(p.brand, isNotEmpty);
       expect(p.model, isNotEmpty);
-      expect(p.btName, isNotEmpty);
+      expect(p.modelAliases, isNotEmpty);
     }
   });
 
@@ -153,12 +157,14 @@ void main() {
     final DeviceProfile huawei =
         all.firstWhere((DeviceProfile p) => p.model == 'KANT-350C');
     expect(huawei.brand, '华为');
-    expect(huawei.btName, <String>['主卧的智慧屏', 'KANT-350C', '智慧屏']);
+    expect(huawei.modelAliases, <String>['主卧的智慧屏', 'KANT-350C', '智慧屏']);
+    expect(huawei.brandAliases, <String>['华为']);
     expect(huawei.keyboard.navScheme, 'remote');
     final DeviceProfile jmgo =
         all.firstWhere((DeviceProfile p) => p.model == 'H70');
     expect(jmgo.brand, '坚果');
-    expect(jmgo.btName, <String>['JMGO', '坚果', 'H70']);
+    expect(jmgo.modelAliases, <String>['JMGO', 'H70', '坚果投影']);
+    expect(jmgo.brandAliases, <String>['坚果']);
     expect(jmgo.keyboard.navScheme, 'hybrid');
 
     // 读内置档案本身不能写 prefs。
@@ -248,7 +254,7 @@ void main() {
     expect((await withUser.loadAll()).single.brand, '小米');
   });
 
-  test('matchesDeviceName：子串命中自定义设备名，反向短名不再误命中', () {
+  test('matchesDeviceName：别名命中自定义设备名，短名反向/长串都不误命中', () {
     final DeviceProfile jmgo = DeviceProfileStore().parse(_jmgoMd);
     expect(jmgo.matchesDeviceName('卧室的坚果投影'), isTrue);
     expect(jmgo.matchesDeviceName('  JMGO H70  '), isTrue);
@@ -260,7 +266,7 @@ void main() {
     const DeviceProfile h70Only = DeviceProfile(
       brand: 'X',
       model: 'Y',
-      btName: <String>['H70'],
+      modelAliases: <String>['H70'],
     );
     expect(h70Only.matchesDeviceName('H7'), isFalse,
         reason: '反向 p.startsWith(name) 已删除，短名不再误命中型号');
@@ -270,7 +276,7 @@ void main() {
     const DeviceProfile miTv = DeviceProfile(
       brand: '小米',
       model: 'MiTV2-49',
-      btName: <String>['小米电视'],
+      modelAliases: <String>['小米电视'],
     );
     expect(miTv.matchesDeviceName('任意设备'), isFalse);
   });

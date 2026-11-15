@@ -9,7 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// front-matter 用手写轻量解析器读取（不引 YAML 三方包），支持：
 ///   * `key: value` 单行键值
 ///   * 点号嵌套：`quirks.keyboard.legacy_host: true`
-///   * 数组两种写法：`bt_name:` + `  - item` 缩进列表，或 `bt_name: [a, b]`
+///   * 数组两种写法：`model_aliases:` + `  - item` 缩进列表，或 `model_aliases: [a, b]`
+///     （`brand_aliases:` 同理；旧键 `bt_name` 仍被兼容读取，见 [DeviceProfileStore.parse]）
 /// 解析对 Windows 行尾（\r\n）不敏感：统一先归一成 \n。
 ///
 /// quirks 落地情况：
@@ -27,8 +28,16 @@ class DeviceProfile {
   /// 宿主系统/版本（如「Android 10 / EMUI 12」）。
   final String os;
 
-  /// 蓝牙名别名列表，用于连接时自动匹配（子串匹配，忽略大小写）。
-  final List<String> btName;
+  /// 型号类别名列表（front-matter `model_aliases:`），用于连接时自动匹配。
+  ///
+  /// 匹配规则见 [matchesDeviceName]：纯 CJK 别名走子串，含 ASCII 字母数字的
+  /// 别名要求词边界（型号前后不能紧贴字母数字），避免 `H70` 误命中 `OPPO H700`。
+  final List<String> modelAliases;
+
+  /// 品牌类别名列表（front-matter `brand_aliases:`），**仅用于展示提示**。
+  ///
+  /// 品牌词（如「坚果」）字数少、误命中面大，绝不参与 [matchesDeviceName]。
+  final List<String> brandAliases;
 
   /// 实测人（社区共建署名）。
   final String testedBy;
@@ -52,7 +61,8 @@ class DeviceProfile {
     required this.brand,
     required this.model,
     this.os = '',
-    this.btName = const <String>[],
+    this.modelAliases = const <String>[],
+    this.brandAliases = const <String>[],
     this.testedBy = '',
     this.date = '',
     this.keyboard = const KeyboardQuirks(),
@@ -63,30 +73,80 @@ class DeviceProfile {
 
   String get displayName => '$brand-$model';
 
-  /// 蓝牙名匹配：别名作为子串出现在设备名中即命中（忽略大小写与首尾空白）。
+  /// 旧字段名兼容 getter：等价于 [modelAliases]。
+  @Deprecated('改用 modelAliases')
+  List<String> get btName => modelAliases;
+
+  /// 蓝牙名匹配：对 [modelAliases] 逐个别名尝试命中（忽略大小写与首尾空白，
+  /// 空别名跳过）。[brandAliases] 永不参与匹配。
   ///
-  /// **过渡实现**：真实蓝牙名常被用户改成「卧室的坚果投影」这类自定义名，
-  /// 品牌词夹在中间，既不以别名开头、别名也不以设备名开头，纯前缀匹配命中不了。
-  /// 路线图计划 3 会把 `bt_name` 拆成 `model_aliases` / `brand_aliases` 再做
-  /// 更精细的匹配；本轮不改档案 schema，先用子串匹配兜住。
+  /// 命中规则按别名类型二分（N1 词边界，路线图计划 3）：
+  ///   * **纯 CJK 别名**（不含 ASCII 字母数字，如「坚果投影」「主卧的智慧屏」）：
+  ///     子串命中即可。中文没有机器可判的词边界——「卧室的坚果投影」里
+  ///     「坚果投影」左右都是中文字符，属用户有意起的名字，应当命中。
+  ///   * **含 ASCII 字母数字的别名**（如 `H70`、`KANT-350C`、`JMGO H70`）：
+  ///     要求 token 边界——找到子串出现位置后，命中段左右紧邻字符都不得是
+  ///     ASCII 字母数字，否则继续找下一个出现位置。这样 `H70` 不命中
+  ///     `OPPO H700`（命中处右侧紧贴 `0`），但命中 `JMGO H70`（左侧空格、
+  ///     右侧串尾）和 `h70-projection`（边界是 `-`）。
   bool matchesDeviceName(String deviceName) {
     final String name = deviceName.trim().toLowerCase();
     if (name.isEmpty) return false;
-    for (final String alias in btName) {
+    for (final String alias in modelAliases) {
       final String p = alias.trim().toLowerCase();
       if (p.isEmpty) continue;
       // contains 已覆盖 startsWith 情形，不需要重复分支；
       // 不再做反向 p.startsWith(name)：短设备名（'H7'）会误命中型号（'H70'）。
-      if (name.contains(p)) return true;
+      if (!name.contains(p)) continue;
+      if (!_hasAsciiAlnum(p) || _hitAtTokenBoundary(name, p)) return true;
     }
     return false;
+  }
+
+  /// 单个 codeUnit 是否为 ASCII 字母数字（`[0-9A-Za-z]`）。
+  ///
+  /// 只认 ASCII：CJK 字符（含全角数字）不算词字符，中文别名不需要边界判断。
+  static bool _isAsciiAlnum(int codeUnit) {
+    return (codeUnit >= 0x30 && codeUnit <= 0x39) || // 0-9
+        (codeUnit >= 0x41 && codeUnit <= 0x5A) || // A-Z
+        (codeUnit >= 0x61 && codeUnit <= 0x7A); // a-z
+  }
+
+  /// 字符串是否含 ASCII 字母数字（用于区分型号别名与纯 CJK 别名）。
+  static bool _hasAsciiAlnum(String s) {
+    for (int i = 0; i < s.length; i++) {
+      if (_isAsciiAlnum(s.codeUnitAt(i))) return true;
+    }
+    return false;
+  }
+
+  /// 在 [name] 中寻找 [pattern] 的出现位置，要求命中段**左右紧邻字符都不是
+  /// ASCII 字母数字**（串首/串尾视为无字符，天然满足）；一个位置不合格就
+  /// 继续找下一个出现位置。手写逐 codeUnit 判断，不引 regex，与本文件
+  /// 其余手写解析器风格一致。
+  static bool _hitAtTokenBoundary(String name, String pattern) {
+    int start = 0;
+    while (true) {
+      final int idx = name.indexOf(pattern, start);
+      if (idx < 0) return false;
+      final bool leftOk = idx == 0 || !_isAsciiAlnum(name.codeUnitAt(idx - 1));
+      final int end = idx + pattern.length;
+      final bool rightOk =
+          end == name.length || !_isAsciiAlnum(name.codeUnitAt(end));
+      if (leftOk && rightOk) return true;
+      start = idx + 1;
+    }
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'brand': brand,
         'model': model,
         'os': os,
-        'bt_name': btName,
+        // 新键（N1 schema）；bt_name 镜像保留：旧版 App 读用户层 prefs 时
+        // 回读 bt_name，不至于丢匹配。
+        'model_aliases': modelAliases,
+        'brand_aliases': brandAliases,
+        'bt_name': modelAliases,
         'tested_by': testedBy,
         'date': date,
         'quirks': <String, dynamic>{
@@ -121,9 +181,11 @@ class DeviceProfile {
       brand: json['brand']?.toString() ?? '',
       model: json['model']?.toString() ?? '',
       os: json['os']?.toString() ?? '',
-      btName: ((json['bt_name'] as List<dynamic>?) ?? const <dynamic>[])
-          .map((dynamic e) => e.toString())
-          .toList(),
+      // 优先新键 model_aliases；旧 JSON（只有 bt_name）回读 bt_name。
+      modelAliases: json.containsKey('model_aliases')
+          ? _readStringList(json['model_aliases'])
+          : _readStringList(json['bt_name']),
+      brandAliases: _readStringList(json['brand_aliases']),
       testedBy: json['tested_by']?.toString() ?? '',
       date: json['date']?.toString() ?? '',
       keyboard: KeyboardQuirks(
@@ -144,6 +206,12 @@ class DeviceProfile {
       evidence: json['evidence']?.toString() ?? '',
     );
   }
+
+  /// 把 JSON 里的数组字段（`List dynamic`）安全转成 `List<String>`；null 回空表。
+  static List<String> _readStringList(dynamic raw) =>
+      ((raw as List<dynamic>?) ?? const <dynamic>[])
+          .map((dynamic e) => e.toString())
+          .toList();
 }
 
 /// 键盘集合 quirks。
@@ -292,7 +360,13 @@ class DeviceProfileStore {
       brand: brand.trim(),
       model: model.trim(),
       os: (kv['os'] ?? '').trim(),
-      btName: _parseList(kv['bt_name']),
+      // N1 schema：model_aliases 参与自动匹配，brand_aliases 仅提示。
+      // 旧键 bt_name 保留兼容：没有 model_aliases 时回读 bt_name，
+      // 让旧档案/旧导出文本不丢匹配能力。
+      modelAliases: kv.containsKey('model_aliases')
+          ? _parseList(kv['model_aliases'])
+          : _parseList(kv['bt_name']),
+      brandAliases: _parseList(kv['brand_aliases']),
       testedBy: (kv['tested_by'] ?? '').trim(),
       date: (kv['date'] ?? '').trim(),
       keyboard: KeyboardQuirks(
@@ -337,7 +411,7 @@ class DeviceProfileStore {
     final String key = trimmed.substring(0, idx).trim();
     final String value = trimmed.substring(idx + 1).trim();
     kv[key] = value;
-    // 值为空（如 `bt_name:`）表示接下来是缩进列表；遇到普通键值则结束挂载，
+    // 值为空（如 `model_aliases:` / 旧键 `bt_name:`）表示接下来是缩进列表；遇到普通键值则结束挂载，
     // 避免后面无关的 dash 行被误挂到前面的数组键上。
     _lastListKey = value.isEmpty ? key : null;
   }
