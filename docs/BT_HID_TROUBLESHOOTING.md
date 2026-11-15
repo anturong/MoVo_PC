@@ -28,7 +28,7 @@
 | 触控板滑了没反应 | 描述符里缺 Mouse 集合，主机没建 `mouse0` | `/proc/bus/input/devices` 里 `Handlers=` |
 | 键盘页右侧/底部按键被切 | Flutter 布局越界（与 HID 无关） | 第 5.1 节 |
 | 换屏后按键位置对不上（点 A 出 S） | 点击坐标来自过期的 `uiautomator dump` | 第 5.2 节 |
-| 手机日志 `connect ... ok=true` / `HID_DEVICE connected`，Windows PC 却没冒出任何新 HID 设备 | 配对记录缓存了旧 SDP 服务列表，Windows 没重新枚举 HID service | 第 3.2.1 节：PC 端删除配对重配 |
+| 手机日志 `connect ... ok=true` / `HID_DEVICE connected`，Windows PC 却没冒出任何新 HID 设备 | ①配对记录缓存了旧 SDP 服务列表；②**Windows 侧的 HID 服务压根没勾选** | 第 3.2.1 节（缓存）/ 第 3.2.2 节（HID 服务未勾选，先查这个） |
 
 ---
 
@@ -211,6 +211,75 @@ PC 也压根不会为它建 HID 节点。**必须在 PC 端「设置 → 蓝牙�
 > force-stop 重启 App、反复重连、`bthserv` 正常都绕不过配对记录里的旧服务列表。
 > 与 3.3 节 A 方案是同一条规则，只是取证方式不同：Android 主机看
 > `bt_config.xml` 的 `HidDescriptor` 字节数，Windows 看 PnP 的 `BTHENUM` 枚举。
+
+### 3.2.2 Windows 配对后必须手动启用 HID 服务（2026-11-15 实测）
+
+> **先读这句：这是与 3.2.1 完全不同的另一个坑，别混。**
+> 3.2.1 是「Windows 缓存了对端的**旧 SDP 服务列表**」→ 修法是删配对重连刷新描述符；
+> 本节是「配对记录里 **HID 服务本身就没被勾选**」→ 修法是**勾选**，删配对重连也没用
+> （Windows 从「添加设备」新配对出来的记录，这一项默认还是没勾）。
+> 两者唯一的共同点是「Android 侧日志全都显示成功」。
+
+#### 现象
+
+手机侧一切正常，日志没有任何异常：
+
+```
+bonded=true
+Encryption success
+connect ... ok=true
+registerApp accepted=true
+```
+
+但：
+
+- App 顶栏状态点一直是**橙色（未连接）**；
+- Android 侧 `HidDeviceService` 列表**为空**，`onConnectionStateChanged` 一次都没回调；
+- PC 侧该设备的**全部服务节点**里**没有 `00001124`**（HID service UUID）——实测该设备共 20 个节点
+  （`Get-PnpDevice | ? InstanceId -like '*D4BAFAA36A92*'` 返回 20 条），逐个看完确实没有 HID。
+
+#### 定位
+
+Windows「设置 → 蓝牙和其他设备」→ 点中该设备 →「更多蓝牙选项 / 属性」→「服务」标签页，
+列表里 **「键盘、鼠标等的驱动程序(HID)」默认未勾选**，而 A2DP / HFP / PBAP / PAN 全都已勾选。
+
+> 这一条是纯 GUI 取证，adb / logcat 都看不到 —— 因为**手机根本不知道** PC 是否启用了这个服务，
+> 蓝牙层握手、加密、连接全部成功，只是 PC 不打算为它建 HID 节点。
+
+#### 修法
+
+勾选「键盘、鼠标等的驱动程序(HID)」→ 应用 → 确定。Windows 会立刻重新做 SDP 并枚举，
+四集合（Keyboard1 / Consumer2 / Mouse3 / Gamepad4）当场出现，不用重配对，也不用重启手机。
+
+#### 验收（四条都出现才算通）
+
+```powershell
+Get-PnpDevice -Class HIDClass |
+  Where-Object { $_.InstanceId -like '*0001001D*' } |
+  Select-Object Status, FriendlyName, InstanceId
+```
+
+期望（父节点 `BTHENUM\{00001124-…}_VID&0001001D_PID&0000`）：
+
+| 节点 | 对应集合 |
+|---|---|
+| `HID Keyboard Device`（COL01） | Report 1 键盘 |
+| `符合 HID 标准的用户控制设备`（COL02） | Report 2 Consumer |
+| `HID-compliant mouse`（COL03） | Report 3 鼠标（触控板） |
+| `HID-compliant game controller`（COL04） | Report 4 手柄 |
+
+再回到 App：顶栏状态点转绿、按钮变 `Reconnect`，按键 / 触控板 / 手柄三项逐一点过即可。
+
+#### 附带结论：配对必须从 PC 侧发起
+
+**手机侧发起配对在 Windows 上会回滚**，指纹：
+
+- 手机蓝牙栈 `WAIT_AUTH_COMPLETE → IDLE`；
+- 日志里 `state 1→0`；
+- `bredr_linkkey_known:F`（link key 没落盘）。
+
+所以流程固定为：**PC「添加设备或其他设备」→ 选手机 → 手机确认配对码**。
+反过来（手机搜 PC 发起绑定）在 Windows 上必挂，而且挂完还得先「移除设备」清掉半截记录。
 
 ### 3.3 两个修法
 

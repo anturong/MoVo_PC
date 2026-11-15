@@ -54,6 +54,19 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// Fn 层：粘滞切换。按一下 Fn，F 行整体换成音量/播放等 Consumer 键。
   bool _fnLatch = false;
 
+  /// 顶栏三灯的「本地已翻转、主机尚未确认」集合（Caps / Num / Scroll 的键码）。
+  ///
+  /// 灯的真值只有主机 LED 回传（`_state` 的 caps/num/scroll）说了算。但点灯时
+  /// 主机回传有往返延迟，未连接时更是永远不会有 —— 所以点击先做乐观翻转
+  /// （记进这里 → 半透明亮，见 [_ledChip]），等主机回传后清掉、以主机为准；
+  /// [_kLockConfirmTimeout] 内没等到回传就撤掉，视觉回到主机状态。
+  final Set<int> _pendingLocks = <int>{};
+  final Map<int, Timer> _pendingLockTimers = <int, Timer>{};
+  static const int _kLockCaps = 0x39;
+  static const int _kLockNum = 0x53;
+  static const int _kLockScroll = 0x47;
+  static const Duration _kLockConfirmTimeout = Duration(milliseconds: 500);
+
   /// 最近一次报文（只有连接诊断弹窗会看）。改用 ValueNotifier + 局部刷新：
   /// 发送路径不再 setState 刷整屏，没有监听者时零 rebuild 开销。
   final ValueNotifier<String> _lastReportNotifier = ValueNotifier<String>('');
@@ -198,6 +211,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       (Map<String, dynamic> s) {
         if (mounted) {
           setState(() {
+            // 先拿新旧值比对、把主机已确认的锁键 pending 清掉，再覆盖 _state。
+            _confirmLocksFromHost(s);
             _state = s;
             if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
           });
@@ -346,6 +361,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _holdTimer?.cancel();
     _glowAtNotifier.dispose();
     _cursorPosNotifier.dispose();
+    for (final Timer t in _pendingLockTimers.values) {
+      t.cancel();
+    }
+    _pendingLockTimers.clear();
+    _pendingLocks.clear();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     // 把方向交还给调用页：[unlockKeyboardOrientation] 先清「键盘页接管」位，
     // 再锁回竖屏。顺序不能反——先锁竖屏会被接管位忽略掉，退出键盘页就残留横屏。
@@ -362,16 +382,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     return k.action;
   }
 
-  Future<void> _send(int id, List<int> bytes) async {
+  /// 发报文。[quiet] = 失败时不弹错误提示：锁键（Caps/Num/Scroll）点击走这条，
+  /// 未连接时用户只想看到灯在本地翻一下，弹「还没连上主机」属于噪音。
+  Future<void> _send(int id, List<int> bytes, {bool quiet = false}) async {
     // 诊断文本只局部刷新；报文本身立刻往下发，绝不等 UI 节流。
     _noteReport('ID=$id  ${hexOf(bytes)}');
     try {
       final bool ok = await _hid.sendReport(id, bytes);
-      if (!ok && mounted) {
+      if (!ok && mounted && !quiet) {
         setState(() => _message = '报文未送出：还没连上主机');
       }
     } catch (e) {
-      if (mounted) setState(() => _message = '发送失败: $e');
+      if (mounted && !quiet) setState(() => _message = '发送失败: $e');
     }
   }
 
@@ -846,35 +868,51 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Widget _ledChip(double s, bool caps, bool num, bool scr) {
-    Widget led(bool on, String name, int code) => GestureDetector(
-      onTap: () => _tapLock(code),
-      behavior: HitTestBehavior.opaque,
-      child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: 4 * s),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Container(
-              width: 6 * s,
-              height: 6 * s,
-              decoration: BoxDecoration(
-                color: on ? _ledOn : const Color(0x33FFFFFF),
-                shape: BoxShape.circle,
+    // 三态：
+    //   主机确认亮 → 实心 `_ledOn` + 满色文字
+    //   pending（点了、主机还没回）→ 同色 45% 透明度 + 80% 文字
+    //   灭 → 20% 白（原来的灰）
+    // 选半透明而不是虚线：6dp 的圆点上虚线根本看不出来，而半透明不新增颜色常量、
+    // 不改 chip 尺寸（任何主题下都成立），配上文字透明度形成三档层次。
+    Widget led(bool on, String name, int code) {
+      final bool pending = _pendingLocks.contains(code);
+      final bool lit = on && !pending;
+      final Color dot = lit
+          ? _ledOn
+          : (pending ? _ledOn.withValues(alpha: 0.45) : const Color(0x33FFFFFF));
+      final Color labelColor = lit
+          ? _ink
+          : (pending
+              ? _ink.withValues(alpha: 0.8)
+              : const Color(0x66FFFFFF));
+      return GestureDetector(
+        onTap: () => _tapLock(code),
+        behavior: HitTestBehavior.opaque,
+        child: Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4 * s),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Container(
+                width: 6 * s,
+                height: 6 * s,
+                decoration: BoxDecoration(color: dot, shape: BoxShape.circle),
               ),
-            ),
-            SizedBox(width: 3 * s),
-            Text(
-              name,
-              style: TextStyle(
-                color: on ? _ink : const Color(0x66FFFFFF),
-                fontSize: 9 * s,
-                fontWeight: FontWeight.w600,
+              SizedBox(width: 3 * s),
+              Text(
+                name,
+                style: TextStyle(
+                  color: labelColor,
+                  fontSize: 9 * s,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+
     return Padding(
       padding: EdgeInsets.only(right: 6 * s),
       child: Container(
@@ -886,21 +924,64 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            led(caps, 'CAPS', 0x39),
-            led(num, 'NUM', 0x53),
-            led(scr, 'SCR', 0x47),
+            led(caps, 'CAPS', _kLockCaps),
+            led(num, 'NUM', _kLockNum),
+            led(scr, 'SCR', _kLockScroll),
           ],
         ),
       ),
     );
   }
 
+  /// 主机 LED 回传是唯一权威：caps/num/scroll 只要变了就说明主机认了这次翻转，
+  /// 把对应 pending 清掉（灯从「半透明」变「实心」或直接熄）。必须在 `_state`
+  /// 被覆盖**之前**调用 —— 它要用旧值做比较。
+  void _confirmLocksFromHost(Map<String, dynamic> next) {
+    void settle(int code, bool before, bool after) {
+      if (before == after) return;
+      if (_pendingLocks.remove(code)) {
+        _pendingLockTimers.remove(code)?.cancel();
+      }
+    }
+
+    settle(_kLockCaps, _state['caps'] == true, next['caps'] == true);
+    settle(_kLockNum, _state['num'] == true, next['num'] == true);
+    settle(_kLockScroll, _state['scroll'] == true, next['scroll'] == true);
+  }
+
+  /// 乐观翻转：先记 pending（灯立刻变半透明）+ 挂 500ms 超时兜底，
+  /// 超时说明主机没认（或压根没连），撤掉 pending 让灯回到主机状态。
+  void _markLockPending(int code) {
+    _pendingLockTimers.remove(code)?.cancel();
+    setState(() => _pendingLocks.add(code));
+    _pendingLockTimers[code] = Timer(_kLockConfirmTimeout, () {
+      if (!mounted) return;
+      setState(() {
+        _pendingLocks.remove(code);
+        _pendingLockTimers.remove(code);
+      });
+    });
+  }
+
   /// 顶栏 LED 不是只用来看的：点一下真的把锁键发过去（和 Bluke 一致）。
+  ///
+  /// 发送序列不变（按下键码 → 40ms → 只带修饰键的空报文）。区别是发送前后
+  /// 多了本地乐观翻转：未连接时 `quiet: true`，只在本地翻灯、不弹
+  /// 「报文未送出：还没连上主机」这类报错（点了没反应比弹错更像正常行为）。
   Future<void> _tapLock(int code) async {
     KeySound.tap();
-    await _send(kReportKeyboard, keyboardReport(keys: <int>[code]));
+    _markLockPending(code);
+    await _send(
+      kReportKeyboard,
+      keyboardReport(keys: <int>[code]),
+      quiet: true,
+    );
     await Future<void>.delayed(const Duration(milliseconds: 40));
-    await _send(kReportKeyboard, keyboardReport(modifier: _modifier));
+    await _send(
+      kReportKeyboard,
+      keyboardReport(modifier: _modifier),
+      quiet: true,
+    );
   }
 
   Widget _buildMessage(double s) => Padding(

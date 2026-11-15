@@ -207,4 +207,76 @@ void main() {
         reason: '抬手必须把左键松开（回中报文）');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('轻点前的最后一截位移必须先发出，再发左键（顺序不能反）',
+      (WidgetTester tester) async {
+    final Rect surface = await pumpScreen(tester);
+    sent.clear();
+
+    // 拖 8px（< 9px 阈值 → 仍是「轻点」），全程在 16ms 窗口内 → 除首帧外都压在
+    // 节流器里。抬手时必须先 flush 再发点击，否则光标会在点击之后才被拖走一格。
+    final TestGesture gesture = await tester.startGesture(surface.center);
+    for (int i = 0; i < 8; i++) {
+      await gesture.moveBy(const Offset(1, 0));
+    }
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final List<_Sent> reports = mouseReports();
+    expect(reports, isNotEmpty);
+    expect(reports.last.bytes, <int>[0, 0, 0, 0],
+        reason: '最后一条必须是回中报文');
+
+    final int clickAt =
+        reports.indexWhere((_Sent r) => r.bytes[0] == kMouseLeft);
+    final int lastMoveAt = reports.lastIndexWhere(
+        (_Sent r) => r.bytes[1] != 0 || r.bytes[2] != 0);
+    expect(clickAt, isNot(-1), reason: '8px / <340ms 仍应判定为轻点左键');
+    expect(lastMoveAt, isNot(-1), reason: '抬手的 flush 必须把压在节流里的位移发出');
+    expect(lastMoveAt, lessThan(clickAt),
+        reason: '位移帧必须在左键帧之前（抬手先 flush 再点击）');
+    // 8px 一像素不少。
+    expect(
+      reports.fold<int>(0, (int s, _Sent r) => s + r.bytes[1]),
+      8,
+      reason: '压在节流器里的最后 7px 必须在点击前补发出去',
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('_padMove 不再 setState：拖动时面板其余元素零重建',
+      (WidgetTester tester) async {
+    final Rect surface = await pumpScreen(tester);
+    // 探针：触控板提示文案（荧光点之外、随面板层重建的叶子）。
+    final Element probe = tester.element(find.text('滑动移动指针'));
+
+    // 按下本身带一次 setState（_glowOn，低频、允许），先让它落地再开始计数。
+    final TestGesture gesture = await tester.startGesture(surface.center);
+    await tester.pump();
+
+    int probeRebuilds = 0;
+    debugOnRebuildDirtyWidget = (Element e, bool _) {
+      if (identical(e, probe)) probeRebuilds++;
+    };
+    addTearDown(() => debugOnRebuildDirtyWidget = null);
+
+    final Offset dotBefore = tester.getCenter(cursorHalo());
+    for (int i = 0; i < 20; i++) {
+      await gesture.moveBy(const Offset(3, 0));
+    }
+    await tester.pump();
+    // 只统计「拖动过程中」的重建；抬手后的显隐 setState 是低频、允许的。
+    debugOnRebuildDirtyWidget = null;
+
+    expect(probeRebuilds, 0,
+        reason: 'PointerMove 不能重建面板层（原来每帧 setState 会把整屏刷一遍）');
+    // 荧光点仍然跟手 = 位置确实是走 ValueNotifier 局部刷新的。
+    final Offset dotAfter = tester.getCenter(cursorHalo());
+    expect(dotAfter.dx - dotBefore.dx, closeTo(60, 6),
+        reason: '局部刷新路径必须让荧光点跟手移动');
+
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(tester.takeException(), isNull);
+  });
 }

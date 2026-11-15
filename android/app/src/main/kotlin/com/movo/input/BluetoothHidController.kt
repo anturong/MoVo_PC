@@ -304,6 +304,8 @@ class BluetoothHidController(
                     hid = null
                     registered = false
                     binding = false
+                    // 服务断开 = 主机通道没了，三灯同断连路径一起归零。
+                    resetLeds()
                     stateName = "idle"
                     emit("HID profile 已断开")
                 }
@@ -322,13 +324,16 @@ class BluetoothHidController(
     private fun registerApp(result: MethodChannel.Result) {
         val h = hid ?: return
         val settings = BluetoothHidDeviceAppSdpSettings(
-            "MoVo Keyboard",
+            "MoVo Keyboard & Gamepad",
             "Bluetooth Keyboard",
             "MoVo",
             BluetoothHidDevice.SUBCLASS1_KEYBOARD,
             descriptor,
         )
         Log.d(TAG, "sdp name=${settings.name} subclass=0x${Integer.toHexString(BluetoothHidDevice.SUBCLASS1_KEYBOARD.toInt())} desc=${descriptor.size}B ${descriptor.joinToString("") { "%02x".format(it) }}")
+        // SDP 里的产品名 = PC「设备和打印机」/「游戏控制器」里显示的名字。
+        // 这里必须带 Gamepad 字样：描述符已经注册了四集合（含 Report 4 手柄），
+        // 只叫 "MoVo Keyboard" 会让用户在游戏控制器列表里认不出这块手柄。
         // compileSdk 36 的 stub 只暴露带 Executor 的 5 参数签名（API 33+）。
         // API 28-32 的运行时只有旧的 4 参数签名，反射兜底以免 NoSuchMethodError。
         var accepted: Boolean = doRegisterApp(h, settings)
@@ -383,6 +388,9 @@ class BluetoothHidController(
             registered = isRegistered
             binding = false
             if (pluggedDevice != null) host = pluggedDevice
+            // 注销 = 已经没有宿主能给我们回 LED 了，三灯必须归零，
+            // 否则顶栏会一直挂着上一个主机的假状态。
+            if (!isRegistered) resetLeds()
             stateName = if (isRegistered) "registered" else "idle"
             emit(if (isRegistered) "已注册，等待主机连接" else "已注销")
         }
@@ -395,6 +403,9 @@ class BluetoothHidController(
                     emit("已连接")
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
+                    // 断连必须复位三灯：LED 状态只由主机回传，主机走了就作废。
+                    // 真机现象：拔掉/断连后顶栏 SCR 仍亮绿（截图证据），属假状态。
+                    resetLeds()
                     stateName = "registered"
                     emit("连接已断开")
                 }
@@ -425,9 +436,25 @@ class BluetoothHidController(
         override fun onSetProtocol(device: BluetoothDevice, protocol: Byte) {}
 
         override fun onVirtualCableUnplug(device: BluetoothDevice) {
+            // 虚拟拔线等价于断连：主机已经不再持有这条 HID 通道，三灯作废。
+            resetLeds()
             stateName = "registered"
             emit("主机虚拟拔线")
         }
+    }
+
+    /**
+     * 复位三灯（caps / num / scroll）。
+     *
+     * 这三个值**只**来自主机下发的 output report（见 [parseLed]），一旦主机不在了
+     * 它们就是假状态：真机（PHW110 + Windows PC）实测，断开连接后 App 顶栏仍然
+     * 亮着断开前的 SCR / CAPS / NUM，用户会以为主机当前就是这个状态。
+     * 所有「主机已经不在了」的路径（断连 / 注销 / 主机虚拟拔线）都要调这里再 emit。
+     */
+    private fun resetLeds() {
+        caps = false
+        num = false
+        scroll = false
     }
 
     private fun parseLed(data: ByteArray?) {
@@ -596,6 +623,8 @@ class BluetoothHidController(
         host = null
         registered = false
         binding = false
+        // 会话结束，别把上一台主机的 LED 状态留给下一次 start。
+        resetLeds()
         stateName = "idle"
     }
 
