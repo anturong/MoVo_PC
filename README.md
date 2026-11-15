@@ -22,6 +22,8 @@ MoVo 里打包了**互不依赖的两套东西**，请分开理解：
 
 ## 功能
 
+> 📖 **第一次用蓝牙键盘？先看 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)** —— 三个面板怎么切、Windows 必须勾选 HID 服务、三颗灯是什么意思、`Std`/`Compat` 该用哪个，都写在那里。
+
 - **蓝牙键盘模式（软件 B）**：手机注册成经典蓝牙 HID 键盘，给电视发方向键 / 确认 / 返回 / 输入 / 音量、触控板指针与游戏手柄报文。SDP 注册**四个顶层集合、共 229B**：Keyboard(Report 1, 8B) / Consumer(2) / Mouse(3) / Gamepad(4, 14B)，即 `65+25+54+85=229`。**已配对过的宿主升级后必须删除配对重连**，否则主机沿用缓存的旧 SDP 描述符，新增集合不生效（见 [BT_HID_TROUBLESHOOTING.md](docs/BT_HID_TROUBLESHOOTING.md) 3.1 / 3.2.1 节）。入口 `openBtKeyboard(context)` / 路由 `/bt`；键盘皮肤（8 套内置预设 + 自定义配色）在顶栏主题 chip 或「设置 > 键盘外观」切换。详见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)
 - **文字转发**（默认模式）：手机上打字（含语音转文字），停顿自动发送，文字直接粘贴进电脑光标处
 - **电脑剪贴板同步**（设置页开关）：电脑上复制的内容自动推送到手机并写入手机剪贴板，液晶屏确认显示；点历史记录一键复制
