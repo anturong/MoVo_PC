@@ -39,7 +39,8 @@ class KeyDef {
   final HidAction? action;
 
   /// 导航键角色：up / down / left / right / ok / back / home。
-  /// 由当前 NavScheme 决定实际报文，界面上可在电视现场切换。
+  /// 由当前宿主能力表（host_capability.dart）按兜底顺序解析实际报文，
+  /// 诊断弹窗可现场切换预设包。
   final String? navRole;
 
   /// 粘性修饰键（Shift / Ctrl / Alt），按住时并入 modifier 字节。

@@ -9,6 +9,7 @@ import 'gamepad_panel.dart';
 import 'hid_channel.dart';
 import 'hid_codes.dart';
 import 'hid_protocol.dart';
+import 'host_capability.dart';
 import 'host_override.dart';
 import 'key_layouts.dart';
 import 'input_mode.dart';
@@ -46,7 +47,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   StreamSubscription<Map<String, dynamic>>? _sub;
 
   Map<String, dynamic> _state = <String, dynamic>{'state': 'idle'};
-  NavScheme _nav = kNavRemote;
+
+  /// 当前宿主能力表（N2）：三集合 + 每键兜底顺序。初值 = 未知设备的保守
+  /// 安全默认（= 遥控器预设包：键盘标准 usage、Consumer 只认返回/主页、
+  /// 不假设鼠标集合）。档案匹配 / 手动选预设后整体替换。
+  HostCapability _capability = kCapDefault;
+
+  /// 当前导航预设包 id；空串 = 机型档案自定义能力表（诊断弹窗预设 chips
+  /// 无选中项，见 [_showDebug]）。与 `device_overrides` 的 `nav` 字段同域。
+  String _navPreset = kPresetRemote.id;
   KeyLayout _layout = kKeyLayouts.first;
   bool _padOpen = false;
   int _modifier = 0;
@@ -162,7 +171,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   /// 触控板模式：true = 真鼠标指针（Report 3，宿主肯建鼠标设备时出光标）；
   /// false = 方向键降级（给不认鼠标集合的主机兜底）。
-  bool _padPointer = true;
+  ///
+  /// N2：初值跟能力表走 —— 未知设备保守默认**不假设宿主有鼠标集合**，
+  /// 默认方向键降级；档案匹配后在 [_applyQuirks] 里按 touchpad.pointer 修正
+  /// （华为/坚果档案 pointer: true → 仍默认指针，已验证行为不变）。
+  bool _padPointer = kCapDefault.mouseAxes;
 
   final Map<int, Offset> _padPointers = <int, Offset>{};
 
@@ -314,11 +327,14 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     });
     if (entry == null) return;
     if (entry.nav != null) {
-      final NavScheme nav = kNavSchemes.firstWhere(
-        (NavScheme scheme) => scheme.id == entry.nav,
-        orElse: () => _nav,
-      );
-      if (nav.id != _nav.id) setState(() => _nav = nav);
+      // 手动记忆的预设包优先于档案能力表：按 id 找预设包，找不到保持当前。
+      final NavPreset? preset = navPresetById(entry.nav!);
+      if (preset != null && preset.id != _navPreset) {
+        setState(() {
+          _capability = preset.capability;
+          _navPreset = preset.id;
+        });
+      }
     }
     if (entry.dpad != null) {
       final GamepadDpadMode mode = GamepadDpadMode.values.firstWhere(
@@ -414,12 +430,17 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   /// 把档案里的 quirks 落到现有开关：legacyHost → 原生开关通道，
-  /// nav_scheme → 键盘屏 NavScheme，dpad_mode → 手柄面板 GamepadDpadMode。
-  /// 其余 quirks（consumer_keys / touchpad.* / axes_supported）只存档不生效。
+  /// 能力表（档案 cap.* / keys.* 或 nav_scheme 映射的预设包）→ 键盘屏码表，
+  /// dpad_mode → 手柄面板 GamepadDpadMode，touchpad.pointer → 触控板初值。
+  /// 其余 quirks（consumer_keys / axes_supported）只存档不生效。
   ///
   /// **手动记忆优先**：这台设备被用户手动改过的那一项不回退到档案值。
   /// 另外 legacy 走 `source: auto` 下发 —— 档案值不是用户的选择，若记成
   /// manual，之后「清除本机手动设置」就恢复不回档案值了。
+  ///
+  /// 能力表优先级（N2）：手动记忆 nav > 档案自定义能力表 > nav_scheme 旧键
+  /// 映射的预设包 > 保守安全默认。指针模式只跟档案 touchpad.pointer 走
+  /// （既有字段，语义不变），能力表的 mouseAxes 只在无档案时作为保守初值。
   Future<void> _applyQuirks(DeviceProfile p) async {
     final bool manualLegacy = _override?.isManual == true && _override?.legacy != null;
     // legacyHost：只在与原生当前状态不同时下发，避免触发无谓的 emit 回环。
@@ -432,13 +453,31 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         if (mounted) setState(() => _legacyHost = p.keyboard.legacyHost);
       } catch (_) {}
     }
-    // nav_scheme：按 id 找现有 NavScheme，找不到保持当前方案。
+    // 能力表：档案自定义能力表整体替换；没写 cap.* / keys.* 时按旧键
+    // nav_scheme 映射到预设包（remote / hybrid / keyboard），旧档案继续生效。
+    // （QA-BUG-1 修复：这里不许加「_navPreset 已为空就跳过」的守卫 ——
+    // 同屏切主机时 A 机档案的自定义表会残留到 B 机。同档案重放本来就
+    // 是等值替换，幂等无害，直接整体替换即可。）
     if (_override?.nav == null) {
-      final NavScheme nav = kNavSchemes.firstWhere(
-        (NavScheme s) => s.id == p.keyboard.navScheme,
-        orElse: () => _nav,
-      );
-      if (nav.id != _nav.id) setState(() => _nav = nav);
+      if (p.capability != null) {
+        setState(() {
+          _capability = p.capability!;
+          _navPreset = '';
+        });
+      } else {
+        final NavPreset? preset = navPresetById(p.keyboard.navScheme);
+        if (preset != null && preset.id != _navPreset) {
+          setState(() {
+            _capability = preset.capability;
+            _navPreset = preset.id;
+          });
+        }
+      }
+    }
+    // 指针模式跟随档案 touchpad.pointer；无档案的未知设备保持保守默认
+    // （方向键降级，见 _padPointer 初值）。
+    if (p.touchpad.pointer != _padPointer) {
+      setState(() => _padPointer = p.touchpad.pointer);
     }
     // dpad_mode：native / android / web。
     if (_override?.dpad == null) {
@@ -465,6 +504,26 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     setState(() {
       _override = (_override ?? HostOverride(address: address)).copyWith(
         dpad: value,
+        source: HostOverride.kSourceManual,
+      );
+    });
+  }
+
+  /// 手动切换导航预设包：记进当前设备的记忆（原生单字段写入 nav，来源
+  /// manual）。没连主机就不落表 —— 与 dpad 记忆同一规则：没有地址可归属，
+  /// 宁可下次用默认值。
+  Future<void> _persistNavPreset(String id) async {
+    final String address = _currentAddress;
+    if (address.isEmpty) return;
+    try {
+      await _hid.setOverrideField(address, 'nav', id);
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _override = (_override ?? HostOverride(address: address)).copyWith(
+        nav: id,
         source: HostOverride.kSourceManual,
       );
     });
@@ -509,7 +568,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   HidAction? _actionOf(KeyDef k) {
-    if (k.navRole != null) return _nav.actions[k.navRole];
+    // 导航键按能力表解析：兜底顺序里第一个「该宿主认」的候选；候选全空
+    // 返回 null（键帽置灰、按下不发）。
+    if (k.navRole != null) return _capability.actionFor(k.navRole!);
     if (_fnLatch && k.label.startsWith('F')) {
       final HidAction? fn = fnActionOf(k.label);
       if (fn != null) return fn;
@@ -621,8 +682,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   /// 短按一下导航键：按下 + 释放。浮动触控板与三键条都走这里。
+  /// 候选全空（这台宿主不认任何候选码）时静默不发 —— 键帽已置灰，
+  /// 不静默发无效码。
   Future<void> _tapNav(String role) async {
-    final HidAction? a = _nav.actions[role];
+    final HidAction? a = _capability.actionFor(role);
     if (a == null) return;
     await _send(a.report, pressReport(a));
     await Future<void>.delayed(const Duration(milliseconds: 45));
@@ -1625,6 +1688,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       ink = _stickyInk;
     }
 
+    // N2：宿主能力表里候选全空的界面键 → 置灰（不静默发无效码）。
+    // 键位照常显示、字迹降到 35% 不透明度，用户能看出「这颗键在这台主机上没路走」。
+    final bool navUnavailable =
+        k.navRole != null && _capability.actionFor(k.navRole!) == null;
+    if (navUnavailable) {
+      ink = ink.withValues(alpha: 0.35);
+      sub = sub.withValues(alpha: 0.35);
+    }
+
     // 字母键大小写：带 F 行版按设计稿恒为大写（像实体键帽印字），
     // 无 F 行版跟随 Shift / Caps 实时变化。
     String legend = k.label;
@@ -2414,27 +2486,39 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  '导航键报文逻辑',
+                  '导航键能力表（预设包，按 MAC 记忆）',
                   style: TextStyle(fontSize: 12, color: Color(0xFF9AA4AD)),
                 ),
                 const SizedBox(height: 4),
                 Wrap(
                   spacing: 8,
                   children: <Widget>[
-                    for (final NavScheme s in kNavSchemes)
+                    for (final NavPreset s in kNavPresets)
                       ChoiceChip(
                         label: Text(
                           s.label,
                           style: const TextStyle(fontSize: 11),
                         ),
-                        selected: _nav.id == s.id,
+                        selected: _navPreset == s.id,
                         onSelected: (_) {
-                          setState(() => _nav = s);
+                          setState(() {
+                            _capability = s.capability;
+                            _navPreset = s.id;
+                          });
+                          _persistNavPreset(s.id);
                           Navigator.of(ctx).pop();
                         },
                       ),
                   ],
                 ),
+                if (_navPreset.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 6),
+                    child: Text(
+                      '当前是机型档案的自定义能力表；选择预设包会覆盖它',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF59646D)),
+                    ),
+                  ),
               ],
             ),
             actions: <Widget>[

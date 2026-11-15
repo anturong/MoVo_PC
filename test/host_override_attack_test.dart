@@ -19,7 +19,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:movo_input/bt/gamepad_panel.dart';
 import 'package:movo_input/bt/hid_channel.dart';
-import 'package:movo_input/bt/hid_codes.dart';
+import 'package:movo_input/bt/host_capability.dart';
 import 'package:movo_input/bt/host_override.dart';
 
 void main() {
@@ -439,11 +439,11 @@ void main() {
 
   // ------------------------------------------- nav / dpad 取值域必须能对上档案
   group('nav / dpad 取值域（记忆恢复不能静默落空）', () {
-    test('nav id 必须能在 kNavSchemes 里找到（否则 _loadOverrideFor 静默回退）', () {
+    test('nav id 必须能在 kNavPresets 里找到（否则 _loadOverrideFor 静默回退）', () {
       final Set<String> ids =
-          kNavSchemes.map((NavScheme s) => s.id).toSet();
+          kNavPresets.map((NavPreset s) => s.id).toSet();
       for (final String id in <String>['remote', 'hybrid', 'keyboard']) {
-        expect(ids.contains(id), isTrue, reason: '记忆里的 nav=$id 必须有对应方案');
+        expect(ids.contains(id), isTrue, reason: '记忆里的 nav=$id 必须有对应预设包');
       }
     });
 
@@ -463,13 +463,14 @@ void main() {
         'dpad': 'web',
       });
       expect(e, isNotNull);
+      final String navId = e!.nav ?? '';
       expect(
-        kNavSchemes.firstWhere((NavScheme s) => s.id == e!.nav).id,
+        navPresetById(navId)!.id,
         'hybrid',
       );
       expect(
         GamepadDpadMode.values
-            .firstWhere((GamepadDpadMode m) => m.label.toLowerCase() == e!.dpad),
+            .firstWhere((GamepadDpadMode m) => m.label.toLowerCase() == e.dpad),
         GamepadDpadMode.web,
       );
     });

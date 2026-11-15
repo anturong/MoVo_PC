@@ -14,6 +14,12 @@ quirks.touchpad.scroll_wheel: true
 quirks.touchpad.sensitivity: 1.0
 quirks.gamepad.dpad_mode: native
 quirks.gamepad.axes_supported: true
+# N2 宿主能力表（2026-11-13 端到端实测，getevent 佐证见正文）：
+# 键盘集合整体有效（字母数字 / 方向 0x4F–0x52 / Enter 0x28 / Esc 0x29）；
+# Consumer 方向 0x042–0x045 不产生任何输入事件 —— 允许清单里不声明即不认；
+# 返回 0x0224 / 主页 0x0223 有效；鼠标集合未确认，不声明（走保守默认）。
+cap.keyboard: standard
+cap.consumer: [0x0223, 0x0224]
 ---
 
 # 华为 KANT-350C「主卧的智慧屏」
@@ -31,6 +37,7 @@ quirks.gamepad.axes_supported: true
 | Consumer Menu Up/Down/Left/Right (0x042–0x045) | **不产生任何输入事件**（内核没映射），方向键必须走键盘 `0x4F–0x52` |
 | Consumer 0x0223/0x0224 | 主页 / 返回 可用 |
 | Consumer 音量/播放 0x0E9/0x0EA/0x0E2/0x0CD | 可用（Generic.kl 有映射） |
+| 能力表（N2 `cap.*`） | `cap.keyboard: standard`；`cap.consumer: [0x0223, 0x0224]`；`cap.mouse` 不声明（未确认，走保守默认） |
 
 ## 证据链（完整版见 ADB_KEYCODE_PROBE.md）
 

@@ -79,8 +79,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 20));
     expect(tester.takeException(), isNull);
 
+    // N2 之后未知设备保守默认是方向键降级（不假设宿主有鼠标集合），
+    // 本 suite 测指针路径：手动把「指针 / 方向键」Switch 切到指针模式。
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
     final Finder hint = find.text('滑动移动指针');
-    expect(hint, findsOneWidget, reason: '触控板默认是指针模式');
+    expect(hint, findsOneWidget, reason: '切到指针模式后提示应为指针文案');
     return tester.getRect(
       find.ancestor(of: hint, matching: find.byType(ClipRRect)).first,
     );
@@ -161,7 +167,7 @@ void main() {
   testWidgets('方向键模式：滑动走四向 tapNav，不发鼠标位移报文',
       (WidgetTester tester) async {
     final Rect surface = await pumpScreen(tester);
-    // 触控板右上那颗「指针 / 方向键」Switch 关掉 = 方向键降级模式。
+    // pumpScreen 已切到指针模式；这颗「指针 / 方向键」Switch 关掉 = 方向键降级。
     await tester.tap(find.byType(Switch));
     await tester.pump();
     expect(tester.takeException(), isNull);

@@ -75,7 +75,14 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
     expect(tester.takeException(), isNull);
-    expect(find.text('滑动移动指针'), findsOneWidget, reason: '触控板默认指针模式');
+
+    // N2 之后未知设备保守默认是方向键降级（不假设宿主有鼠标集合），
+    // 本 suite 测指针模式的三键报文：手动把 Switch 切到指针模式。
+    await tester.tap(find.byType(Switch));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+
+    expect(find.text('滑动移动指针'), findsOneWidget, reason: '切到指针模式后提示应为指针文案');
   }
 
   /// 点一颗按键并让「按下 → 45ms → 抬起」两步都落地。

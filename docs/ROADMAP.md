@@ -1,6 +1,6 @@
 # 路线图 · 当前进度与后续计划
 
-> 最后更新：2026-11-15（v1.29.2 收尾后；N1 别名拆分 + 词边界已完成，未随包发版）
+> 最后更新：2026-11-15（N1 + N2 + N5 已完成，未随包发版；下一步 N3/N4 与计划 1）
 
 本文件记录**当前进度与后续计划**：已闭环的能力只留结论、证据指针与遗留缺口，
 未开工的部分保留设计要点与验收标准。面向使用者的说明见 [USER_GUIDE.md](USER_GUIDE.md)，
@@ -15,7 +15,7 @@
 | 验证基线 | `flutter analyze` No issues found / `flutter test` **181 条全绿**（18 个 suite）/ 真机 PHW110 装机验证 |
 | 计划 2 设备级配置记忆 | ✅ v1.29.1 已发版，PC 真机验收通过（下文只留结论） |
 | 计划 3 两块地基 | ✅ v1.29.1 `device_overrides` + v1.29.2 机型档案内置 |
-| **下一步（优先）** | **计划 3 主体 N2**：宿主能力表与每键兜底顺序（N1 ✅ 已完成，见计划 3 表） |
+| **下一步（优先）** | **计划 3 收尾**：N3 逐台探针累积（长期）+ N4 真机补测收口；收尾时**必交付 `docs/PROBE_HOWTO.md`**；Tab/Menu 接入能力表（能力表侧已就绪，见待评估）；计划 1 XInput 桥接排后 |
 | 之后 | 计划 1 Windows XInput / ViGEmBus 桥接（选型设计已备好，未开工） |
 | **开源交付物** | 计划 3 收尾时**必须同时交付独立探针文档**，见下文「开源自助适配闭环」；能力做完不等于交付完成 |
 | 真机遗留 | 见文末「待补测（真机，统一清单）」10 项，均不阻塞开发 |
@@ -159,10 +159,10 @@ B5 主动点亮三灯后换主机、升级迁移。
 | # | 事项 | 为什么现在做 / 判据 |
 |---|---|---|
 | **N1** ✅ 已完成（2026-11-15，全量测试 215 条全绿，未随包发版） | 档案 `bt_name` 拆 `model_aliases`（参与自动匹配）/ `brand_aliases`（仅提示，不套参数）；含 ASCII 字母数字的别名走 **token 边界**（命中段左右不得紧邻 `[0-9A-Za-z]`，`H70` 不再误命中 `OPPO H700`），纯 CJK 别名子串命中；旧键 `bt_name` 兼容回读，`toJson` 三键镜像（新旧 App 双向兼容）。坚果档去掉裸「坚果」，改「坚果投影」（「卧室的坚果投影」由其子串命中）。实现 `lib/services/device_profile.dart`，测试 `test/n1_alias_boundary_test.dart`（16 条）+ `test/qa_n1_adversarial_test.dart`（21 条），QA-I 翻正为已修复 |
-| **N2** | 宿主能力表 + 每键兜底顺序 | 按下节结构替换 3 套 `NavScheme` 硬编码；沿用 `device_overrides` 的「随包内置 + 按设备覆盖」容器，未知设备走保守安全默认；改动面涉及 `hid_codes.dart` / `device_profile.dart` / 渲染层 |
+| **N2** ✅ 已完成（2026-11-15，全量测试 256 条全绿 0 skip，未随包发版） | 新增 `lib/bt/host_capability.dart`：`HostCapability` 三集合（keyboard/consumer 允许清单 + mouseAxes）+ `keys` 每键有序候选（键存在但空 = 显式不可用置灰，键不存在 = 默认顺序），`actionFor` 取首个宿主认的候选；三档改 `NavPreset` 预设包（id 与旧 NavScheme / `device_overrides.nav` / `nav_scheme` 逐字对齐，报文语义与旧 kNavRemote/Hybrid/Keyboard 等价，测试锁定）；优先级链四层：手动 override > 档案 cap.*/keys.* > nav_scheme 预设 > 保守默认（未知设备：标准键盘 usage + Consumer 只发 0x0223/0x0224 + 不假设鼠标集合，触控板初值改方向键降级、Switch 可切回）；华为/坚果档案携带实测能力表（华为 `cap.keyboard: standard` + `cap.consumer: [0x0223,0x0224]`）。实现 + 测试 `test/n2_host_capability_test.dart`（22 条）；QA 回归中发现并修复 QA-BUG-1（`_applyQuirks` 多余守卫导致屏内切主机能力表残留，探针测试已转正并做变异验证） |
 | **N3** | 逐台补 `getevent -i` 位图 + `getevent -lt` 抓包 | **长期累积，不是开工门槛**；每补一台加一条、随时可发版，没有「等数据齐」的分支 |
 | **N4** | 真机补测收口 | 按文末「待补测（真机，统一清单）」逐项划掉，优先需要开投影的第 1、4、5 项 |
-| **N5** | 非阻塞整洁项 | `saveAll()` 私有化、`_profileKey` 转义（brand/model 含 `::` 会碰撞）—— 与 N1/N2 一起改，不单独发版 |
+| **N5** ✅ 已完成（与 N2 同批） | `saveAll()` → 私有 `_saveAll`（外部写只走 `importFromText`，全仓无遗漏调用点）；`_profileKey` 转义 `\`→`\\`、`:`→`\:`（可逆无碰撞），运行时计算值不落盘故无存量迁移问题 |
 
 > 计划 1（XInput 桥接）排在计划 3 之后；两者代码基本不重叠，可并行但不建议同时开工。
 
@@ -270,3 +270,7 @@ keys:                # 每个界面键的兜底顺序
 | `emit()` 里的 LED 值是执行时读取而非快照 | 理论竞态（断连瞬间可能消息与灯错配），概率≈0，仅记录 |
 | NUM 灯是否保留 | 本 App 无小键盘，该灯只能反映主机 NumLock 状态 |
 | SDP 缓存名刷新 | 改了产品名后，已配对的主机需删配对重连才显示新名字 |
+| Tab/Menu 未接入能力表 | keys.tab/keys.menu 解析与存档已就绪，仅 UI 接线未做；当前两键固定键盘码在华为/小米实测可用，接入属增强非修复 |
+| 切到无档案主机残留上一台能力表/指针初值 | N2 之前就存在的既有行为（_applyQuirks 只在有档案时重置）；建议断连时清 `_profile`/`_capability`/`_padPointer` |
+| 档案重放盖回触控板手动选择 | 用户手动切过触控板 Switch 后，换设备/清手动设置触发档案重放会把 pointer 盖回档案值；可考虑指针选择按 MAC 记忆 |
+| 华为档案 Consumer 清单偏保守 | 音量/播放等实测可用的 usage 未列入（Fn 层键不受能力表裁决，行为不变）；补探针时逐键登记 |

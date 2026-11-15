@@ -3,6 +3,9 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../bt/host_capability.dart';
+import 'app_log.dart';
+
 /// 蓝牙机型适配档案（开源社区共建）。
 ///
 /// 每台机型一份 `.md`：头部 YAML front-matter（机器可读）+ 正文证据（人可读）。
@@ -15,9 +18,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///
 /// quirks 落地情况：
 ///   * `quirks.keyboard.legacy_host` → 原生 legacyHost 开关（2 字节键盘报文兜底）
-///   * `quirks.keyboard.nav_scheme`  → 键盘屏 NavScheme（remote / hybrid / keyboard）
+///   * `quirks.keyboard.nav_scheme`  → 导航预设包（remote / hybrid / keyboard，
+///                                     N2 起映射到 host_capability.dart 的
+///                                     [NavPreset]，旧档案键继续生效）
 ///   * `quirks.gamepad.dpad_mode`    → 手柄面板 GamepadDpadMode（native / android / web）
 ///   * 其余字段（consumer_keys / touchpad.* / axes_supported）先存档不生效，字段留好。
+///
+/// 宿主能力表（N2，front-matter 任一 `cap.*` / `keys.*` 键出现即启用）：
+///   * `cap.keyboard: standard | none | [0x4F, keyboard.0x52, Enter]`
+///     键盘集合实测有效键码（允许清单，not-listed = 不认）
+///   * `cap.consumer: none | [0x0223, consumer.ac_home, ac_back]`
+///     Consumer 集合实测有效 usage；未声明 = 保守默认（只认返回/主页）
+///   * `cap.mouse: true | false`    REL_X/Y 是否被认（默认 false，不假设）
+///   * `keys.<界面键>: [keyboard.0x52, consumer.menu_up]`
+///     每键兜底顺序；整值 `none` = 该键在这台宿主上不可用（UI 置灰）
+///   * 未指定的部分回落保守安全默认；未知 token 跳过并记日志，不抛异常
 class DeviceProfile {
   /// 品牌（打头，如「华为」「坚果」）。
   final String brand;
@@ -54,6 +69,10 @@ class DeviceProfile {
   /// 手柄 quirks。
   final GamepadQuirks gamepad;
 
+  /// 宿主能力表（N2：三集合 + 每键兜底顺序）。null = 档案没写 `cap.*` /
+  /// `keys.*`，键盘屏按 `quirks.keyboard.nav_scheme` 映射的预设包处理。
+  final HostCapability? capability;
+
   /// 正文证据（front-matter 之后的部分），原样保存供查看。
   final String evidence;
 
@@ -68,6 +87,7 @@ class DeviceProfile {
     this.keyboard = const KeyboardQuirks(),
     this.touchpad = const TouchpadQuirks(),
     this.gamepad = const GamepadQuirks(),
+    this.capability,
     this.evidence = '',
   });
 
@@ -149,6 +169,7 @@ class DeviceProfile {
         'bt_name': modelAliases,
         'tested_by': testedBy,
         'date': date,
+        'capability': capability?.toJson(),
         'quirks': <String, dynamic>{
           'keyboard': <String, dynamic>{
             'legacy_host': keyboard.legacyHost,
@@ -203,6 +224,7 @@ class DeviceProfile {
         dpadMode: gp['dpad_mode']?.toString() ?? 'native',
         axesSupported: gp['axes_supported'] != false,
       ),
+      capability: HostCapability.fromJson(json['capability']),
       evidence: json['evidence']?.toString() ?? '',
     );
   }
@@ -277,7 +299,7 @@ class DeviceProfileParseException implements Exception {
 ///   * 内置发布层：随 APK 打包的 `.md` asset（清单见 [kBundledAssets]），只读。
 ///
 /// 内置档案**绝不写回** prefs：否则 App 升级换内置档案时，旧副本会被固化在用户层
-/// 且永远优先，以后改不动。写入路径（[importFromText] / [saveAll]）只走 [_loadStored]。
+/// 且永远优先，以后改不动。写入路径（[importFromText]）只走 [_loadStored]。
 class DeviceProfileStore {
   static const String kProfilesKey = 'movo_device_profiles';
 
@@ -356,6 +378,11 @@ class DeviceProfileStore {
         .toLowerCase();
     final String dpadMode =
         (kv['quirks.gamepad.dpad_mode'] ?? 'native').trim().toLowerCase();
+    // N2 宿主能力表：任一 cap.* / keys.* 键出现才解析成 [HostCapability]；
+    // 一个都没写 → null（调用方走 nav_scheme 预设包 / 保守默认）。
+    final bool hasCapabilityKeys = kv.keys.any(
+      (String k) => k.startsWith('cap.') || k.startsWith('keys.'),
+    );
     return DeviceProfile(
       brand: brand.trim(),
       model: model.trim(),
@@ -391,9 +418,47 @@ class DeviceProfileStore {
         axesSupported:
             _parseBool(kv['quirks.gamepad.axes_supported'], true),
       ),
+      capability:
+          hasCapabilityKeys ? _parseCapability(kv) : null,
       evidence: evidence,
     );
   }
+
+  /// 解析 front-matter 里的宿主能力表（`cap.*` / `keys.*`）。
+  ///
+  /// 未指定的部分回落**保守安全默认**：键盘集合 = 标准 usage、Consumer =
+  /// 只认返回/主页、鼠标 = 不认。未知 token 经 [parseCandidateToken] 等函数
+  /// 跳过并记入 AppLog，绝不抛异常（坏档案最多回到保守默认）。
+  HostCapability _parseCapability(Map<String, String> kv) {
+    Set<int> keyboard = HostCapability.standardKeyboard.toSet();
+    Set<int> consumer = Set<int>.of(kSafeConsumerUsages);
+    bool mouseAxes = false;
+    final Map<String, List<HidAction>> keys = <String, List<HidAction>>{};
+
+    final String? kbRaw = kv['cap.keyboard'];
+    if (kbRaw != null) keyboard = parseKeyboardSet(kbRaw, onWarning: _warnCapToken);
+    final String? acRaw = kv['cap.consumer'];
+    if (acRaw != null) consumer = parseConsumerSet(acRaw, onWarning: _warnCapToken);
+    final String? mouseRaw = kv['cap.mouse'];
+    if (mouseRaw != null) mouseAxes = parseMouseCapability(mouseRaw);
+
+    for (final String key in kv.keys) {
+      if (!key.startsWith('keys.')) continue;
+      final String id = key.substring('keys.'.length).trim().toLowerCase();
+      if (id.isEmpty) continue;
+      // 整值 `none` 会解析成空列表 = 该键显式不可用（区别于「未写」）。
+      keys[id] = parseCandidateList(kv[key] ?? '', onWarning: _warnCapToken);
+    }
+    return HostCapability(
+      keyboard: keyboard,
+      consumer: consumer,
+      mouseAxes: mouseAxes,
+      keys: keys,
+    );
+  }
+
+  /// 能力表 token 解析警告的唯一出口：进 AppLog（调试页可见），不上抛。
+  void _warnCapToken(String message) => AppLog.add('机型档案: $message');
 
   /// 单行解析：`key: value`；缩进的 `  - item` 行挂到上一个数组键上。
   /// 注意 dash 行必须先于冒号判断处理（条目本身可能含冒号，也可能不含）。
@@ -496,10 +561,21 @@ class DeviceProfileStore {
   }
 
   /// 同型号判定键：brand + model 完全一致才算同一份。
-  static String _profileKey(DeviceProfile p) => '${p.brand}::${p.model}';
+  ///
+  /// 两段各自转义（N5 整洁项）：brand/model 本身含 `::` 时裸拼接会碰撞
+  /// （('a::b', 'c') 与 ('a', 'b::c') 都是 `a::b::c`，去重会误删一份档案）。
+  /// 转义规则：`\` → `\\`、`:` → `\:`，因此转义后的段内不可能出现裸 `::`，
+  /// 分隔符唯一，映射可逆。
+  static String _profileKey(DeviceProfile p) =>
+      '${_escapeKeyPart(p.brand)}::${_escapeKeyPart(p.model)}';
 
-  /// 保存「用户导入」档案到 prefs。调用方不要传 [loadAll] 的合并结果。
-  Future<void> saveAll(List<DeviceProfile> profiles) async {
+  static String _escapeKeyPart(String part) =>
+      part.replaceAll('\\', '\\\\').replaceAll(':', '\\:');
+
+  /// 写用户层 prefs（N5 收口为私有）。外部写路径只走 [importFromText]：
+  /// 防止把 [loadAll] 的合并结果（含内置档）固化进 prefs —— 内置档一旦
+  /// 落盘，升级换内置档案时旧副本会永远优先、改不动。
+  Future<void> _saveAll(List<DeviceProfile> profiles) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       kProfilesKey,
@@ -516,7 +592,7 @@ class DeviceProfileStore {
     stored.removeWhere((DeviceProfile p) =>
         p.brand == profile.brand && p.model == profile.model);
     stored.add(profile);
-    await saveAll(stored);
+    await _saveAll(stored);
     return profile;
   }
 

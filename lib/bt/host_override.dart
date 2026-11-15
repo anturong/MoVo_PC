@@ -44,7 +44,8 @@ class HostOverride {
   /// 旧主机兼容（2 字节键盘报文）。null = 没记忆。
   final bool? legacy;
 
-  /// 导航键方案 id（与 `hid_codes.dart` 的 `NavScheme.id` 对齐）。null = 没记忆。
+  /// 导航预设包 id（与 `host_capability.dart` 的 `NavPreset.id` 对齐）。
+  /// null = 没记忆。
   final String? nav;
 
   /// 手柄 D-pad 档位（`native` / `android` / `web`）。null = 没记忆。
