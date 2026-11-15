@@ -754,3 +754,11 @@ Guide 键自绘图形、手柄逐台真机回归。
 - **日志抑制已修复**：`adb shell setprop persist.log.tag V`（persist 属性，重启不丢）。ColorOS 重启后会把应用日志级别重置导致"没眼睛"——交接文档已收录此恢复命令。修复后 122 行日志即刻恢复。
 - **双切字节级证据（07:08:59–07:09:08 全链）**：registerApp accepted → 系统挂回电视 → connectRetry #1 connect 电视 ok → 用户随即点 PC（hostHistory 翻转）→ applyHostOverride PC → connect PC ok → **07:09:02 停止重连（已连接）** → sendReport 键码正常流出。快速连点两台设备无时序竞争，hostHistory/override/重连停止全部正确。
 - **1.29.4 前提修正**：「Windows 不认设备端 HID 重连」来自脏状态会话（反复切换叠加）；干净会话里 PC 设备端直连成功。被动待连大改**暂缓**，仅保留小项：切换时立即停发旧宿主报文。待周六坚果/小米样本再定是否需要宿主类型分流。
+
+### 补记 · 2026-11-16 07:28（1.29.4：切换停发 + 覆盖安装零操作恢复首次成功）
+
+- **切换停发落地**：`sendReport` 只发给协议栈确认 `STATE_CONNECTED` 的设备；未就绪时拦截 + 限频日志（1s）。切换瞬间的"200 条被拒刷屏"根除，Dart 侧收到 false 只显示「报文未送出」，无副作用。
+- **⭐ 覆盖安装后零操作自恢复首次实测成功**：07:24 覆盖安装 1.29.4 → 用户零操作 → 服务自动拉起（ServiceRecord 证据：`tempAllowListReason: MY_PACKAGE_REPLACED, code:PACKAGE_REPLACED`）→ PC 链路 `STATE_CONNECTED`（bluetooth_manager 实证）→ Windows `HID Keyboard Device` 在线 → 用户确认键盘回来了。
+- **结论修正（推翻 07:09 前的记录）**：`MY_PACKAGE_REPLACED` 被"拦"不是 ColorOS 一刀切——**用户在 ColorOS 设置里开启「自启动」后广播即放行**。判定链：自启动关 = 拦截（昨天证据）；自启动开 = 放行（今天证据）。
+- **1.29.4 被动待连大改维持暂缓**：干净会话双切（含 PC 回程）字节级证据正常（07:09 链），切换停发小项落地后无新异常。周六坚果/小米样本再定宿主分流是否需要。
+- **待复验**：重启（非覆盖安装）路径——自启动已放行广播，理论上 BOOT_COMPLETED 也应放行，下次重启顺路验证。

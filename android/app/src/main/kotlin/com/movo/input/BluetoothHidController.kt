@@ -14,6 +14,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
@@ -53,6 +54,8 @@ class BluetoothHidController private constructor(private val appContext: Context
     private val adapter: BluetoothAdapter? = BluetoothAdapter.getDefaultAdapter()
     private var hid: BluetoothHidDevice? = null
     private var host: BluetoothDevice? = null
+    /** 切换停发的限频日志时间戳（elapsedRealtime，ms）。 */
+    private var lastSuppressLogAt = 0L
     private var pendingStart: MethodChannel.Result? = null
 
     /**
@@ -790,6 +793,24 @@ class BluetoothHidController private constructor(private val appContext: Context
         val dev = host
         val h = hid
         if (dev == null || h == null || !registered) {
+            result.success(false)
+            return
+        }
+        // 切换停发（1.29.4 小项）：connect() 会先把 host 指向新设备，但 HID 链路
+        // 未必已建立（Windows 类宿主尤其如此，实测切换瞬间 200 条被拒刷屏）。
+        // 报文只发给协议栈确认 CONNECTED 的设备；未就绪时拦截并限频记日志
+        // （1s 一次防刷屏）。Dart 侧收到 false 只显示「报文未送出」，无副作用。
+        val connState = try {
+            h.getConnectionState(dev)
+        } catch (e: Exception) {
+            BluetoothProfile.STATE_DISCONNECTED
+        }
+        if (connState != BluetoothProfile.STATE_CONNECTED) {
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastSuppressLogAt > 1000L) {
+                lastSuppressLogAt = now
+                Log.d(TAG, "sendReport 抑制：${dev.address} state=$connState（切换/重连中，未 CONNECTED 不发）")
+            }
             result.success(false)
             return
         }
