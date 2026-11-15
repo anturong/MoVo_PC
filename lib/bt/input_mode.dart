@@ -40,7 +40,7 @@ enum InputMode {
   /// PC 自定义键盘 + 布局编辑器）。
   bool get uiReady => true;
 
-  /// 报文已真正发得出去：只有电视键盘。其余模式进得去、看得见、按得动，
-  /// 但 HID 集合尚未注册，不会给主机发任何包。
-  bool get hidReady => this == InputMode.tvKeyboard;
+  /// 报文已真正发得出去：电视键盘（Report 1/2/3）与游戏手柄（Report 4）。
+  /// 其余模式进得去、看得见、按得动，但 HID 集合尚未注册，不会给主机发任何包。
+  bool get hidReady => this == InputMode.tvKeyboard || this == InputMode.gamepad;
 }

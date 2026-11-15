@@ -1,8 +1,15 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../bt/keyboard_theme.dart';
+import '../services/device_profile.dart';
+import '../services/orientation.dart';
 import '../services/settings.dart';
 import '../version.dart';
 import '../widgets/lcd_panel.dart';
+import '../widgets/theme_picker.dart';
 import 'debug_screen.dart';
 
 /// 设置页：点阵样式调参 + 自动发送延时。
@@ -21,13 +28,73 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late LcdSettings _s;
   final _storage = SettingsStorage();
+  final _profileStore = DeviceProfileStore();
+
+  /// 键盘屏顶栏与这里共用同一个主题控制器：任一侧改主题，另一侧即时刷新。
+  final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
+  int _profileCount = 0;
 
   static const lim = LcdSettings.limits;
 
   @override
   void initState() {
     super.initState();
+    // 设置页是竖屏页面（列表 + 滑块），锁竖屏与首页一致。
+    lockPortraitOnly();
     _s = widget.initial;
+    _loadProfileCount();
+    // 读回磁盘上的选中主题（键盘屏可能还没被创建过）。
+    _themeCtl.load();
+  }
+
+  @override
+  void dispose() {
+    // 退出时仍锁竖屏：下面那层是首页，不能因为这里放开方向而跟着横过来。
+    lockPortraitOnly();
+    super.dispose();
+  }
+
+  Future<void> _loadProfileCount() async {
+    try {
+      final List<DeviceProfile> all = await _profileStore.loadAll();
+      if (mounted) setState(() => _profileCount = all.length);
+    } catch (_) {}
+  }
+
+  /// 导入机型适配档案（profiles/*.md：YAML front-matter + 证据正文）。
+  /// 同品牌+型号覆盖旧档；文件选择走 file_picker（系统文件选择器）。
+  Future<void> _importProfile() async {
+    try {
+      final FilePickerResult? result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: <String>['md', 'markdown'],
+      );
+      final String? path = result?.files.single.path;
+      if (path == null) return;
+      final String content = await File(path).readAsString();
+      final DeviceProfile profile = await _profileStore.importFromText(content);
+      await _loadProfileCount();
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('已导入机型档案：${profile.displayName}'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('导入失败：$e'),
+            backgroundColor: const Color(0xFF8B3A2F),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      }
+    }
   }
 
   void _update(LcdSettings s) {
@@ -64,6 +131,49 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
+          // ── 键盘外观（蓝牙键盘页皮肤；与键盘屏顶栏 chip 共用选择器）──
+          _sectionTitle('键盘外观'),
+          ValueListenableBuilder<KeyboardTheme>(
+            valueListenable: _themeCtl,
+            builder: (BuildContext ctx, KeyboardTheme t, Widget? _) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: SizedBox(
+                      // 设置页用紧凑预览条（5 段 / 16dp）；横幅式 44dp 留给选择面板卡片。
+                      height: 16,
+                      child: ThemeSwatchPreview(theme: t, compact: true),
+                    ),
+                  ),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.palette_outlined,
+                      color: Colors.white54),
+                  title: const Text('键盘主题',
+                      style: TextStyle(color: Colors.white70, fontSize: 14)),
+                  subtitle: Text('当前：${t.name} · 内置预设与自定义配色',
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0xFF757575))),
+                  onTap: () => showThemePicker(context),
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.color_lens_outlined,
+                      color: Colors.white54),
+                  title: const Text('自定义配色',
+                      style: TextStyle(color: Colors.white70, fontSize: 14)),
+                  subtitle: const Text('基于当前主题改各层颜色，用预设色板选择并保存',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+                  onTap: () => showThemeEditor(context, base: _themeCtl.value),
+                ),
+              ],
+            ),
+          ),
+
           _sectionTitle('PC 剪贴板'),
           SwitchListTile(
             value: _s.clipboardSync,
@@ -75,6 +185,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
             subtitle: const Text(
                 '电脑上复制的内容自动推送到手机并写入剪贴板（需已连接）',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+
+          // ── 蓝牙机型适配（开源社区共建档案）──
+          _sectionTitle('蓝牙机型适配'),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading:
+                const Icon(Icons.fact_check, color: Colors.white54),
+            title: const Text('导入机型适配',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: Text(
+              '选择 .md 适配档案（头部 YAML 字段 + 证据正文）；'
+              '连接宿主时按蓝牙名前缀自动套用 quirks。'
+              '已导入 $_profileCount 台机型',
+              style: const TextStyle(fontSize: 12, color: Color(0xFF757575)),
+            ),
+            onTap: _importProfile,
           ),
 
           // ── 调试（原主界面右上角小虫子）──

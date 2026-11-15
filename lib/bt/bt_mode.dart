@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import '../services/orientation.dart';
 import 'bt_connect_screen.dart';
 
 /// 软件 B 的唯一入口契约。
@@ -14,15 +14,11 @@ import 'bt_connect_screen.dart';
 /// 横屏只在真正按键盘的 BtKeyboardScreen 里切换，它自己在 initState/dispose 里管。
 Future<void> openBtKeyboard(BuildContext context) async {
   final NavigatorState navigator = Navigator.of(context);
-  await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-  ]);
+  // 进「选主机」页之前先锁竖屏；pop 回来再锁一次，保证回主页立刻是竖屏，
+  // 不会残留键盘页的横屏（横屏只属于 BtKeyboardScreen 自己）。
+  await lockPortraitOnly();
   await navigator.push<void>(
     MaterialPageRoute<void>(builder: (_) => const BtConnectScreen()),
   );
-  await SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-  ]);
+  await lockPortraitOnly();
 }

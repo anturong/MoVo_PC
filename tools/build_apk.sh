@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 一键出 APK（本机 Windows / Git Bash）。
 #
-# 前提：先跑过 tools/setup_toolchain.sh（D:/tools 下有 jdk17 / flutter / android-sdk）。
+# 前提：先跑过 tools/setup_toolchain.sh（D:/tools 下有 jdk17 / flutter329 / android-sdk）。
 # 代理端口每个会话可能不同，所以这里从环境变量取，注入 GRADLE_OPTS 后调用 flutter，
 # 不把端口写进 gradle.properties（写死过一次 10808，代理换端口后整个构建卡住）。
 #

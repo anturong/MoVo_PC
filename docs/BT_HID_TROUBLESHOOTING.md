@@ -28,6 +28,7 @@
 | 触控板滑了没反应 | 描述符里缺 Mouse 集合，主机没建 `mouse0` | `/proc/bus/input/devices` 里 `Handlers=` |
 | 键盘页右侧/底部按键被切 | Flutter 布局越界（与 HID 无关） | 第 5.1 节 |
 | 换屏后按键位置对不上（点 A 出 S） | 点击坐标来自过期的 `uiautomator dump` | 第 5.2 节 |
+| 手机日志 `connect ... ok=true` / `HID_DEVICE connected`，Windows PC 却没冒出任何新 HID 设备 | 配对记录缓存了旧 SDP 服务列表，Windows 没重新枚举 HID service | 第 3.2.1 节：PC 端删除配对重配 |
 
 ---
 
@@ -121,16 +122,95 @@ sendReport id=1 len=8 00:00:04:00:00:00:00:00
 此后**重连不再走 SDP**，日志里只有 `bta_hh_co_open: Found an existing device with the same handle`。
 所以：改 App、改描述符、加 Mouse 集合——全部不生效，报文按旧表解析。
 
-### 3.2 三个出现过的大小，正好三个时代
+### 3.2 四个出现过的大小，正好四个时代
 
 | 字节 | 内容 | 来源 |
 |---|---|---|
 | 111B | Mouse(ID1, 4B) + Keyboard(ID2, 2B) | 2023 年同款闭源 App 留下的缓存 |
 | 65B | Keyboard(ID1, 8B) | v1.28 我们注册的纯键盘 |
 | 90B | Keyboard(1) + Consumer(2) | v1.28 双集合 |
-| **144B** | Keyboard(1) + Consumer(2) + Mouse(3) | **v1.29 目标** |
+| **144B** | Keyboard(1) + Consumer(2) + Mouse(3) | v1.29 三集合 |
+| **229B** | Keyboard(1) + Consumer(2) + Mouse(3) + Gamepad(4) | **2026-11-15 四集合（当前）** |
 
-看到 `111B` 或 `65B` 而代码声明的是 `144B` → 就是这个坑。
+看到 `111B` / `65B` / `90B` / `144B` 而代码声明的是 `229B` → 就是这个坑。
+
+字节数以代码为唯一口径（`android/app/src/main/kotlin/com/movo/input/BluetoothHidController.kt` 的
+四个 `hidBytes(...)` 集合；`:145` `enableExtraCollections=true`、`:199` `enableGamepadCollection=true`，
+所以 `:222-227` 拼出来就是四集合全量，`:329` 原样传进 SDP、`:331` 日志打 `descriptor.size`）：
+
+```
+keyboardCollection 65 + consumerCollection 25 + mouseCollection 54 + gamepadCollection 85 = 229
+（65+25=90，+54=144，+85=229）
+```
+
+> 曾把四集合误写成 230B（多算 1 字节），按 230B 去读 `report_descriptor` 会永远读不到、
+> 误判成「缓存没刷新」。**验收只认 229B**。
+
+> **四集合上线注意（2026-11-15）**：新增手柄集合后描述符变成 229B。
+> **已配对过的宿主必须先在主机侧「忘记此设备 / 删除配对」，再重新配对连接**——
+> 主机在首次配对时把 SDP 描述符写进 `bt_config.xml`，之后重连不再走 SDP
+> （见 3.1 节），旧缓存（111B / 65B / 90B / 144B）会让 Report 4 手柄集合
+> 整个失效，表现为手柄按键、摇杆全无反应。只改 App / 只重连 / 只重启都不够。
+> **Windows PC 侧的实测证据链见第 3.2.1 节**（PnP 枚举里根本没出现新 HID 设备）。
+
+### 3.2.1 实测旁证：Windows PC 升级四集合后根本没枚举（2026-11-15）
+
+四集合（229B）上线当天用一台 Windows PC 复现了 3.1 节的缓存机制在**Windows 侧**的表现，
+结论与 Android 主机一致：**已配对的宿主不删除配对重连，新增集合永远不会生效**。
+
+| 项 | 值 |
+|---|---|
+| 主机 | Windows PC `DESKTOP-RECSLPS` |
+| 蓝牙适配器 | CSR USB 蓝牙 dongle，MAC `00:1A:7D:DA:71:11` |
+| 手机（PC 侧配对名） | `OPPO Reno10 5G` |
+| 版本 | 四集合描述符 229B（Keyboard1 / Consumer2 / Mouse3 / Gamepad4） |
+
+手机侧链路全部成功，日志没有异常：
+
+```
+connect ... bonded=true registered=true ok=true
+registerApp accepted=true
+HID_DEVICE connected
+```
+
+但界面与主机侧对不上：
+
+- 顶栏状态点仍是**橙色（未连接）**，按钮显示 `Reconnect`，与日志里的 `HID_DEVICE connected` 对不上；
+- PC 侧 `Get-PnpDevice -Class HIDClass` **没有出现任何新设备**；
+- `BTHENUM\{00001124-...}`（HID profile / HID service 枚举）下**只有 8BitDo Pro 2**，没有 MoVo；
+- `bthserv` 服务 `Running`，蓝牙栈本身没挂；
+- `pnputil /scan-devices` 因权限被拒（只作旁证，不是原因）；
+- `am force-stop` 杀掉 App、重启后重连，**结果完全相同** —— 排除 App 内状态残留。
+
+排查命令：
+
+```powershell
+# 1) 手机侧：确认注册 / 连接链路（有 connected 却无设备 = 主机侧缓存）
+adb logcat -s MoVoHid:D
+
+# 2) PC 侧：有没有为手机新建 HID 设备节点
+Get-PnpDevice -Class HIDClass |
+  Select-Object Status, FriendlyName, InstanceId
+
+# 3) PC 侧：HID profile 的 BTHENUM 枚举（00001124 = HID service UUID）
+Get-PnpDevice |
+  Where-Object { $_.InstanceId -like 'BTHENUM\{00001124-*' } |
+  Select-Object Status, FriendlyName, InstanceId
+
+# 4) 蓝牙服务在跑 ≠ 会重做 SDP；scan-devices 需要管理员权限
+Get-Service bthserv | Select-Object Name, Status
+pnputil /scan-devices
+```
+
+结论与处置：Windows 在**首次配对**时把对端的 SDP 服务列表缓存进配对记录，
+重连直接沿用旧列表、不再重新枚举 HID service —— 于是即使手机侧注册的是 229B 四集合，
+PC 也压根不会为它建 HID 节点。**必须在 PC 端「设置 → 蓝牙和其他设备 → 移除
+`OPPO Reno10 5G`」后重新配对一次**，让 Windows 重新枚举服务，四集合才会出现。
+
+> **注意：这不是代码缺陷**：报文组装、描述符、`registerApp`、`connect` 全部按预期工作；
+> force-stop 重启 App、反复重连、`bthserv` 正常都绕不过配对记录里的旧服务列表。
+> 与 3.3 节 A 方案是同一条规则，只是取证方式不同：Android 主机看
+> `bt_config.xml` 的 `HidDescriptor` 字节数，Windows 看 PnP 的 `BTHENUM` 枚举。
 
 ### 3.3 两个修法
 
@@ -157,7 +237,7 @@ adb -s <host> shell reboot
 
 ```bash
 # 1) 主机内核拿到的描述符字节数
-adb -s <host> shell "wc -c < /sys/class/hidraw/hidraw0/device/report_descriptor"   # 期望 144
+adb -s <host> shell "wc -c < /sys/class/hidraw/hidraw0/device/report_descriptor"   # 三集合时代期望 144；四集合（2026-11-15 起）期望 229
 
 # 2) 主机建了鼠标设备
 adb -s <host> shell "cat /proc/bus/input/devices" | grep -A3 -i oppo   # Handlers 含 mouse0
@@ -165,6 +245,14 @@ adb -s <host> shell "cat /proc/bus/input/devices" | grep -A3 -i oppo   # Handler
 # 3) 端到端：键盘、Consumer、鼠标各打一发
 adb -s <host> shell "getevent -lt /dev/input/eventN"
 # 期望：MSC_SCAN 00070016 + KEY_S / MSC_SCAN 000c0223 + KEY_HOMEPAGE / EV_REL REL_X REL_Y
+
+# 4) 端到端：Report 4 手柄集合（四集合版本必验，144B 时代没有这一项）
+adb -s <phone> logcat -s MoVoHid:D        # 手机侧应有 sendReport id=4 len=14 ...
+adb -s <host> shell "cat /proc/bus/input/devices" | grep -A4 -i movo   # 应另有手柄/Joystick 节点（带 BTN / ABS）
+adb -s <host> shell "getevent -lp /dev/input/eventN"                     # 用 -lp 先认出哪个节点声明了 BTN_A / ABS_X
+adb -s <host> shell "getevent -lt /dev/input/eventN"                     # 按 A、推左摇杆、按「触摸板」
+# 期望：EV_KEY（A 面键）+ EV_ABS（X/Y 轴）+ 触摸板按钮（bit18）；
+#       三者全无 → 描述符仍是旧缓存，回 3.1 节 / 3.2.1 节删除配对重配
 ```
 
 2026-11-14 坚果 H70 实测结果：描述符 144B、`Handlers=sysrq kbd mouse0 event10`、`REL=143`；

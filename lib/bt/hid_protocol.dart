@@ -41,6 +41,134 @@ List<int> mouseReport({
 
 int _clamp127(int v) => v > 127 ? 127 : (v < -127 ? -127 : v);
 
+// ---------------------------------------------------------------------------
+// 手柄（Report ID 4 / Generic Desktop · Gamepad）
+//
+// 字节布局与 Bluke `bluetooth/GamepadReport.kt` 的 buildGamepadReport 逐字节一致
+// （只换 Report ID，原生描述符 gamepadCollection 与之配套）：
+//   byte0-2  19 个按钮位图（小端；bit2 只取低 3 位，bit19+ 恒 0）
+//   byte3    低 4 位 Hat Switch，高 4 位 padding
+//   byte4-13 五根 16 位小端轴：X / Y / Z / Rx / Rz，0..65535，中值 32767
+// 逻辑输入统一用 -1..1 的归一化浮点，在这里换算成 16 位无符号。
+// ---------------------------------------------------------------------------
+
+/// D-pad 输出档位（与 gamepad_panel.dart 的 GamepadDpadMode.index 一一对应；
+/// 放在这里是为了让报文编码不反向依赖 UI 库）。
+const int kGamepadDpadModeNative = 0;
+const int kGamepadDpadModeAndroid = 1;
+const int kGamepadDpadModeWeb = 2;
+
+/// Hat Switch 的 null state（十字键回中）。
+const int kGamepadHatNeutral = 0x0F;
+
+/// Web 模式下 D-pad 落到的按钮位（Button 12–15）。
+const int _kDpadFirstButton = 12;
+const int _kDpadButtonMask = 0x0F << _kDpadFirstButton;
+
+/// UI 位索引（与 gamepad_panel.dart 的 kPad* 常量一致）。
+const int _kGuideBit = 16;
+const int _kShareBit = 17;
+const int _kTouchpadBit = 18;
+
+/// 十字键位图 → Hat Switch 值。位定义照抄 Bluke dpadMaskToHat：
+/// bit0=上 bit1=下 bit2=左 bit3=右（与手柄 UI 的 _dpad 位一致）。
+int _dpadMaskToHat(int mask) {
+  switch (mask & 0x0F) {
+    case 0x01:
+      return 0; // up
+    case 0x09:
+      return 1; // up-right
+    case 0x08:
+      return 2; // right
+    case 0x0A:
+      return 3; // down-right
+    case 0x02:
+      return 4; // down
+    case 0x06:
+      return 5; // down-left
+    case 0x04:
+      return 6; // left
+    case 0x05:
+      return 7; // up-left
+    default:
+      return kGamepadHatNeutral;
+  }
+}
+
+/// Web 模式：十字键变成 Button 12–15 的按钮位。
+int _dpadMaskToButtonMask(int mask) => (mask & 0x0F) << _kDpadFirstButton;
+
+/// Android 模式的按钮位重排（照抄 Bluke androidGamepadButtonMask）：
+/// UI 位索引 → Android Generic.kl 认的 BTN_GAMEPAD 偏移
+/// （偏移 2/5 是 BUTTON_C/Z 而不是 X/Y；12 是 MODE，13/14 是摇杆按压）。
+const List<int> _kAndroidButtonIndices = <int>[0, 1, 3, 4, 6, 7, 8, 9, 10, 11, 13, 14];
+
+int _androidGamepadButtonMask(int buttonMask) {
+  int encoded = 0;
+  for (int source = 0; source < _kAndroidButtonIndices.length; source++) {
+    if (buttonMask & (1 << source) != 0) {
+      encoded |= 1 << _kAndroidButtonIndices[source];
+    }
+  }
+  // Guide → Android MODE 键（bit12）；Share/Touchpad 原样保留，不造系统语义。
+  if (buttonMask & (1 << _kGuideBit) != 0) encoded |= 1 << 12;
+  return encoded |
+      (buttonMask & ((1 << _kShareBit) | (1 << _kTouchpadBit)));
+}
+
+/// 手柄 Report ID 4：14 字节。
+/// [buttonMask] 用 UI 位索引（kPadA..kPadTouchpad），D-pad 位（如有）会被剔除；
+/// [dpadMask] 是十字键位图（bit0=上 bit1=下 bit2=左 bit3=右）；
+/// 四轴取 -1..1；[dpadMode] 取 kGamepadDpadMode* 常量。
+List<int> gamepadReport({
+  int buttonMask = 0,
+  int dpadMask = 0,
+  double leftX = 0,
+  double leftY = 0,
+  double rightX = 0,
+  double rightY = 0,
+  int dpadMode = kGamepadDpadModeNative,
+}) {
+  final int buttonsWithoutDpad = buttonMask & ~_kDpadButtonMask;
+  final int encoded;
+  switch (dpadMode) {
+    case kGamepadDpadModeAndroid:
+      encoded = _androidGamepadButtonMask(buttonsWithoutDpad);
+      break;
+    case kGamepadDpadModeWeb:
+      encoded = buttonsWithoutDpad | _dpadMaskToButtonMask(dpadMask);
+      break;
+    default:
+      encoded = buttonsWithoutDpad;
+  }
+  final List<int> out = List<int>.filled(14, 0);
+  out[0] = encoded & 0xFF;
+  out[1] = (encoded >> 8) & 0xFF;
+  out[2] = (encoded >> 16) & 0x07;
+  out[3] = (dpadMode == kGamepadDpadModeWeb
+          ? kGamepadHatNeutral
+          : _dpadMaskToHat(dpadMask)) &
+      0xFF;
+  // Native/Web 保持 X/Y/Z/Rx 原位、Rz 居中；Android 游戏吃 Z/Rz，
+  // Chromium 会优先认 Rx，所以把右摇杆 X 镜像到 Rx（Bluke 同款）。
+  final bool android = dpadMode == kGamepadDpadModeAndroid;
+  final List<double> axes = <double>[
+    leftX,
+    leftY,
+    rightX,
+    android ? rightX : rightY,
+    android ? rightY : 0,
+  ];
+  for (int i = 0; i < axes.length; i++) {
+    final double v = axes[i].clamp(-1.0, 1.0).toDouble();
+    // 与 Bluke 一致用截断：(v+1)*32767.5 → 0..65535
+    final int axis = ((v + 1) * 32767.5).truncate().clamp(0, 65535);
+    out[4 + i * 2] = axis & 0xFF;
+    out[5 + i * 2] = (axis >> 8) & 0xFF;
+  }
+  return out;
+}
+
 /// 松开按键必须补发一个全 0 报文，否则主机会认为键一直按着。
 List<int> releaseReport(int reportId) {
   if (reportId == kReportConsumer) return consumerReport(0);

@@ -1,7 +1,11 @@
 // 软件 B（手机当电视的蓝牙键盘）专用 HID 常量。
 // 与软件 A（MoVo PC 的 WS / 端口 / 服务）完全无关，不 import 任何现有界面。
 
-/// Report ID。描述符有三个顶层集合：键盘 + Consumer + 鼠标。
+/// Report ID。描述符有四个顶层集合：键盘 + Consumer + 鼠标 + 手柄。
+/// 全量描述符 = keyboardCollection 65 + consumerCollection 25 +
+/// mouseCollection 54 + gamepadCollection 85 = **229B**
+/// （见 BluetoothHidController.kt 的四个 hidBytes 集合；不是 230B）。
+/// 宿主缓存过旧描述符时不认新增集合，需删除配对重连，见 docs/BT_HID_TROUBLESHOOTING.md。
 const int kReportKeyboard = 1;
 const int kReportConsumer = 2;
 
@@ -9,6 +13,12 @@ const int kReportConsumer = 2;
 /// 报文 4 字节：[按键位, REL_X, REL_Y, 滚轮]，X/Y 为有符号单字节（-127..127）。
 /// 电视框架收到后才创建带 REL 轴的输入设备并画出光标 —— 这是「真指针」的唯一途径。
 const int kReportMouse = 3;
+
+/// 手柄集合（Generic Desktop / Gamepad，Report ID 4）。
+/// 报文 14 字节，布局见 hid_protocol.dart 的 gamepadReport()；
+/// 描述符对应 BluetoothHidController.kt 的 gamepadCollection。
+/// ⚠️ 宿主缓存过旧描述符（如坚果 H70）需删除配对重连才能吃到这个集合。
+const int kReportGamepad = 4;
 
 /// 鼠标按键位（第 0 字节）。
 const int kMouseLeft = 0x01;

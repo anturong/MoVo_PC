@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../services/orientation.dart';
 import 'bt_keyboard_screen.dart';
 import 'hid_channel.dart';
 
@@ -29,6 +30,16 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
   bool _loading = true;
   StreamSubscription<Map<String, dynamic>>? _sub;
 
+  /// 本页是否正被键盘页替换（`Navigator.pushReplacement`）。
+  ///
+  /// 被替换页的 `dispose()` 会和键盘页的 `initState()` 落在同一帧里，先后顺序
+  /// 不由我们控制。只要 dispose 里的竖屏锁排在后面，就会把键盘页刚设的横屏
+  /// 覆盖成竖屏——真机（PHW110）实测过：`dumpsys activity activities` 里
+  /// `requestedOrientation=SCREEN_ORIENTATION_PORTRAIT`，而 screencap 是
+  /// 1080×2412 竖屏视口里塞着横屏布局（顶栏 chip 被截断、键盘板缩成一小块）。
+  /// 所以这一路替换必须跳过竖屏锁，把方向全权交给键盘页接管。
+  bool _replacingWithKeyboard = false;
+
   static const Color _bg = Color(0xFF10151A);
   static const Color _panel = Color(0xFF1B2229);
   static const Color _ink = Color(0xFFE7EBEF);
@@ -39,6 +50,8 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
   @override
   void initState() {
     super.initState();
+    // 选主机页是竖屏列表（横过来只剩两三条可见），锁竖屏。
+    lockPortraitOnly();
     _sub = _hid.states.listen((Map<String, dynamic> s) {
       if (!mounted) return;
       final String st = s['state']?.toString() ?? '';
@@ -136,6 +149,8 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
       return;
     }
     if (!mounted) return;
+    // 进键盘页 = 交棒横屏：先置位，保证随后执行的 dispose 不再锁竖屏。
+    _replacingWithKeyboard = true;
     await Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => const BtKeyboardScreen(alreadyStarted: true),
@@ -145,6 +160,11 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
 
   @override
   void dispose() {
+    // 从键盘页返回本页、或本页返回首页时都锁回竖屏，避免残留横屏。
+    // 但「被替换进键盘页」这一路必须跳过：dispose 与键盘页 initState 抢方向时，
+    // 这条竖屏锁会把键盘页刚设的横屏覆盖掉（真机 dumpsys 实测 PORTRAIT）。
+    // 退出键盘页的竖屏由 BtKeyboardScreen.dispose + openBtKeyboard 负责。
+    if (!_replacingWithKeyboard) lockPortraitOnly();
     _sub?.cancel();
     _addrCtrl.dispose();
     super.dispose();

@@ -24,7 +24,8 @@ import java.util.concurrent.Executor
  * 软件 B：手机当电视的蓝牙键盘 / 触控板。
  *
  * 与软件 A（MoVo PC 的 WS / 端口 / PC 服务）完全无关。
- * 注册三个顶层集合：键盘 Report 1 + Consumer Control Report 2 + 鼠标 Report 3。
+ * 注册顶层集合：键盘 Report 1 + Consumer Control Report 2 + 鼠标 Report 3
+ * + 手柄 Report 4（enableGamepadCollection 可关）。
  * 子类仍用 SUBCLASS1_KEYBOARD（不用 combo），避免电视整包拒收描述符；
  * 主机走 report protocol 时三个集合都可用，只有协商到 boot protocol 才只认键盘。
  * 原生层只透传字节，键码 / usage / 指针位移全在 Dart，换映射不必重编。
@@ -53,6 +54,7 @@ class BluetoothHidController(
     private var stateName = "idle"
     private var caps = false
     private var num = false
+    private var scroll = false
 
     /**
      * 旧主机兼容：部分老电视（实测坚果 H70 / Android 5.1 + Realtek 栈）在配对时
@@ -182,9 +184,47 @@ class BluetoothHidController(
         0xC0,
     )
 
-    private val descriptor: ByteArray =
-        if (enableExtraCollections) keyboardCollection + consumerCollection + mouseCollection
-        else keyboardCollection
+    /**
+     * 手柄集合（Report ID 4），报文 14 字节，字节布局照抄 Bluke
+     * `bluetooth/GamepadReport.kt` 的 buildGamepadReport（只改 Report ID）：
+     *   byte0-2  19 个按钮位图（bit0-18：L3=10 / R3=11 / Guide=16 / Share=17 / Touchpad=18）
+     *   byte3    低 4 位 Hat Switch（0-7，15 = null state），高 4 位 padding
+     *   byte4-13 五根 16 位轴 X / Y / Z / Rx / Rz，逻辑范围 0..65535（中值 32767），
+     *            Android 模式下 Z/Rz 当右摇杆、Rx 镜像右 X（Chromium 会优先认 Rx）
+     *
+     * ⚠️ 风险：描述符一旦追加，配对时缓存过旧描述符的宿主（如坚果 H70，见
+     * docs/BT_HID_TROUBLESHOOTING.md 第 3 节）会按旧表解析手柄报文——
+     * 需要在主机上「忘记此设备」重新配对才能吃到新集合。
+     */
+    private val enableGamepadCollection = true
+
+    private val gamepadCollection: ByteArray = hidBytes(
+        // Generic Desktop / Gamepad
+        0x05, 0x01, 0x09, 0x05, 0xA1, 0x01,
+        0x85, 0x04,
+        // 19 个按钮（Button 页 usage 1..19），每位 1 bit
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x13,
+        0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x13, 0x81, 0x02,
+        // 补齐 byte0-2 的 5 个 padding bit
+        0x75, 0x01, 0x95, 0x05, 0x81, 0x03,
+        // Hat Switch：0-7 + null state（15），带角度物理值
+        0x05, 0x01, 0x09, 0x39,
+        0x15, 0x00, 0x25, 0x07, 0x35, 0x00, 0x46, 0x3B, 0x01, 0x65, 0x14,
+        0x75, 0x04, 0x95, 0x01, 0x81, 0x42,
+        0x65, 0x00, 0x75, 0x04, 0x95, 0x01, 0x81, 0x03,
+        // 五根 16 位轴：X(左摇杆X) Y(左摇杆Y) Z(右摇杆X) Rx(右摇杆Y/镜像) Rz(Android 右摇杆Y)
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x32, 0x09, 0x33, 0x09, 0x35,
+        0x15, 0x00, 0x27, 0xFF, 0xFF, 0x00, 0x00,
+        0x75, 0x10, 0x95, 0x05, 0x81, 0x02,
+        0xC0,
+    )
+
+    private val descriptor: ByteArray = run {
+        val base =
+            if (enableExtraCollections) keyboardCollection + consumerCollection + mouseCollection
+            else keyboardCollection
+        if (enableGamepadCollection) base + gamepadCollection else base
+    }
 
     // ---- 权限 -----------------------------------------------------------------
     private fun requiredPermissions(): Array<String> {
@@ -395,6 +435,7 @@ class BluetoothHidController(
         val byte = if (data.size > 1 && data[0] == 1.toByte()) data[1].toInt() else data[0].toInt()
         num = (byte and 0x01) != 0
         caps = (byte and 0x02) != 0
+        scroll = (byte and 0x04) != 0
         emit()
     }
 
@@ -413,6 +454,9 @@ class BluetoothHidController(
         }
         val payload = ByteArray(bytes.size) { i -> bytes[i].toByte() }
         // 旧主机兼容映射：详见 legacyHost 注释。
+        // 注意：legacyHost 路径只改写键盘(id=1)报文、丢弃 Consumer(id=2)报文，
+        // 鼠标(id=3)与手柄(id=4)原样透传——旧主机的缓存描述符里没有这些集合，
+        // 报文会被忽略，不会引起串位（Bluke 同款做法）。
         var outId = id
         var out = payload
         if (legacyHost) {
@@ -532,6 +576,7 @@ class BluetoothHidController(
                     "device" to (host?.name ?: ""),
                     "caps" to caps,
                     "num" to num,
+                    "scroll" to scroll,
                     "legacy" to legacyHost,
                     "message" to (message ?: ""),
                 ),
@@ -560,6 +605,7 @@ class BluetoothHidController(
         // HID Report ID（与 lib/bt/hid_codes.dart 里的 kReport* 保持一致）
         const val kReportKeyboardId = 1
         const val kReportConsumerId = 2
+        const val kReportGamepadId = 4
 
         /** 旧主机（combo 描述符）眼里的键盘 Report ID。 */
         const val kReportLegacyKeyboardId = 2

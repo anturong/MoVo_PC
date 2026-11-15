@@ -14,7 +14,7 @@ class BtHidChannel {
 
   Stream<Map<String, dynamic>>? _states;
 
-  /// 状态事件：{state, device, message, caps, num}
+  /// 状态事件：{state, device, message, caps, num, scroll, legacy}
   /// state: idle | registering | registered | connecting | connected | disconnected | error
   Stream<Map<String, dynamic>> get states {
     Stream<Map<String, dynamic>>? s = _states;

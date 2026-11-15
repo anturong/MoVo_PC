@@ -12,6 +12,10 @@ import 'hid_protocol.dart';
 import 'key_layouts.dart';
 import 'input_mode.dart';
 import 'key_sound.dart';
+import '../services/device_profile.dart';
+import '../services/orientation.dart';
+import '../widgets/theme_picker.dart';
+import 'keyboard_theme.dart';
 
 /// 软件 B 的唯一界面：独立横屏蓝牙键盘页。
 ///
@@ -49,7 +53,19 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// Fn 层：粘滞切换。按一下 Fn，F 行整体换成音量/播放等 Consumer 键。
   bool _fnLatch = false;
 
-  String _lastReport = '';
+  /// 最近一次报文（只有连接诊断弹窗会看）。改用 ValueNotifier + 局部刷新：
+  /// 发送路径不再 setState 刷整屏，没有监听者时零 rebuild 开销。
+  final ValueNotifier<String> _lastReportNotifier = ValueNotifier<String>('');
+  String _lastReportText = '';
+  static const int _kReportUiThrottleMs = 100;
+  DateTime _lastReportUiAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _reportUiTimer;
+
+  /// 当前键盘主题：由 [KeyboardThemeController] 单例广播，顶栏 / 板面 / 键帽都读它。
+  /// 初值取默认（胡桃木），initState 里再读磁盘上的选中项。
+  KeyboardTheme _theme = KeyboardThemeCatalog.defaultTheme;
+  final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
+
   String _message = '';
   List<Map<String, String>> _devices = <Map<String, String>>[];
   String _lastAddress = '';
@@ -73,6 +89,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   /// 旧主机兼容（顶栏 Host chip）。真状态在原生侧，这里跟随上报。
   bool _legacyHost = false;
+
+  /// 机型适配档案（profiles/*.md 导入）：连接宿主时按蓝牙名前缀自动匹配。
+  final DeviceProfileStore _profileStore = DeviceProfileStore();
+
+  /// 当前命中的档案（没有则 null，顶栏不显示）。
+  DeviceProfile? _profile;
+
+  /// 已做过匹配检查的设备名，避免每次状态上报都重复匹配/弹提示。
+  String _profileCheckedFor = '';
 
   Future<void> _toggleLegacy() async {
     final bool next = !_legacyHost;
@@ -103,43 +128,61 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   double _dx = 0;
   double _dy = 0;
 
-  // ---------- 配色（Cafe）----------
-  static const Color _page = Color(0xFF0B1015);
-  static const Color _app = Color(0xFF1A2430);
-  static const Color _chipBg = Color(0xFF2B3743);
-  static const Color _plateTop = Color(0xFF4F3B2B);
-  static const Color _plateBottom = Color(0xFF42301F);
-  static const Color _plateEdge = Color(0xFF7B5F47);
-  static const Color _capTop = Color(0xFFF6EEE1);
-  static const Color _capBottom = Color(0xFFE7DED0);
-  static const Color _capInk = Color(0xFF3A2D21);
-  static const Color _capEdge = Color(0xFFCEC4B4);
-  static const Color _capSub = Color(0xFF9D8E79);
-  static const Color _fnTop = Color(0xFF5C4330);
-  static const Color _fnBottom = Color(0xFF483222);
-  static const Color _fnInk = Color(0xFFF1E6D6);
-  static const Color _acTop = Color(0xFFE8B173);
-  static const Color _acBottom = Color(0xFFD99A56);
-  static const Color _acInk = Color(0xFF342619);
-  static const Color _accent = Color(0xFFE0A463);
-  static const Color _ink = Color(0xFFE7EBEF);
-  static const Color _ok = Color(0xFF3FD07C);
-  static const Color _warn = Color(0xFFFF9800);
+  // ---------- 配色：全部由当前主题提供 ----------
+  // 原来是 21 个 static const Color（写死木框 + 奶油键帽）。现在换成同名实例
+  // getter 指向 _theme：所有调用点（顶栏 chip / 定位板 / 键帽 / 三灯 / 消息）
+  // 不用改名，换主题时只 setState 一次即可整屏换肤。原先引用了这些常量的
+  // const 表达式（渐变、阴影、Icon、Switch 颜色）已在下方逐处去掉 const。
+  Color get _page => _theme.page;
+  Color get _app => _theme.app;
+  Color get _chipBg => _theme.chipBg;
+  Color get _case => _theme.caseColor;
+  Color get _plateTop => _theme.plateTop;
+  Color get _plateBottom => _theme.plateBottom;
+  Color get _plateEdge => _theme.plateEdge;
+  Color get _plateShadow => _theme.plateShadow;
+  Color get _capTop => _theme.capTop;
+  Color get _capBottom => _theme.capBottom;
+  Color get _capInk => _theme.capInk;
+  Color get _capEdge => _theme.capEdge;
+  Color get _capSub => _theme.capSub;
+  Color get _fnTop => _theme.fnTop;
+  Color get _fnBottom => _theme.fnBottom;
+  Color get _fnInk => _theme.fnInk;
+  Color get _fnSub => _theme.fnSub;
+  Color get _acTop => _theme.acTop;
+  Color get _acBottom => _theme.acBottom;
+  Color get _acInk => _theme.acInk;
+  Color get _acSub => _theme.acSub;
+  Color get _stickyTop => _theme.stickyTop;
+  Color get _stickyBottom => _theme.stickyBottom;
+  Color get _stickyInk => _theme.stickyInk;
+  Color get _accent => _theme.accent;
+  Color get _ink => _theme.ink;
+  Color get _ok => _theme.ok;
+  Color get _warn => _theme.warn;
+  Color get _ledOn => _theme.ledOn;
+  Color get _capShadow => _theme.capShadow;
+  Color get _capShadowSoft => _theme.capShadowSoft;
 
   @override
   void initState() {
     super.initState();
+    // 主题：先用单例的当前值立刻上屏，再异步读磁盘选中项；之后设置页/顶栏
+    // 改主题都由同一个 controller 广播，这里只负责跟着重建。
+    _theme = _themeCtl.value;
+    _themeCtl.addListener(_onThemeChanged);
+    _themeCtl.load();
     // 顶栏那几颗手柄设置项读的是同一份 controller，状态一变要跟着重建。
     _pad.addListener(_onPadChanged);
     _padOpen = widget.initialPadOpen;
-    SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
     // 沉浸式全屏：横屏遥控面板是「一直按着拖」的界面，系统手势条必须收起来。
     // 否则从屏幕下缘起手的竖向拖动会被系统抢走（上滑 = 回桌面 / 上滑停 = 最近任务），
     // 表现就是「油门一推就切出 app」。immersiveSticky 下首次上滑只唤出临时系统栏，不会退出。
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    // 方向放在最后发：避免被上面这条系统 UI 模式切换的副作用覆盖（详见 [_lockLandscape]）。
+    _lockLandscape();
+    _loadProfiles();
     _sub = _hid.states.listen(
       (Map<String, dynamic> s) {
         if (mounted) {
@@ -147,6 +190,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             _state = s;
             if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
           });
+          _maybeApplyProfile(s['device']?.toString() ?? '');
         }
       },
       onError: (Object e) {
@@ -154,6 +198,29 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       },
     );
     _boot();
+  }
+
+  /// 键盘页是 App 里唯一的横屏页：进页锁横屏，而且**首帧后再补一次**。
+  ///
+  /// 只发一次请求会被路由时序吃掉：`BtConnectScreen` 用 `Navigator.pushReplacement`
+  /// 进本页，被替换页的 `dispose()` 与本页 `initState()` 在同一帧里的先后顺序
+  /// 不由我们控制。真机（PHW110 / 1080×2412）实测过这个回归：
+  /// `dumpsys activity activities` 里当前实例是 `requestedOrientation=PORTRAIT`，
+  /// 而 `screencap` 输出 1080×2412（竖屏视口）却渲染着横屏布局 → 顶栏 chip 被
+  /// 截断成 `Recon…`、键盘板缩成中间一小块。
+  ///
+  /// 兜底分两层：
+  /// 1. [lockLandscapeKeyboard] 同步置「键盘页接管方向」位，置位期间所有
+  ///    [lockPortraitOnly] 一律忽略（见 `services/orientation.dart`），
+  ///    谁先谁后都抢不走横屏；
+  /// 2. 首帧后（此时被替换页的 dispose 一定已经执行完）再补发一次横屏请求，
+  ///    把可能已经按竖屏完成的第一次 relayout 硬掰回来。
+  void _lockLandscape() {
+    lockLandscapeKeyboard();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      lockLandscapeKeyboard();
+    });
   }
 
   Future<void> _boot() async {
@@ -180,22 +247,91 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     });
   }
 
+  // ---------------- 机型适配档案 ----------------
+
+  Future<void> _loadProfiles() async {
+    try {
+      final DeviceProfile? hit = await _profileStore.matchFor(
+        _state['device']?.toString() ?? '',
+      );
+      if (!mounted) return;
+      if (hit != null) {
+        setState(() => _profile = hit);
+        _applyQuirks(hit);
+      }
+    } catch (_) {
+      // 档案读取失败不影响键盘主功能。
+    }
+  }
+
+  /// 设备名变化时按 bt_name 前缀匹配档案并自动套用 quirks。
+  /// 同一台设备只检查一次；匹配不到只在第一次提示（可去设置页导入）。
+  Future<void> _maybeApplyProfile(String device) async {
+    if (device.trim().isEmpty) return;
+    if (device == _profileCheckedFor) return;
+    _profileCheckedFor = device;
+    DeviceProfile? hit;
+    try {
+      hit = await _profileStore.matchFor(device);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _profile = hit);
+    if (hit != null) {
+      _applyQuirks(hit);
+      _toast('已套用机型档案：${hit.displayName}');
+    } else {
+      _toast('未找到「$device」的机型档案，可在设置页导入');
+    }
+  }
+
+  /// 把档案里的 quirks 落到现有开关：legacyHost → 原生开关通道，
+  /// nav_scheme → 键盘屏 NavScheme，dpad_mode → 手柄面板 GamepadDpadMode。
+  /// 其余 quirks（consumer_keys / touchpad.* / axes_supported）只存档不生效。
+  Future<void> _applyQuirks(DeviceProfile p) async {
+    // legacyHost：只在与原生当前状态不同时下发，避免触发无谓的 emit 回环。
+    if (p.keyboard.legacyHost != _legacyHost) {
+      try {
+        await _hid.setLegacy(p.keyboard.legacyHost);
+        if (mounted) setState(() => _legacyHost = p.keyboard.legacyHost);
+      } catch (_) {}
+    }
+    // nav_scheme：按 id 找现有 NavScheme，找不到保持当前方案。
+    final NavScheme nav = kNavSchemes.firstWhere(
+      (NavScheme s) => s.id == p.keyboard.navScheme,
+      orElse: () => _nav,
+    );
+    if (nav.id != _nav.id) setState(() => _nav = nav);
+    // dpad_mode：native / android / web。
+    final GamepadDpadMode mode = GamepadDpadMode.values.firstWhere(
+      (GamepadDpadMode m) => m.label.toLowerCase() == p.gamepad.dpadMode,
+      orElse: () => _dpadMode,
+    );
+    if (mode != _dpadMode) setState(() => _dpadMode = mode);
+  }
+
   void _onPadChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 主题被别处（顶栏面板 / 设置页）改了：整屏重建一次换肤。
+  void _onThemeChanged() {
+    if (mounted) setState(() => _theme = _themeCtl.value);
   }
 
   @override
   void dispose() {
     _sub?.cancel();
     _hid.stop();
+    _themeCtl.removeListener(_onThemeChanged);
     _pad.removeListener(_onPadChanged);
     _pad.dispose();
     _addrCtrl.dispose();
+    _reportUiTimer?.cancel();
+    _lastReportNotifier.dispose();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    SystemChrome.setPreferredOrientations(<DeviceOrientation>[
-      DeviceOrientation.portraitUp,
-      DeviceOrientation.portraitDown,
-    ]);
+    // 把方向交还给调用页：[unlockKeyboardOrientation] 先清「键盘页接管」位，
+    // 再锁回竖屏。顺序不能反——先锁竖屏会被接管位忽略掉，退出键盘页就残留横屏。
+    unlockKeyboardOrientation();
     super.dispose();
   }
 
@@ -209,7 +345,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   Future<void> _send(int id, List<int> bytes) async {
-    if (mounted) setState(() => _lastReport = 'ID=$id  ${hexOf(bytes)}');
+    // 诊断文本只局部刷新；报文本身立刻往下发，绝不等 UI 节流。
+    _noteReport('ID=$id  ${hexOf(bytes)}');
     try {
       final bool ok = await _hid.sendReport(id, bytes);
       if (!ok && mounted) {
@@ -218,6 +355,38 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     } catch (e) {
       if (mounted) setState(() => _message = '发送失败: $e');
     }
+  }
+
+  /// `_lastReport` 的刷新节流：距上次 >= 100ms 才更新 ValueNotifier；
+  /// 高频拖动时挂一个尾部 timer 补最后一次，保证诊断弹窗看到的是终态。
+  /// 本方法不 setState：只有诊断弹窗里的 ValueListenableBuilder 会重建。
+  /// 注意措辞边界——`_send` 的**成功路径**零 setState，但发送失败（`!ok` 或异常）
+  /// 时仍会 setState 写一条错误提示，那条路径有 `mounted` 保护且极低频。
+  void _noteReport(String text) {
+    _lastReportText = text;
+    final DateTime now = DateTime.now();
+    final int elapsed = now.difference(_lastReportUiAt).inMilliseconds;
+    if (elapsed >= _kReportUiThrottleMs) {
+      _reportUiTimer?.cancel();
+      _reportUiTimer = null;
+      _flushReportUi(now);
+      return;
+    }
+    // 已经排了尾部补发就不重复挂 timer；回调读的是最新的 _lastReportText。
+    if (_reportUiTimer != null) return;
+    _reportUiTimer = Timer(
+      Duration(milliseconds: _kReportUiThrottleMs - elapsed),
+      () {
+        _reportUiTimer = null;
+        _flushReportUi(DateTime.now());
+      },
+    );
+  }
+
+  void _flushReportUi(DateTime now) {
+    _lastReportUiAt = now;
+    if (!mounted) return;
+    _lastReportNotifier.value = _lastReportText;
   }
 
   void _onKeyDown(KeyDef k) {
@@ -321,8 +490,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           scale: s,
           controller: _pad,
           deviceName: _state['device']?.toString() ?? '',
-          // 报文出口暂不接：描述符里还没有 Gamepad 集合（Report 4），
-          // 现在发出去会被主机丢弃，等扩集合后打开。
+          // D-pad 输出档位（顶栏 Mode chip），只影响报文编码不改描述符。
+          dpadMode: _dpadMode,
+          // 报文出口：Report 4（原生 gamepadCollection）。
+          // ⚠️ 宿主缓存过旧描述符（如坚果 H70）需删除配对重连才能吃到集合。
+          onSend: _send,
         );
       case InputMode.flightStick:
         return FlightStickPanel(
@@ -387,6 +559,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           onTap: _cycleMode,
           onLongPress: _showModeSheet,
         ),
+        // 键盘外观 chip：显示当前主题名 + 高亮色小圆点。
+        // 点击 = 选择面板；长按 = 直接基于当前主题编辑自定义配色。
+        // 与设置页「键盘外观」共用 theme_picker.dart 的同一套组件。
+        _chip(
+          s,
+          icon: Icons.palette_outlined,
+          label: _theme.name,
+          swatch: _theme.accent,
+          onTap: () {
+            showThemePicker(context);
+          },
+          onLongPress: () {
+            showThemeEditor(context, base: _theme);
+          },
+        ),
         _chip(
           s,
           label: device.isEmpty ? '未连接设备' : device,
@@ -394,6 +581,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           onTap: _showPairing,
           onLongPress: _showDebug,
         ),
+        // 命中机型适配档案时显示档案名（没有则不显示）。
+        if (_profile != null)
+          _chip(s, icon: Icons.fact_check, label: _profile!.displayName),
         // 手柄模式下顶栏要挤进四颗手柄设置项，照原版把 Reconnect 收成图标、
         // 去掉 CAPS/NUM/SCR（手柄用不到指示灯）。
         if (_mode == InputMode.gamepad)
@@ -466,9 +656,32 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       ],
     );
 
+    // 顶栏单行：左 7 颗（默认态）+ 右 3 颗，真机横屏（2412×1080 → 逻辑宽 804dp、
+    // 缩放 s = 804/900 ≈ 0.89）扣掉外边距后可用 ~782dp，宽裕但**不是无限的**：
+    // 一旦设备名较长、命中机型档案多出那颗 chip、或系统字号放大，就会超过可用宽，
+    // 旧写法 `Row(left, Spacer(), right)` 溢出后会直接把右侧 chip 裁掉
+    // （装到竖屏视口里那版截图里 Reconnect 被截成 `Recon…`）。
+    //
+    // 现在改成「内容不足时两组顶到两端（等价于原来的 Spacer）、超宽时可横向滑动」：
+    // `SingleChildScrollView(horizontal)` 给子级无限宽 → `Row` 退化为 min 尺寸，
+    // 外层 `ConstrainedBox(minWidth)` 再把宽度顶回可用宽，于是 spaceBetween
+    // 在正常情况下的表现和 Spacer 完全一致，溢出时侧滑即可看到被遮的 chip。
     return SizedBox(
       height: 30 * s,
-      child: Row(children: <Widget>[left, const Spacer(), right]),
+      child: LayoutBuilder(
+        builder: (BuildContext _, BoxConstraints c) {
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: c.maxWidth),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[left, SizedBox(width: 12 * s), right],
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -585,7 +798,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     color: swatch,
                     shape: BoxShape.circle,
                     border: Border.all(
-                      color: const Color(0xFFF5DBAB),
+                      color: _ink.withValues(alpha: 0.65),
                       width: 1,
                     ),
                   ),
@@ -627,7 +840,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
               width: 6 * s,
               height: 6 * s,
               decoration: BoxDecoration(
-                color: on ? _ok : const Color(0x33FFFFFF),
+                color: on ? _ledOn : const Color(0x33FFFFFF),
                 shape: BoxShape.circle,
               ),
             ),
@@ -693,7 +906,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         // 深色胶囊，不用默认白底横条：白条横跨整块面板，挡键帽又跳眼。
         content: Text(
           text,
-          style: const TextStyle(fontSize: 12, color: Color(0xFFE7EBEF)),
+          style: TextStyle(fontSize: 12, color: _ink),
         ),
         backgroundColor: const Color(0xF21B2229),
         elevation: 0,
@@ -762,11 +975,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                             ),
                     trailing:
                         m == _mode
-                            ? const Icon(
-                              Icons.check,
-                              size: 16,
-                              color: Color(0xFFE0A463),
-                            )
+                            ? Icon(Icons.check, size: 16, color: _accent)
                             : null,
                     onTap: () {
                       Navigator.of(ctx).pop();
@@ -883,10 +1092,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             width: 32 * s,
             height: 150 * s,
             decoration: BoxDecoration(
-              gradient: const LinearGradient(
+              gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: <Color>[Color(0xFF2C3844), Color(0xFF202B35)],
+                colors: <Color>[_case, _app],
               ),
               borderRadius: BorderRadius.circular(15 * s),
               border: Border.all(
@@ -932,10 +1141,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints c) {
         const double platePad = 9;
+        // 板内「虚拟边距」：键帽有 0.8 描边、max(4, u*0.16) 圆角和两层
+        // y=3/5、blur=6 的阴影。原来右列 / 底行的键帽右(下)边缘距 Stack
+        // 边界只有 ~1px，Stack 默认 Clip.hardEdge 会把描边、圆角与阴影裁掉，
+        // 真机放大后就是「右边框缺失、右侧圆角被切平」「底行少边」。
+        // 四周各留 edgeUnits/2 = 0.08u（约 3px）虚拟边距，键位整体内移；
+        // 键位坐标空间仍是 16u × 7.25u（kRowGap=0.25 不变），只多 0.16u 边距。
+        const double edgeUnits = kBoardEdgeUnits;
         final double usableW = c.maxWidth - platePad * 2;
         final double usableH = c.maxHeight - platePad * 2;
         // 用键位实际包围盒兜底：_layout.cols/rows 若算错（右列/底行漏算），
-        // 就会出现「右侧一列或最底一行被裁掉」。
+        // 就会出现「右侧一列或最底一行被裁掉」。坐标模型已把行间隔编进 y
+        // （每行 +0.25 单位，见 key_layouts.dart 的 kRowGap），包围盒自然含总高。
         double spanX = 0;
         double spanY = 0;
         for (final KeyDef k in _layout.keys) {
@@ -944,17 +1161,25 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         }
         final double cols = math.max(spanX, _layout.cols);
         final double rows = math.max(spanY, _layout.rows);
-        // 留 1.5% 余量：宽度受限时板宽会正好等于可用宽，右侧圆角与阴影
-        // 紧贴屏幕边缘，视觉上就像右边最后一列被裁掉了。
-        final double u = math.min(usableW / cols, usableH / rows) * 0.985;
-        final double boardW = u * cols + platePad * 2;
-        final double boardH = u * rows + platePad * 2;
+        // 留 1.5% 余量（宽度受限时板宽紧贴可用宽会像被切）+ 四周虚拟边距。
+        final double u = math.min(
+              usableW / (cols + edgeUnits),
+              usableH / (rows + edgeUnits),
+            ) *
+            0.985;
+        final double boardW = u * (cols + edgeUnits) + platePad * 2;
+        final double boardH = u * (rows + edgeUnits) + platePad * 2;
         final double gap = math.max(2.0, u * 0.055);
+        // 右列 / 底行距 Stack 边界的实际余量 = 半格边距 + 半个 gap。
+        final double edgePx = edgeUnits / 2 * u;
+        final double marginPx = edgePx + gap / 2;
         debugPrint(
           'MoVoBoard box=${c.maxWidth.toStringAsFixed(1)}x${c.maxHeight.toStringAsFixed(1)} '
           'span=${spanX.toStringAsFixed(2)}x${spanY.toStringAsFixed(2)} '
           'cols=$cols rows=$rows u=${u.toStringAsFixed(2)} '
-          'board=${boardW.toStringAsFixed(1)}x${boardH.toStringAsFixed(1)}',
+          'board=${boardW.toStringAsFixed(1)}x${boardH.toStringAsFixed(1)} '
+          'edgeUnits=$edgeUnits edgePx=${edgePx.toStringAsFixed(2)} '
+          'margin=${marginPx.toStringAsFixed(2)} gap=${gap.toStringAsFixed(2)}',
         );
         // 双重保险：外框严格不超过可用约束，FittedBox 只负责在内部等比缩放。
         // 之前直接把 FittedBox 放在 Center 里，某些约束下板子会画到父级外面去
@@ -971,31 +1196,34 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                 height: boardH,
                 child: Container(
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[_plateTop, _plateBottom],
                     ),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: _plateEdge, width: 1),
-                    boxShadow: const <BoxShadow>[
+                    boxShadow: <BoxShadow>[
                       BoxShadow(
-                        color: Color(0x99000000),
-                        offset: Offset(0, 8),
+                        color: _plateShadow,
+                        offset: const Offset(0, 8),
                         blurRadius: 18,
                       ),
                     ],
                   ),
                   padding: const EdgeInsets.all(platePad),
                   child: Stack(
+                    // 允许键帽阴影画进 padding 区（9px）而不被硬裁；配合上面的
+                    // edgeUnits 虚拟边距，右列 / 底行的描边与圆角都完整。
+                    clipBehavior: Clip.none,
                     children: <Widget>[
                       for (final KeyDef k in _layout.keys)
                         Positioned(
-                          left: k.x * u + gap / 2,
-                          top: k.y * u + gap / 2,
+                          left: (k.x + edgeUnits / 2) * u + gap / 2,
+                          top: (k.y + edgeUnits / 2) * u + gap / 2,
                           width: k.w * u - gap,
                           height: k.h * u - gap,
-                          child: _keycap(k, u),
+                          child: _keycap(k, u, gap: gap),
                         ),
                     ],
                   ),
@@ -1008,7 +1236,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     );
   }
 
-  Widget _keycap(KeyDef k, double u) {
+  /// 画一颗键帽。[gap] 是键位间距——键帽实际宽度是 `k.w * u - gap`
+  /// （见 `_buildBoard` 里的 `Positioned`），字号必须按这个真实宽度算，
+  /// 按槽位宽 `k.w * u` 算会偏大一档，长文案就会溢出成省略号。
+  Widget _keycap(KeyDef k, double u, {double gap = 0}) {
     final bool pressed = identical(k, _pressedKey);
     final bool sticky = k.modifier != null && _sticky.contains(k.modifier);
     final bool caps = _state['caps'] == true;
@@ -1024,18 +1255,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       top = _fnTop;
       bottom = _fnBottom;
       ink = _fnInk;
-      sub = const Color(0x8CF1E6D6);
+      sub = _fnSub;
     } else if (k.visual == KeyVisual.accent) {
       top = _acTop;
       bottom = _acBottom;
       ink = _acInk;
-      sub = const Color(0x99342619);
+      sub = _acSub;
       lift = 1.03;
     }
     if (sticky || (k.local && _padOpen)) {
-      top = const Color(0xFF8C6A3F);
-      bottom = const Color(0xFF74542F);
-      ink = const Color(0xFFF7EEDF);
+      top = _stickyTop;
+      bottom = _stickyBottom;
+      ink = _stickyInk;
     }
 
     // 字母键大小写：带 F 行版按设计稿恒为大写（像实体键帽印字），
@@ -1049,13 +1280,19 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     }
 
     final String? fnLegend = _fnLatch ? fnLegendOf(k.label) : null;
-    if (fnLegend != null) legend = fnLegend;
-
     final bool capsGlow = k.label == 'Caps Lock' && caps;
-    final double fontSize = math.min(
-      u * 0.34,
-      (k.w * u) / (math.max(1, legend.length) * 0.62 + 1),
+    // 键帽实际宽度（`_buildBoard` 的 Positioned 就是 `k.w*u - gap`）。
+    final double capW = math.max(1.0, k.w * u - gap);
+    // 文案与字号统一由 key_layouts 决定：Fn 图例装不下 / 小到看不清就退回键名，
+    // 保证任何情况下键帽都不空白（老 Bug 见 resolveKeycapLegend 的注释）。
+    final KeycapLegend cap = resolveKeycapLegend(
+      label: legend,
+      fnLegend: fnLegend,
+      u: u,
+      keyW: capW,
     );
+    legend = cap.text;
+    final double fontSize = cap.fontSize;
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -1088,12 +1325,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   ? const <BoxShadow>[]
                   : <BoxShadow>[
                     BoxShadow(
-                      color: const Color(0xBF1A120A),
+                      color: _capShadow,
                       offset: Offset(0, 3 * lift),
                       blurRadius: 0,
                     ),
                     BoxShadow(
-                      color: const Color(0x59000000),
+                      color: _capShadowSoft,
                       offset: Offset(0, 5 * lift),
                       blurRadius: 6,
                     ),
@@ -1122,7 +1359,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     color: ink,
-                    fontSize: math.max(8.0, fontSize),
+                    // 不再有 max(8.0, …) 硬下限：字号已经按「装得下」算好，
+                    // 再抬下限就会把整串文案挤成省略号（老 Bug：Fn 层整排空白）。
+                    fontSize: fontSize,
                     height: 1,
                     fontWeight:
                         k.visual == KeyVisual.accent
@@ -1147,7 +1386,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     return Container(
       padding: EdgeInsets.fromLTRB(12 * s, 10 * s, 12 * s, 8 * s),
       decoration: BoxDecoration(
-        color: const Color(0xFF0F151B),
+        color: _page,
         borderRadius: BorderRadius.circular(12 * s),
         border: Border.all(color: const Color(0x33FFFFFF)),
         boxShadow: const <BoxShadow>[
@@ -1188,9 +1427,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                 ],
               ),
               const Spacer(),
-              _padModeChip('指针', true, s),
-              SizedBox(width: 5 * s),
-              _padModeChip('方向键', false, s),
+              _padModeSwitch(s),
               SizedBox(width: 8 * s),
               GestureDetector(
                 onTap: () => setState(() => _padOpen = false),
@@ -1247,27 +1484,62 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     );
   }
 
-  Widget _padModeChip(String label, bool pointer, double s) {
-    final bool on = _padPointer == pointer;
-    return GestureDetector(
-      onTap: () => setState(() {
-        _padPointer = pointer;
-        // 切回指针模式时把荧光点放回中心，免得它停在上次边缘位置让人以为没动
-        if (pointer) _cursorPos = const Offset(0.5, 0.5);
-      }),
-      child: Container(
-        padding: EdgeInsets.symmetric(horizontal: 8 * s, vertical: 3 * s),
-        decoration: BoxDecoration(
-          color: on ? _accent : const Color(0xFF2B353D),
-          borderRadius: BorderRadius.circular(10 * s),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: on ? _acInk : const Color(0xFF9AA4AD),
-            fontSize: 10 * s,
+  /// 触控板模式开关（顶栏右侧）：带标签的 Switch，风格跟 _chipBg 深色胶囊。
+  /// 开 = 指针（Report 3 真指针，与进入页面时的默认一致）；关 = 方向键降级。
+  Widget _padModeSwitch(double s) {
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: 10 * s, vertical: 3 * s),
+      decoration: BoxDecoration(
+        color: _chipBg,
+        borderRadius: BorderRadius.circular(15 * s),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            '方向键',
+            style: TextStyle(
+              color: _padPointer
+                  ? const Color(0xFF9AA4AD)
+                  : _accent,
+              fontSize: 10 * s,
+              fontWeight: FontWeight.w600,
+            ),
           ),
-        ),
+          SizedBox(width: 6 * s),
+          SizedBox(
+            height: 20 * s,
+            width: 40 * s,
+            child: Transform.scale(
+              scale: 0.62,
+              child: Switch(
+                value: _padPointer,
+                onChanged: (bool v) => setState(() {
+                  _padPointer = v;
+                  // 切回指针模式时把荧光点放回中心，免得它停在上次边缘位置
+                  // 让人以为没动。
+                  if (v) _cursorPos = const Offset(0.5, 0.5);
+                }),
+                activeColor: _accent,
+                activeTrackColor: _accent,
+                inactiveThumbColor: const Color(0xFF9AA4AD),
+                inactiveTrackColor: const Color(0xFF3A454F),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ),
+          SizedBox(width: 6 * s),
+          Text(
+            '指针',
+            style: TextStyle(
+              color: _padPointer
+                  ? _accent
+                  : const Color(0xFF9AA4AD),
+              fontSize: 10 * s,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -1281,7 +1553,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       child: Container(
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: const Color(0xFF3B454E),
+          color: _chipBg,
           borderRadius: BorderRadius.circular(5 * s),
         ),
         child: Text(
@@ -1301,7 +1573,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   Widget _buildSurface(double s) => Container(
     decoration: BoxDecoration(
-      color: const Color(0xFF10161C),
+      color: _page,
       border: Border.all(color: const Color(0x22FFFFFF)),
       borderRadius: BorderRadius.circular(8 * s),
     ),
@@ -1529,25 +1801,25 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             width: 52,
             height: 52,
             alignment: Alignment.center,
-            decoration: const BoxDecoration(
+            decoration: BoxDecoration(
               shape: BoxShape.circle,
               gradient: RadialGradient(
                 colors: <Color>[
-                  Color(0x77E0A463),
-                  Color(0x22E0A463),
-                  Color(0x00E0A463),
+                  _accent.withValues(alpha: 0.47),
+                  _accent.withValues(alpha: 0.13),
+                  _accent.withValues(alpha: 0.0),
                 ],
               ),
             ),
             child: Container(
               width: 10,
               height: 10,
-              decoration: const BoxDecoration(
-                color: Color(0xFFF4CE96),
+              decoration: BoxDecoration(
+                color: _capTop,
                 shape: BoxShape.circle,
                 boxShadow: <BoxShadow>[
                   BoxShadow(
-                    color: Color(0x99E0A463),
+                    color: _accent.withValues(alpha: 0.6),
                     blurRadius: 10,
                     spreadRadius: 2,
                   ),
@@ -1707,12 +1979,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   ),
                 ),
                 const SizedBox(height: 6),
-                Text(
-                  _lastReport.isEmpty ? '报文：等待按键' : '报文：$_lastReport',
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontFamily: 'monospace',
-                    color: Color(0xFF7C858E),
+                ValueListenableBuilder<String>(
+                  valueListenable: _lastReportNotifier,
+                  builder: (BuildContext _, String report, Widget? __) => Text(
+                    report.isEmpty ? '报文：等待按键' : '报文：$report',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontFamily: 'monospace',
+                      color: Color(0xFF7C858E),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 12),

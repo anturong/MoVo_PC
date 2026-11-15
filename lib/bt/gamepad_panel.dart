@@ -1,17 +1,22 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'hid_codes.dart';
+import 'hid_protocol.dart';
 
 /// 游戏手柄模式（Report 4 / Generic Desktop · Gamepad）。
 ///
 /// 界面照 Bluke（`ui/GamepadView.kt`，AGPL-3.0）1:1 复刻：同一套三列版面、
 /// 圆盘键的三层画法（凹槽 / 盘体 / 斜面高光）、十字键的 3D 倾斜、摇杆的
 /// 凹陷行程，以及原版那套「拖动 + 双指缩放」的 Edit Layout 模式。
-/// **控制代码不复制**：按键只做本地视觉反馈，报文出口等描述符扩到 Report 4
-/// 之后再接（现在发出去会被主机丢弃，部分机型还会掉 HID 连接）。
+/// **控制代码不复制**：报文编码全部在 hid_protocol.dart（gamepadReport），
+/// 原生描述符 gamepadCollection（Report ID 4）与之配套，按键/摇杆/十字键
+/// 实时发 Report 4；宿主缓存过旧描述符（如坚果 H70）需删除配对重连。
 ///
-/// 位索引沿用 Bluke 的 UI 位定义，将来接报文不用重对表：
+/// 位索引沿用 Bluke 的 UI 位定义：
 ///   0 A / 1 B / 2 X / 3 Y / 4 LB / 5 RB / 6 LT / 7 RT / 8 View / 9 Menu
 ///   10 L3 / 11 R3 / 16 Guide / 17 Share / 18 Touchpad
 
@@ -226,6 +231,8 @@ class GamepadPanel extends StatefulWidget {
     required this.scale,
     required this.controller,
     this.deviceName = '',
+    this.dpadMode = GamepadDpadMode.native,
+    this.onSend,
   });
 
   /// 外层给的基准缩放（按屏宽算出来的），只用于圆角这类外壳装饰。
@@ -233,20 +240,39 @@ class GamepadPanel extends StatefulWidget {
   final GamepadController controller;
   final String deviceName;
 
+  /// D-pad 输出档位（顶栏 Mode chip 切换），只影响报文编码，不改描述符。
+  final GamepadDpadMode dpadMode;
+
+  /// 报文出口：接 bt_keyboard_screen 的 _send（Report 4 透传到原生 sendReport）。
+  /// 为 null 时退回「只做本地视觉反馈」。
+  final void Function(int reportId, List<int> bytes)? onSend;
+
   @override
   State<GamepadPanel> createState() => _GamepadPanelState();
 }
 
 class _GamepadPanelState extends State<GamepadPanel> {
-  /// 位掩码：肩键/扳机/中键/Guide。
+  /// 位掩码：肩键/扳机/中键/Guide/L3/R3 + 面键（报文用，UI 位索引）。
   int _mask = 0;
   int _dpad = 0;
   double _lx = 0;
   double _ly = 0;
   double _rx = 0;
   double _ry = 0;
+
+  /// 摇杆归一化行程（-1..1），与视觉位移 [_lx] 等分开：视觉封顶 22、
+  /// 输入行程 32，超过行程后方向保持、幅度饱和到 1。
+  double _lxN = 0;
+  double _lyN = 0;
+  double _rxN = 0;
+  double _ryN = 0;
   bool _l3Held = false;
   bool _r3Held = false;
+
+  /// 摇杆拖动报文的最小间隔（约一帧）。视觉位移仍每帧更新，只有发报文被节流。
+  static const int _kStickThrottleMs = 16;
+  DateTime _lastStickSendAt = DateTime.fromMillisecondsSinceEpoch(0);
+  Timer? _stickSendTimer;
 
   /// 面键多指区：原版按「接近半径」判定，拇指压两键也能同时命中。
   final Map<int, Offset> _facePointers = <int, Offset>{};
@@ -259,12 +285,79 @@ class _GamepadPanelState extends State<GamepadPanel> {
 
   bool _isDown(int bit) => (_mask & (1 << bit)) != 0;
 
+  /// 把当前手柄状态发成 Report 4。所有交互（按键/摇杆/十字键）都汇到这里。
+  void _sendState() {
+    final void Function(int, List<int>)? cb = widget.onSend;
+    if (cb == null) return;
+    cb(
+      kReportGamepad,
+      gamepadReport(
+        buttonMask: _mask,
+        dpadMask: _dpad,
+        leftX: _lxN,
+        leftY: _lyN,
+        rightX: _rxN,
+        rightY: _ryN,
+        dpadMode: widget.dpadMode.index,
+      ),
+    );
+  }
+
+  /// 回中报文：摇杆抬起 / 面板退出时发，避免主机认为按键一直按着。
+  void _sendNeutral() {
+    final void Function(int, List<int>)? cb = widget.onSend;
+    if (cb == null) return;
+    cb(kReportGamepad, gamepadReport(dpadMode: widget.dpadMode.index));
+  }
+
+  /// 摇杆 onPanUpdate 的报文节流：>= 16ms 才发一帧 14B 报文。
+  /// 被跳过的帧不丢终态 —— 只保留一个尾部 timer，回调里读的是摇杆最新的
+  /// 归一化值（_lxN/_lyN/_rxN/_ryN），拖到最后一次位移一定会补发出去。
+  /// 按键按下/抬起、十字键、L3/R3、回中都不走这里，保持零延迟。
+  void _sendStickThrottled() {
+    final DateTime now = DateTime.now();
+    final int elapsed = now.difference(_lastStickSendAt).inMilliseconds;
+    if (elapsed >= _kStickThrottleMs) {
+      _stickSendTimer?.cancel();
+      _stickSendTimer = null;
+      _lastStickSendAt = now;
+      _sendState();
+      return;
+    }
+    if (_stickSendTimer != null) return;
+    _stickSendTimer = Timer(
+      Duration(milliseconds: _kStickThrottleMs - elapsed),
+      () {
+        _stickSendTimer = null;
+        _lastStickSendAt = DateTime.now();
+        _sendState();
+      },
+    );
+  }
+
   void _press(int bit) {
     setState(() => _mask |= 1 << bit);
     if (_c.vibration) HapticFeedback.lightImpact();
+    _sendState();
   }
 
-  void _release(int bit) => setState(() => _mask &= ~(1 << bit));
+  void _release(int bit) {
+    setState(() => _mask &= ~(1 << bit));
+    _sendState();
+  }
+
+  @override
+  void dispose() {
+    // 先掐掉待补发的尾部报文，再发回中，避免 dispose 之后又冒出一帧旧状态。
+    _stickSendTimer?.cancel();
+    _stickSendTimer = null;
+    // 离开手柄模式时补一帧全 0 报文，别让主机的按键/摇杆停在最后状态。
+    _mask = 0;
+    _dpad = 0;
+    _lxN = _lyN = _rxN = _ryN = 0;
+    _sendNeutral();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -365,6 +458,12 @@ class _GamepadPanelState extends State<GamepadPanel> {
         ),
         SizedBox(height: (_c._cfg.leftStickAboveDpad ? 12 : 14) * k),
         _editWrap(k, 'guide', _guide(k)),
+        // PS5 风格面板补 bit18 Touchpad 按键。放在 Guide 与中键行之间：
+        // 中心列原本比左右两列矮，插入后仍不超过左列总高，不会顶破外壳。
+        if (_c._cfg.hasTouchpad) ...<Widget>[
+          SizedBox(height: 8 * k),
+          _editWrap(k, 'touchpad', _touchpadBtn(k)),
+        ],
         SizedBox(height: 12 * k),
         FractionallySizedBox(
           widthFactor: 0.75,
@@ -681,10 +780,20 @@ class _GamepadPanelState extends State<GamepadPanel> {
         _faceActive
           ..clear()
           ..addAll(next);
+        // 面键按下状态同步进报文位图：接近半径命中即按下。
+        for (final MapEntry<int, Offset> e in centers) {
+          final int bit = e.key;
+          if (next.contains(bit)) {
+            _mask |= 1 << bit;
+          } else {
+            _mask &= ~(1 << bit);
+          }
+        }
       });
+      _sendState();
     }
 
-    bool isOn(int bit) => _faceActive.contains(bit) || _isDown(bit);
+    bool isOn(int bit) => _isDown(bit);
 
     return SizedBox(
       width: 134 * k,
@@ -856,6 +965,53 @@ class _GamepadPanelState extends State<GamepadPanel> {
     );
   }
 
+  /// PS5 触摸板按键：UI 位索引 [kPadTouchpad] = 18（描述符 bit18 已预留）。
+  /// 按下 / 抬起走 _press / _release → _sendState() 的现有 Report 4 链路，
+  /// 不经过摇杆节流；Android 模式下该位原样保留（见 hid_protocol.dart）。
+  Widget _touchpadBtn(double k) {
+    final bool p = _isDown(kPadTouchpad);
+    return _touch(
+      kPadTouchpad,
+      SizedBox(
+        width: 86 * k,
+        height: 26 * k,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 70),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: p ? const Color(0xFF3A3A3E) : _well,
+            borderRadius: BorderRadius.circular(7 * k),
+            border: Border.all(
+              color: p
+                  ? _accent.withValues(alpha: 0.9)
+                  : Colors.white.withValues(alpha: 0.18),
+              width: 0.9 * k,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Icon(
+                Icons.touch_app_outlined,
+                size: 11 * k,
+                color: Colors.white.withValues(alpha: 0.8),
+              ),
+              SizedBox(width: 4 * k),
+              Text(
+                '触摸板',
+                style: TextStyle(
+                  fontSize: 9 * k,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white.withValues(alpha: 0.85),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   // ───────────────────────── 摇杆 ─────────────────────────
 
   Widget _stick(double k, String label, bool isLeft) {
@@ -873,40 +1029,67 @@ class _GamepadPanelState extends State<GamepadPanel> {
       final double dx = local.dx - cx;
       final double dy = local.dy - cx;
       final double dist = math.sqrt(dx * dx + dy * dy);
+      // 输入行程 32（k 缩放后的像素）：归一化 -1..1；超过行程后方向保持、
+      // 幅度饱和到 1。
+      final double travel = 32 * k;
+      double mag = 0;
+      if (dist > 0) mag = math.min(dist, travel) / travel;
       setState(() {
         if (dist == 0) {
           if (isLeft) {
             _lx = 0;
             _ly = 0;
+            _lxN = 0;
+            _lyN = 0;
           } else {
             _rx = 0;
             _ry = 0;
+            _rxN = 0;
+            _ryN = 0;
           }
           return;
         }
-        // 视觉位移封顶 22，输入行程 32（归一化留给以后接报文）。
+        // 视觉位移封顶 22，输入行程 32（归一化发给主机）。
         final double visual = math.min(dist, 22 * k);
         final double nx = dx / dist;
         final double ny = dy / dist;
         if (isLeft) {
           _lx = nx * visual;
           _ly = ny * visual;
+          _lxN = nx * mag;
+          _lyN = ny * mag;
         } else {
           _rx = nx * visual;
           _ry = ny * visual;
+          _rxN = nx * mag;
+          _ryN = ny * mag;
         }
       });
+      // 位移每帧都更新视觉，只有 14B 报文按 16ms 节流（尾部补发保终态）。
+      _sendStickThrottled();
     }
 
     void reset() => setState(() {
           if (isLeft) {
             _lx = 0;
             _ly = 0;
+            _lxN = 0;
+            _lyN = 0;
           } else {
             _rx = 0;
             _ry = 0;
+            _rxN = 0;
+            _ryN = 0;
           }
         });
+    // 摇杆抬起必须发回中报文，否则游戏里会一直漂；回中不受节流影响。
+    void resetAndSend() {
+      _stickSendTimer?.cancel();
+      _stickSendTimer = null;
+      _lastStickSendAt = DateTime.now();
+      reset();
+      _sendState();
+    }
 
     return SizedBox(
       width: 108 * k,
@@ -920,8 +1103,8 @@ class _GamepadPanelState extends State<GamepadPanel> {
               behavior: HitTestBehavior.opaque,
               onPanStart: (DragStartDetails d) => update(d.localPosition),
               onPanUpdate: (DragUpdateDetails d) => update(d.localPosition),
-              onPanEnd: (_) => reset(),
-              onPanCancel: reset,
+              onPanEnd: (_) => resetAndSend(),
+              onPanCancel: resetAndSend,
               child: SizedBox(
                 width: 90 * k,
                 height: 90 * k,
@@ -971,11 +1154,23 @@ class _GamepadPanelState extends State<GamepadPanel> {
                   setState(() {
                     if (isLeft) {
                       _l3Held = !_l3Held;
+                      // L3/R3 也是报文里的按钮位（bit10/11），同步进位图。
+                      if (_l3Held) {
+                        _mask |= 1 << kPadL3;
+                      } else {
+                        _mask &= ~(1 << kPadL3);
+                      }
                     } else {
                       _r3Held = !_r3Held;
+                      if (_r3Held) {
+                        _mask |= 1 << kPadR3;
+                      } else {
+                        _mask &= ~(1 << kPadR3);
+                      }
                     }
                   });
                   if (_c.vibration) HapticFeedback.lightImpact();
+                  _sendState();
                 },
                 child: _holdKey(k, label == 'L' ? 'L3' : 'R3', held),
               ),
@@ -1065,16 +1260,24 @@ class _GamepadPanelState extends State<GamepadPanel> {
         onPanStart: (DragStartDetails d) {
           setState(() => _dpad = bitAt(d.localPosition, 114 * k));
           if (_dpad != 0 && _c.vibration) HapticFeedback.lightImpact();
+          _sendState();
         },
         onPanUpdate: (DragUpdateDetails d) {
           final int b = bitAt(d.localPosition, 114 * k);
           if (b != _dpad) {
             setState(() => _dpad = b);
             if (b != 0 && _c.vibration) HapticFeedback.lightImpact();
+            _sendState();
           }
         },
-        onPanEnd: (_) => setState(() => _dpad = 0),
-        onPanCancel: () => setState(() => _dpad = 0),
+        onPanEnd: (_) {
+          setState(() => _dpad = 0);
+          _sendState();
+        },
+        onPanCancel: () {
+          setState(() => _dpad = 0);
+          _sendState();
+        },
         child: Stack(
           children: <Widget>[
             CustomPaint(

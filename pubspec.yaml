@@ -39,6 +39,8 @@ dependencies:
   shared_preferences: ^2.5.3
   uuid: ^4.5.3
   record: ^6.2.1
+  # 机型适配档案导入（系统文件选择器）
+  file_picker: ^8.1.2
 
 dev_dependencies:
   flutter_test:

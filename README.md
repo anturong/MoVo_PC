@@ -22,7 +22,7 @@ MoVo 里打包了**互不依赖的两套东西**，请分开理解：
 
 ## 功能
 
-- **蓝牙键盘模式（软件 B）**：手机注册成经典蓝牙 HID 键盘，直接给电视发方向键 / 确认 / 返回 / 输入 / 音量。SDP 只注册「键盘 ID1 + Consumer ID2」两个集合，不用 combo 四集合描述符 —— 这是绕开 Bluke 在电视上被整包拒收的关键。入口 `openBtKeyboard(context)` / 路由 `/bt`。详见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)
+- **蓝牙键盘模式（软件 B）**：手机注册成经典蓝牙 HID 键盘，给电视发方向键 / 确认 / 返回 / 输入 / 音量、触控板指针与游戏手柄报文。SDP 注册**四个顶层集合、共 229B**：Keyboard(Report 1, 8B) / Consumer(2) / Mouse(3) / Gamepad(4, 14B)，即 `65+25+54+85=229`。**已配对过的宿主升级后必须删除配对重连**，否则主机沿用缓存的旧 SDP 描述符，新增集合不生效（见 [BT_HID_TROUBLESHOOTING.md](docs/BT_HID_TROUBLESHOOTING.md) 3.1 / 3.2.1 节）。入口 `openBtKeyboard(context)` / 路由 `/bt`；键盘皮肤（8 套内置预设 + 自定义配色）在顶栏主题 chip 或「设置 > 键盘外观」切换。详见 [BT_KEYBOARD_NOTES.md](BT_KEYBOARD_NOTES.md)
 - **文字转发**（默认模式）：手机上打字（含语音转文字），停顿自动发送，文字直接粘贴进电脑光标处
 - **电脑剪贴板同步**（设置页开关）：电脑上复制的内容自动推送到手机并写入手机剪贴板，液晶屏确认显示；点历史记录一键复制
 - **麦克风模式**（设置页开关）：手机变身为电脑的无线麦克风，44.1kHz PCM 流 + DeepFilterNet3 AI 降噪；声音送入 VB-CABLE 虚拟声卡，可直接被录音/会议软件当作麦克风使用（也可本机扬声器监听）
@@ -130,7 +130,7 @@ flutter build apk --release
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B）的成因与修法、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
+| [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B/229B）的成因与修法、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
 | [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南：换机器从零出 APK 与 PC 安装包（版本锁定 / 命令 / 验收 / 可复现边界） |
 | [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 收工交班：本次修订说明、现存问题清单、下一轮工作重点与环境速查 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
@@ -138,7 +138,9 @@ flutter build apk --release
 
 ## 版本
 
-当前 **v1.29.0**（versionCode 2035；手机端蓝牙键盘三集合描述符落地并实机验证；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+当前 **v1.29.0**（versionCode 2035；手机端蓝牙键盘四集合描述符 229B 落地，键盘 / Consumer / 鼠标 / 手柄四通路，8 套键盘皮肤可切换；**PC 端代码本次零改动**，仍为 v1.27.0 的安装包）。
+
+- **2026-11-15 增量（版本号仍为 v1.29.0）**：描述符由三集合 144B 扩为**四集合 229B**（新增 Generic Desktop / Gamepad，Report 4：19 个按钮 + Hat Switch + 5 根 16 位轴，D-pad 支持 Native / Android / Web 三档，bit18 触摸板按键）；键盘主题系统（8 内置预设 + 自定义配色，shared_preferences 持久化，顶栏 chip 与设置页共用选择器）；键帽「少边」修复（板内 0.16u 虚拟边距 + `Stack` 不裁剪）。**已配对宿主需删除配对重连**。下面带日期的 144B / 三集合条目是当时的历史档案，保留不改。
 
 - **v1.29.0（2026-11-14）**：蓝牙键盘正式进入「按键 + 遥控 + 指针」三通路可用状态，并在坚果 JMGO H70 上完整实测。
   - **描述符改回三集合**（Keyboard Report 1 / Consumer Report 2 / Mouse Report 3，共 144 字节），桌面、返回、音量、静音、播放与触控板指针重新有定义；`legacyHost` 兼容开关（顶栏 `Std`/`Compat`）保留为旧主机兜底。

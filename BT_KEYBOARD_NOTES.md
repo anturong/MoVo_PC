@@ -6,6 +6,12 @@
 > 并据此推翻了「键码不对」「电视不是 HID 主机」等猜测。实测报告在
 > `reports/huawei_KANT-350C.md`，可复用工具是 `tools/tv_hid_probe.py`。
 
+> **状态提示（2026-11-15）**：本文件是按日期记录的**演进笔记**，下面「v1.29 增补 /
+> r2 修订」等章节描述的是 2026-11-14 当时状态，其中「Gamepad Report 4 待接」
+> 「描述符还没有 Gamepad 集合」「HID 报文待接」等表述**均已过时**。
+> 当前状态以文末「2026-11-15 状态更新：四集合 229B / Report 4 已接入 / 键盘主题」一节为准：
+> 四集合描述符 229B，Gamepad Report 4 已接入并发出报文。带日期的 144B / 三集合记录保留不改。
+
 ## 修订 1（1.28.0 r1，2026-11-13 傍晚）：端到端实测后的键码校正
 
 ### 先打通了连接
@@ -508,17 +514,19 @@ Bluke（`github.com/arnav-kr/Bluke`，AGPL-3.0，手机上已装 1.1.0）的键�
 
 ## v1.29 增补：游戏手柄界面 + 布局编辑器（2026-11-14）
 
-**这一版的范围**：把四种输入模式里的 ①电视键盘 做成真正能出的包；②游戏手柄和
+**这一版（2026-11-14）的范围**：把四种输入模式里的 ①电视键盘 做成真正能出的包；②游戏手柄和
 「Edit Layout」的**界面**先落地，报文与持久化留桩。判据写在 `input_mode.dart`：
-`uiReady`（进得去、按得动）与 `hidReady`（真的发得出报文）分开，手柄目前是
+`uiReady`（进得去、按得动）与 `hidReady`（真的发得出报文）分开，**当时**手柄是
 `uiReady=true / hidReady=false`，切过去会明确提示「HID 报文待接」，不做假动作。
+（**2026-11-15 更新**：`input_mode.dart` 中 `gamepad.hidReady` 已为 `true`，
+Report 4 报文正常发出，不再提示「待接」；见文末状态更新。）
 
 | 文件 | 内容 |
 |---|---|
-| `lib/bt/gamepad_panel.dart` | 手机上的触控手柄：D-pad 十字（8 向）、ABXY、LT/LB/RB/RT、View/Menu/MoVo、双摇杆（拖动归一化 + 超界截断，松手回中）。位索引照 Bluke 的 UI 位定义（0 A … 18 Touchpad），`GamepadState.toReport()` 已按 14 字节写好，但**没有任何调用方**——描述符还没有 Gamepad 集合（Report 4），现在发出去只会被主机丢弃 |
+| `lib/bt/gamepad_panel.dart` | 手机上的触控手柄：D-pad 十字（8 向）、ABXY、LT/LB/RB/RT、View/Menu/MoVo、双摇杆（拖动归一化 + 超界截断，松手回中）。位索引照 Bluke 的 UI 位定义（0 A … 18 Touchpad）。（**2026-11-14 当时**：`GamepadState.toReport()` 已按 14 字节写好但无调用方、描述符还没有 Gamepad 集合；**2026-11-15 已接入**：Gamepad Report 4 集合 + `gamepadReport()` 14B 报文出口、19 按钮 + Hat Switch + 5 根 16 位轴、bit18 触摸板按键，见文末状态更新） |
 | D-pad 三档输出 | `native / android / web`，即 Bluke 的 Native/Android/Web：同一份描述符下只换 hat 与 Button 12–15 的编码，切换不需重配蓝牙 |
 | `lib/bt/layout_editor_screen.dart` | `Edit Layout` 页：16 列网格画布、拖动改位置（松手吸附整格）、选键改宽度（±0.25u）/删除、底部键位调色盘（字母/数字/F 行/导航/媒体）、导出布局 JSON 到剪贴板、恢复默认。**保存只回传、不落盘** |
-| `bt_keyboard_screen.dart` | 主体按 `_mode` 切换（`_modeBody`）；顶栏加 `Edit Layout` chip；模式清单区分「界面可用 · HID 报文待接」与「下一版」；摇杆模式给占位页 + 一键回键盘 |
+| `bt_keyboard_screen.dart` | 主体按 `_mode` 切换（`_modeBody`）；模式清单原区分「界面可用 · HID 报文待接」与「下一版」；摇杆模式给占位页 + 一键回键盘。（**2026-11-15 更新**：`input_mode.dart` 里 `gamepad.hidReady=true`，手柄模式报文已正常发出；r2 修订已取消独立 `layout_editor_screen.dart` / 顶栏 `Edit Layout` chip，改由 `GamepadController` 的面板内拖拽编辑） |
 
 ### 状态
 
@@ -527,9 +535,11 @@ Bluke（`github.com/arnav-kr/Bluke`，AGPL-3.0，手机上已装 1.1.0）的键�
   一键脚本：`tools/setup_toolchain.sh`、`tools/build_apk.sh`、`tools/fetch_parallel.sh`。
 - Gradle 里的 `systemProp.*.proxyPort=10808` 已删（端口失效会让构建静默卡死），改由
   `build_apk.sh` 从环境注入 `GRADLE_OPTS`。
-- 待接：手柄 Report 4 / 摇杆 Report 5 的描述符集合与逐台回归；编辑器持久化
-  （`shared_preferences` 三个 key：layout / gamepad / editor）；`Edit Layout` 存下的布局
-  参与实际发送。
+- 待接（**2026-11-14 当时的清单**）：手柄 Report 4 / 摇杆 Report 5 的描述符集合与逐台回归；
+  编辑器持久化（`shared_preferences` 三个 key：layout / gamepad / editor）；`Edit Layout` 存下的布局参与实际发送。
+  **2026-11-15 进度**：手柄 Report 4 已接入并发出 14B 报文（Native / Android / Web 三档）；
+  `GamepadController` 的布局仍只在内存（未持久化），摇杆 Report 5 / Joystick 集合仍未接入
+  （见下一节「飞行手柄」的「无报文出口」说明）；逐台真机回归待做。
 
 ## v1.29 r2 修订（2026-11-14 下午–夜间）：键位纠错、取消 TV 键盘编辑器、Game/飞行手柄落地
 
@@ -565,7 +575,9 @@ TV 键盘不再有网格编辑器；需要改键位就改 `lib/bt/key_layouts.da
   `Edit Layout` / 主机名 / 震动；左组把 Reconnect 收成图标、隐藏 CAPS·NUM·SCR。按键音 chip 保留。
 - **震动**：`HapticFeedback.lightImpact()`，按下/十字键换向/L3R3 切换触发；manifest 加 `VIBRATE`。
   实测 logcat 有 `vendor.qti.vibrator: Vibrator on for timeoutMs: 65`。
-- 仍缺：Gamepad 集合（Report 4）与报文出口、布局持久化、Guide 键用 MoVo 自己的图形。
+- 仍缺（**2026-11-14 当时**）：Gamepad 集合（Report 4）与报文出口、布局持久化、Guide 键用 MoVo 自己的图形。
+  **2026-11-15 更新**：Report 4 集合与 `gamepadReport()` 14B 报文出口已接入（见文末状态更新）；
+  仍缺的只有布局持久化与 Guide 键自绘图形。
 
 ### 4. 飞行手柄（Stick Mode）
 
@@ -578,3 +590,63 @@ TV 键盘不再有网格编辑器；需要改键位就改 `lib/bt/key_layouts.da
 
 弹出方案改成**铺满整个键盘区**：标题 + 指针/方向键 chip +「× 返回键盘」+ 三键条 + 大触控面。
 不再是小浮窗，也不再占底行键位。键盘板用 `Center + FittedBox(contain)` 包裹，修「最后一行被裁」。
+
+---
+
+## 2026-11-15 状态更新：四集合 229B / Report 4 已接入 / 键盘主题
+
+本节是当前状态；上面各带日期章节里「三集合 144B」「Gamepad Report 4 待接」等表述是当时记录，按时间线保留。
+
+### 1. 描述符：四集合 229B
+
+`android/app/src/main/kotlin/com/movo/input/BluetoothHidController.kt` 的四个 `hidBytes(...)`
+集合直接拼接（`:222-227`），`:145 enableExtraCollections=true`、`:199 enableGamepadCollection=true`，
+`:329` 原样传给 `BluetoothHidDeviceAppSdpSettings`，`:331` 日志打 `descriptor.size`：
+
+| 集合 | Report ID | 字节 | 报文 |
+|---|---|---|---|
+| Keyboard | 1 | 65 | 8B：修饰键 + 保留 + 6 键码 |
+| Consumer | 2 | 25 | 2B：16 位 usage（小端） |
+| Mouse | 3 | 54 | 4B：buttons + REL_X + REL_Y + wheel |
+| Gamepad | 4 | 85 | 14B（见下） |
+| **合计** | | **229** | `65+25+54+85=229`，**不是 230B** |
+
+**已配对的宿主升级后必须删除配对重连**：主机首次配对时缓存 SDP，之后重连不再做 SDP，
+旧缓存（111B / 65B / 90B / 144B）会让新增的 Report 4 整个失效。Android 主机看
+`bt_config.xml` 的 `HidDescriptor` 字节数，Windows 看 PnP 的 `BTHENUM` 枚举，
+证据链见 [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) 3.1 / 3.2 / 3.2.1 节。
+
+### 2. Gamepad Report 4 已接入（替代上文「待接」）
+
+`input_mode.dart` 里 `gamepad.hidReady = true`；报文编码在 `lib/bt/hid_protocol.dart` 的
+`gamepadReport()`，UI 在 `lib/bt/gamepad_panel.dart`：
+
+- **14B 布局**：byte0–2 = 19 个按钮位图（小端，byte2 只用低 3 位）；byte3 低 4 位 = Hat Switch
+  （回中 `0x0F`）；byte4–13 = 五根 16 位小端轴 X / Y / Z / Rx / Rz，范围 0..65535、中值 32767。
+- **按钮位**：UI 位 0 A / 1 B / 2 X / 3 Y / 4 LB / 5 RB / 6 LT / 7 RT / 8 View / 9 Menu /
+  10 L3 / 11 R3 / 16 Guide / 17 Share / **18 Touchpad**（PS5 风格面板已补「触摸板」按键）；
+  Web 模式下 D-pad 落到 Button 12–15。
+- **三档 D-pad**（顶栏 `Mode:` chip 切换，不需重配蓝牙）：Native = 标准 HID hat；
+  Android = 按钮位重排 + 右摇杆走 Z/Rz + Rx 镜像右 X；Web = D-pad 变 Button 12–15 且 hat 恒回中。
+- **摇杆**：拖动每帧更新视觉，14B 报文按 16ms 节流并尾部补发保证终态；松手回中、
+  按键按下/抬起不受节流。
+
+### 3. 键盘主题 / 外观
+
+`lib/bt/keyboard_theme.dart`（31 个色层 + 8 内置预设 + `shared_preferences` 自定义主题、
+选中 id 持久化、非法 id 回落默认）+ `lib/widgets/theme_picker.dart`（横幅式选择卡片、
+预设色板编辑器）。入口：键盘页顶栏主题 chip（点击选择 / 长按编辑）与「设置 > 键盘外观」，
+两处共用 `KeyboardThemeController` 单例，选完立即生效。
+
+### 4. 键帽「少边」修复与性能
+
+`_buildBoard()` 加 `kBoardEdgeUnits = 0.16`（四周各 0.08u 虚拟边距，键位整体内移半格），
+`Stack(clipBehavior: Clip.none)` 让描边/圆角/阴影不被硬裁；真机 707.6×304.6 布局下
+右列/底行余量由 1.07px 提升到 4.10px，16u × 7.25u 键位比例与 `kRowGap=0.25` 不变。
+`_lastReport` 改 `ValueNotifier` + 100ms 尾部补发节流（局部刷新、报文零延迟）；
+`docs/BT_HID_TROUBLESHOOTING.md` 的验收脚本补了 Report 4 端到端一项。
+
+### 5. 仍未完成
+
+摇杆 Report 5 / Joystick 集合（飞行手柄仍无报文出口）、`GamepadController` 布局持久化、
+Guide 键自绘图形、手柄逐台真机回归。

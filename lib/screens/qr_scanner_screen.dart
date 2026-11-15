@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../services/orientation.dart';
+
 class QRScannerScreen extends StatefulWidget {
   const QRScannerScreen({super.key});
 
@@ -13,7 +15,16 @@ class _QRScannerScreenState extends State<QRScannerScreen> {
   bool _found = false;
 
   @override
+  void initState() {
+    super.initState();
+    // 扫码页按竖屏设计（取景框 + 底部提示），锁竖屏。
+    lockPortraitOnly();
+  }
+
+  @override
   void dispose() {
+    // 退出时锁回竖屏，下面那层首页不能因为这里而跟着转。
+    lockPortraitOnly();
     _controller.dispose();
     super.dispose();
   }

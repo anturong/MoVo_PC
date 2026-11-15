@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/machine.dart';
+import '../services/orientation.dart';
 import '../services/storage.dart';
 import '../version.dart';
 
@@ -26,8 +27,16 @@ class _MachineScreenState extends State<MachineScreen> {
   @override
   void initState() {
     super.initState();
+    // 机器管理是竖屏表单页，锁竖屏。
+    lockPortraitOnly();
     _machines = widget.machines.map((m) => m.copy()).toList();
     _selectedId = widget.selectedId;
+  }
+
+  @override
+  void dispose() {
+    lockPortraitOnly();
+    super.dispose();
   }
 
   /// 统一返回出口：先把拦截放开，再在下一帧带结果 pop，

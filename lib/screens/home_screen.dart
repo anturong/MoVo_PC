@@ -15,6 +15,7 @@ import '../bt/bt_mode.dart';
 import '../ime/ime_policy.dart';
 import '../models/machine.dart';
 import '../services/app_log.dart';
+import '../services/orientation.dart';
 import '../services/settings.dart';
 import '../services/storage.dart';
 import '../version.dart';
@@ -80,6 +81,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    // 首页固定竖屏（用户要求）：横过来只剩半个面板且会弹系统输入法。
+    lockPortraitOnly();
     _draftCtrl.addListener(_onDraftChanged);
     _loadMachines();
     _loadSettings();
@@ -178,6 +181,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    // 退出时仍锁竖屏（不是放开方向）：避免从键盘页等横屏页面回来时残留横屏。
+    lockPortraitOnly();
     _reconnectTimer?.cancel();
     _autoSendTimer?.cancel();
     _micSub?.cancel();
@@ -680,25 +685,59 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       centerTitle: false,
       actions: [
-        IconButton(
-          icon: const Icon(Icons.qr_code_scanner, color: Colors.white70),
+        // 三颗图标等距排布（用户要求「等分、蓝牙别贴边」）：
+        // 统一 40×40 命中框 + 统一 8dp 间隔 → 中心间距恒为 48dp；
+        // 末尾再留 8dp，最右那颗图标距屏幕右缘 = 8 + (40-22)/2 = 17dp，
+        // 与标题左侧 titleSpacing(16) 基本对称，360/412dp 都不会贴边。
+        _appBarAction(
+          icon: Icons.qr_code_scanner,
           tooltip: '扫码连接',
           onPressed: _openScanner,
         ),
-        IconButton(
-          icon: const Icon(Icons.devices, color: Colors.white70),
+        const SizedBox(width: 8),
+        _appBarAction(
+          icon: Icons.devices,
           tooltip: '机器管理',
           onPressed: _openMachineManager,
         ),
+        const SizedBox(width: 8),
         // 第三个图标原来是测 bug 用的小虫子（调试模式开关）。
         // 按用户要求：改成蓝牙标志，作为软件 B 的入口，点开直接弹出触控板；
         // 调试模式收进「设置 > 调试」用 Switch 开启，长按日志入口也放设置里。
-        IconButton(
-          icon: const Icon(Icons.bluetooth, color: Colors.white70),
+        _appBarAction(
+          icon: Icons.bluetooth,
           tooltip: '蓝牙键盘 / 弹出式触控板',
           onPressed: () => openBtKeyboard(context),
         ),
+        const SizedBox(width: 8),
       ],
+    );
+  }
+
+  /// 顶栏图标：固定 40×40 命中框、零内边距，尺寸与间距完全由外部控制，
+  /// 保证三颗图标的中心严格等距（40 + 8 = 48dp），换屏宽也不挤压。
+  Widget _appBarAction({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    // 必须显式 shrinkWrap：IconButton 默认最小点击区域 48dp，会把 40dp 顶大，
+    // 三颗图标的中心间距就变成 48+8=56 而不是设计的 40+8=48。
+    return SizedBox(
+      width: 40,
+      height: 40,
+      child: IconButton(
+        icon: Icon(icon, color: Colors.white70),
+        tooltip: tooltip,
+        iconSize: 22,
+        style: IconButton.styleFrom(
+          padding: EdgeInsets.zero,
+          minimumSize: const Size(40, 40),
+          maximumSize: const Size(40, 40),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+        onPressed: onPressed,
+      ),
     );
   }
 

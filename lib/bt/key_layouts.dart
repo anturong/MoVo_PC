@@ -1,13 +1,25 @@
+import 'dart:math' as math;
+
 import 'hid_codes.dart';
 
 /// 数据驱动键位表：两套版式（带 F 行 / 无 F 行），16 列。
 /// 版式来自设计稿 `键盘1-带F行版.html` / `键盘2-无F行版.html`；
-/// 网格模型沿用 Bluke（`ui/KeyboardLayouts.kt`）的**全局单位坐标**：
-/// 所有行共用同一个 u，因此列与列严格对齐、键帽恒为正方形。
+/// 网格模型对齐 Bluke / KLE（`ui/KeyboardLayouts.kt`）的**全局单位坐标**：
+/// 所有行共用同一个 u，因此列与列严格对齐、键帽恒为正方形；
+/// **行与行之间有 [kRowGap] = 0.25 单位的垂直间隔**（KLE 的 `{y:0.25}`），
+/// 整板高宽比与 Bluke 原版一致（带 F 行 16u × 7.25u，无 F 行 16u × 6u）。
 ///
 /// 改键位只改本文件，渲染与报文都不写死任何键帽。
 
 enum KeyVisual { normal, fn, accent }
+
+/// 行间垂直间隔（KLE `{y:0.25}`），单位 = 一个字母键宽。
+const double kRowGap = 0.25;
+
+/// 板内四周「虚拟边距」总量，单位 = 一个字母键宽（每边各 [kBoardEdgeUnits]/2）。
+/// 键帽的 0.8 描边、圆角与两层阴影需要这点余量，否则 `Stack` 硬裁剪会把
+/// 右列 / 底行切掉一条边。放在这里供渲染层与回归测试共用同一个常量。
+const double kBoardEdgeUnits = 0.16;
 
 class KeyDef {
   /// 全局网格坐标，单位是「一个字母键宽」。
@@ -58,6 +70,8 @@ class KeyLayout {
   final String label;
   final String description;
   final double cols;
+
+  /// 整板总高（含行间隔）：n 行 = n * (1 + kRowGap) - kRowGap。
   final double rows;
   final List<KeyDef> keys;
 
@@ -121,12 +135,15 @@ KeyLayout _layoutOf(
       total += c.w;
     }
     if (total > cols) cols = total;
+    // 行坐标编入间隔（KLE {y:0.25}）：第 r 行的 y = r * (1 + kRowGap)，
+    // 键帽仍是 1×1 正方形单位，渲染侧按包围盒算 u 即可，无需特殊处理。
+    final double y = r * (1 + kRowGap);
     double x = 0;
     for (final _C c in row) {
       final bool plain = c.nav == null && c.mod == null;
       out.add(KeyDef(
         x: x,
-        y: r.toDouble(),
+        y: y,
         w: c.w,
         h: 1,
         label: c.label,
@@ -147,7 +164,7 @@ KeyLayout _layoutOf(
     label: label,
     description: description,
     cols: cols,
-    rows: rows.length.toDouble(),
+    rows: rows.length * (1 + kRowGap) - kRowGap,
     keys: out,
   );
 }
@@ -245,6 +262,109 @@ String? fnLegendOf(String label) => _fnLegends[label];
 
 /// 按住 Fn 时该键实际发什么；null 表示这一键没有 Fn 层。
 HidAction? fnActionOf(String label) => _fnActions[label];
+
+/// 键帽文案字号下限：比这还小就看不清了，宁可变短文案也不硬塞。
+const double kKeycapMinFontSize = 7.0;
+
+/// 是否「全角」字符（CJK 表意文字 / 假名 / 谚文 / 全角标点）。
+///
+/// 只用于字号估算，不追求 Unicode 全覆盖，但要把中日常用区全部算进去。
+bool isWideRune(int rune) =>
+    (rune >= 0x1100 && rune <= 0x115F) || // 谚文字母
+    (rune >= 0x2E80 && rune <= 0x303E) || // CJK 部首 / 中文标点
+    (rune >= 0x3041 && rune <= 0x33FF) || // 假名 / CJK 兼容
+    (rune >= 0x3400 && rune <= 0x4DBF) || // CJK 扩展 A
+    (rune >= 0x4E00 && rune <= 0x9FFF) || // CJK 基本区
+    (rune >= 0xA000 && rune <= 0xA4CF) || // 彝文
+    (rune >= 0xAC00 && rune <= 0xD7A3) || // 谚文音节
+    (rune >= 0xF900 && rune <= 0xFAFF) || // CJK 兼容表意文字
+    (rune >= 0xFE30 && rune <= 0xFE6F) || // CJK 兼容形式
+    (rune >= 0xFF00 && rune <= 0xFF60) || // 全角 ASCII / 全角标点
+    (rune >= 0xFFE0 && rune <= 0xFFE6) || // 全角符号
+    (rune >= 0x20000 && rune <= 0x3FFFD); // CJK 扩展 B 及以后
+
+/// 一段键帽文案的「等效 em 宽度」。
+///
+/// 老实现一律按 `0.62em/字` 估算，对中文**严重低估**（中文是全角，实际 1em/字），
+/// 于是字号被算大：`maxLines: 1 + ellipsis` 在 1u 宽的键帽里装不下，
+/// 真机上 Fn 层 F1–F8 的中文图例（静音 / 音量- / 上一曲 …）表现为
+/// **整排键帽空白**（连省略号都排不下），而不是「被截断」。
+///
+/// 现在按字符类别分三类估：全角 1.0em、空格 0.35em、拉丁/数字/ASCII 0.62em
+/// （0.62 取自 Roboto 常规字重的大写+小写平均推进，偏保守取上界）。
+double legendEmWidth(String text) {
+  double em = 0;
+  for (final int rune in text.runes) {
+    if (isWideRune(rune)) {
+      em += 1.0;
+    } else if (rune == 0x20) {
+      em += 0.35;
+    } else {
+      em += 0.62;
+    }
+  }
+  return em;
+}
+
+/// 键帽文案字号：让整串 [legend] 在 [keyW] 宽的键帽里排成一行所需的字号，
+/// 同时不超过 [u] 的比例上限（Fn 图例再小一档，因为两三个中文要挤进 1u）。
+///
+/// [keyW] 传**键帽实际宽度**（`k.w * u - gap`），不是槽位宽度 `k.w * u`：
+/// 后者多算了 1 个 gap，会让字号偏大一档。返回值为「装得下」的字号，
+/// 不再有 `max(8.0, ...)` 那种硬下限——那个下限正是老 Bug 的放大器：
+/// 装不下的字号被抬到 8px，结果整串文案被 ellipsis 吃光。
+double keycapFontSize(
+  String legend,
+  double u,
+  double keyW, {
+  bool fnLayer = false,
+}) {
+  // 边框 0.8×2 + letterSpacing 0.1/字 + 抗锯齿余量。
+  final double textW = math.max(1.0, keyW - math.max(2.0, u * 0.07));
+  final double em = legendEmWidth(legend);
+  final double fit = em <= 0 ? u * 0.34 : textW / em;
+  final double ceiling = u * (fnLayer ? 0.26 : 0.34);
+  return math.min(ceiling, fit);
+}
+
+/// 键帽上最终要画的文案 + 字号。由 [resolveKeycapLegend] 决定，渲染层直接用。
+class KeycapLegend {
+  const KeycapLegend(this.text, this.fontSize, {required this.fnLayer});
+
+  /// 实际画出来的文案。
+  final String text;
+
+  /// 实际字号（已按「装得下」算好，调用方不要再抬下限）。
+  final double fontSize;
+
+  /// 是否显示的是 Fn 层图例（决定是否隐藏上档符号 `sub`）。
+  final bool fnLayer;
+}
+
+/// 决定键帽文案：Fn 层图例装得下就用图例；装不下或小到看不清就**退回键名**
+/// （例如 F5 的「播放」放不下就显示「F5」）。
+///
+/// 这条兜底是硬要求：任何情况下键帽都不允许空白——老实现字号被
+/// `max(8.0, …)` 抬到装不下，整串文案被 ellipsis 吃光，真机就是整排空白键。
+KeycapLegend resolveKeycapLegend({
+  required String label,
+  required String? fnLegend,
+  required double u,
+  required double keyW,
+}) {
+  if (fnLegend == null || fnLegend.isEmpty) {
+    return KeycapLegend(
+      label,
+      keycapFontSize(label, u, keyW),
+      fnLayer: false,
+    );
+  }
+  final double size = keycapFontSize(fnLegend, u, keyW, fnLayer: true);
+  if (size < kKeycapMinFontSize) {
+    return KeycapLegend(label, keycapFontSize(label, u, keyW), fnLayer: false);
+  }
+  return KeycapLegend(fnLegend, size, fnLayer: true);
+}
 
 /// 版式一：带 F 行（6 行 × 16 列，每行严格对齐到 16u）。
 /// 版式照设计稿：右列（第 16 列）Delete / Home / PgUp / PgDn / End 上下对齐。

@@ -3,8 +3,15 @@ import 'package:flutter/material.dart';
 import 'bt/bt_keyboard_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/qr_scanner_screen.dart';
+import 'services/orientation.dart';
 
-void main() => runApp(const MoVoInputApp());
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  // 冷启动先锁竖屏：手持横屏时首页不会先闪一帧横屏再转回来。
+  // 键盘页 BtKeyboardScreen 会在自己的 initState 里改锁横屏。
+  lockPortraitOnly();
+  runApp(const MoVoInputApp());
+}
 
 class MoVoInputApp extends StatelessWidget {
   const MoVoInputApp({super.key});

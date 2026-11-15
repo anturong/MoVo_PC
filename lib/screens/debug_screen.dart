@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/app_log.dart';
+import '../services/orientation.dart';
 import '../version.dart';
 
 class DebugScreen extends StatefulWidget {
@@ -17,7 +18,15 @@ class _DebugScreenState extends State<DebugScreen> {
   @override
   void initState() {
     super.initState();
+    // 日志页是竖屏长文本，锁竖屏。
+    lockPortraitOnly();
     _refresh();
+  }
+
+  @override
+  void dispose() {
+    lockPortraitOnly();
+    super.dispose();
   }
 
   void _refresh() {
