@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// 蓝牙机型适配档案（开源社区共建）。
@@ -26,7 +27,7 @@ class DeviceProfile {
   /// 宿主系统/版本（如「Android 10 / EMUI 12」）。
   final String os;
 
-  /// 蓝牙名前缀列表，用于连接时自动匹配（前缀匹配，忽略大小写）。
+  /// 蓝牙名别名列表，用于连接时自动匹配（子串匹配，忽略大小写）。
   final List<String> btName;
 
   /// 实测人（社区共建署名）。
@@ -62,14 +63,21 @@ class DeviceProfile {
 
   String get displayName => '$brand-$model';
 
-  /// 蓝牙名前缀匹配：宿主名以任一前缀开头即命中（忽略大小写与首尾空白）。
+  /// 蓝牙名匹配：别名作为子串出现在设备名中即命中（忽略大小写与首尾空白）。
+  ///
+  /// **过渡实现**：真实蓝牙名常被用户改成「卧室的坚果投影」这类自定义名，
+  /// 品牌词夹在中间，既不以别名开头、别名也不以设备名开头，纯前缀匹配命中不了。
+  /// 路线图计划 3 会把 `bt_name` 拆成 `model_aliases` / `brand_aliases` 再做
+  /// 更精细的匹配；本轮不改档案 schema，先用子串匹配兜住。
   bool matchesDeviceName(String deviceName) {
     final String name = deviceName.trim().toLowerCase();
     if (name.isEmpty) return false;
-    for (final String prefix in btName) {
-      final String p = prefix.trim().toLowerCase();
+    for (final String alias in btName) {
+      final String p = alias.trim().toLowerCase();
       if (p.isEmpty) continue;
-      if (name.startsWith(p) || p.startsWith(name)) return true;
+      // contains 已覆盖 startsWith 情形，不需要重复分支；
+      // 不再做反向 p.startsWith(name)：短设备名（'H7'）会误命中型号（'H70'）。
+      if (name.contains(p)) return true;
     }
     return false;
   }
@@ -196,9 +204,47 @@ class DeviceProfileParseException implements Exception {
 
 /// 机型档案的解析与本地存储。
 ///
-/// 存储：`shared_preferences`，key = [kProfilesKey]，值为 jsonEncode 的档案数组。
+/// 存储分两层，对外只暴露合并后的 [loadAll]：
+///   * 用户导入层：`shared_preferences`，key = [kProfilesKey]，值为 jsonEncode 的档案数组。
+///   * 内置发布层：随 APK 打包的 `.md` asset（清单见 [kBundledAssets]），只读。
+///
+/// 内置档案**绝不写回** prefs：否则 App 升级换内置档案时，旧副本会被固化在用户层
+/// 且永远优先，以后改不动。写入路径（[importFromText] / [saveAll]）只走 [_loadStored]。
 class DeviceProfileStore {
   static const String kProfilesKey = 'movo_device_profiles';
+
+  /// 随 APK 发布的内置机型档案 asset 键清单。
+  ///
+  /// Flutter 运行时不能枚举 asset 目录，故此处与 `pubspec.yaml` 的
+  /// `flutter.assets` 一一硬编码；新增档案时两处同步改即可，无需自动发现。
+  /// 只收录实测过的两份真实档案，不含 `profiles/TEMPLATE.md`
+  /// （社区空白模板，缺 brand/model，[parse] 会抛异常）。
+  ///
+  /// `profiles/` 既是社区共建源、也是发布快照本身：这里的路径就是仓库里的档案文件，
+  /// 不存在两份需要人工同步的副本。
+  static const List<String> kBundledAssets = <String>[
+    'profiles/华为-KANT-350C.md',
+    'profiles/坚果-H70.md',
+  ];
+
+  /// [bundle] / [bundledAssets] 供单元测试注入假 asset 与清单；默认走真实 App 的
+  /// [rootBundle] 与 [kBundledAssets]，真机可用。
+  DeviceProfileStore({
+    AssetBundle? bundle,
+    List<String>? bundledAssets,
+  })  : _bundle = bundle,
+        _bundledAssets = bundledAssets ?? kBundledAssets;
+
+  /// 外部注入的 asset 加载器；null = 使用 [rootBundle]。
+  final AssetBundle? _bundle;
+
+  /// 内置档案 asset 键清单。
+  final List<String> _bundledAssets;
+
+  /// 同实例内缓存内置档案解析结果，避免每次 [matchFor] 重复读 asset。
+  /// 不跨实例共享，测试注入不同 bundle 时互不影响；进程重启自然失效，
+  /// 因此 App 升级带新内置档案时无需迁移脚本或版本号标记。
+  Future<List<DeviceProfile>>? _bundledProfiles;
 
   /// 解析一份 .md 档案文本，返回 [DeviceProfile]。
   ///
@@ -319,11 +365,14 @@ class DeviceProfileStore {
     return fallback;
   }
 
-  Future<List<DeviceProfile>> loadAll() async {
-    final SharedPreferences prefs = await SharedPreferences.getInstance();
-    final String raw = prefs.getString(kProfilesKey) ?? '';
-    if (raw.isEmpty) return <DeviceProfile>[];
+  /// 只从 prefs 读「用户导入」档案；读取/解码失败一律返回空表。
+  ///
+  /// 内置档案不在这里出现，保证写入路径不会把发布快照固化进用户层。
+  Future<List<DeviceProfile>> _loadStored() async {
     try {
+      final SharedPreferences prefs = await SharedPreferences.getInstance();
+      final String raw = prefs.getString(kProfilesKey) ?? '';
+      if (raw.isEmpty) return <DeviceProfile>[];
       final List<dynamic> list = jsonDecode(raw) as List<dynamic>;
       return list
           .whereType<Map>()
@@ -334,6 +383,48 @@ class DeviceProfileStore {
     }
   }
 
+  /// 读内置 asset 并解析；单份缺失 / 内容损坏静默跳过，绝不抛异常影响键盘主功能。
+  Future<List<DeviceProfile>> _loadBundled() {
+    return _bundledProfiles ??= _readBundled();
+  }
+
+  Future<List<DeviceProfile>> _readBundled() async {
+    final AssetBundle bundle = _bundle ?? rootBundle;
+    final List<DeviceProfile> result = <DeviceProfile>[];
+    for (final String key in _bundledAssets) {
+      try {
+        // 直接读字节再 UTF-8 解码：绕开 CachingAssetBundle 的全局字符串缓存，
+        // 避免某些环境（如 flutter_test 的 fake-async widget test）里缓存的
+        // pending future 永不完成，把 matchFor 卡死在 asset I/O 上。
+        final ByteData data = await bundle.load(key);
+        final String content = utf8.decode(
+          data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+        );
+        result.add(parse(content));
+      } catch (_) {
+        // asset 缺失、编码损坏、front-matter 非法：跳过这一份即可。
+      }
+    }
+    return result;
+  }
+
+  /// 合并「用户导入 + 内置」：用户在前，同 brand+model 的内置档不重复添加。
+  /// 用户改过的那份胜出；内置档只在运行时叠加，不落盘。
+  Future<List<DeviceProfile>> loadAll() async {
+    final List<DeviceProfile> stored = await _loadStored();
+    final List<DeviceProfile> bundled = await _loadBundled();
+    final List<DeviceProfile> merged = List<DeviceProfile>.from(stored);
+    final Set<String> seen = stored.map(_profileKey).toSet();
+    for (final DeviceProfile p in bundled) {
+      if (seen.add(_profileKey(p))) merged.add(p);
+    }
+    return merged;
+  }
+
+  /// 同型号判定键：brand + model 完全一致才算同一份。
+  static String _profileKey(DeviceProfile p) => '${p.brand}::${p.model}';
+
+  /// 保存「用户导入」档案到 prefs。调用方不要传 [loadAll] 的合并结果。
   Future<void> saveAll(List<DeviceProfile> profiles) async {
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -343,17 +434,19 @@ class DeviceProfileStore {
   }
 
   /// 导入一份档案：同 brand+model 覆盖旧档，其余追加。返回导入后的档案。
+  ///
+  /// 写入只作用于用户层（[_loadStored]），内置档案不会被固化进 prefs。
   Future<DeviceProfile> importFromText(String content) async {
     final DeviceProfile profile = parse(content);
-    final List<DeviceProfile> all = await loadAll();
-    all.removeWhere((DeviceProfile p) =>
+    final List<DeviceProfile> stored = await _loadStored();
+    stored.removeWhere((DeviceProfile p) =>
         p.brand == profile.brand && p.model == profile.model);
-    all.add(profile);
-    await saveAll(all);
+    stored.add(profile);
+    await saveAll(stored);
     return profile;
   }
 
-  /// 按蓝牙名前缀匹配已导入档案；没有命中返回 null。
+  /// 按蓝牙名别名匹配档案（用户导入优先、内置兜底）；没有命中返回 null。
   Future<DeviceProfile?> matchFor(String deviceName) async {
     final List<DeviceProfile> all = await loadAll();
     for (final DeviceProfile p in all) {

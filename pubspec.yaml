@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 1.29.1+2036
+version: 1.29.2+2037
 
 environment:
   sdk: ^3.7.2
@@ -63,6 +63,14 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    # 机型适配档案，随 APK 发布（清单与 lib/services/device_profile.dart 的
+    # DeviceProfileStore.kBundledAssets 一一对应）。只收录实测过的两份真实档案，
+    # 空白社区模板不打包：它缺 brand/model，解析必然失败。
+    # profiles/ 既是社区共建源、也是发布快照本身，改这里等于改仓库里的源档案。
+    - profiles/华为-KANT-350C.md
+    - profiles/坚果-H70.md
 
   fonts:
     - family: JiangChengYuanTi

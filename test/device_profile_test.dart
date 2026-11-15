@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:movo_input/services/device_profile.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -121,9 +123,31 @@ void main() {
       '---\nbrand: 坚果\nmodel: H70\nquirks.keyboard.legacy_host: true\n---\n',
     );
     final List<DeviceProfile> all = await store.loadAll();
-    expect(all.length, 1, reason: '同 brand+model 只保留一份');
-    expect(all.single.keyboard.legacyHost, isTrue, reason: '新档覆盖旧档');
+    // loadAll() 现在还会叠加随包内置档案，按 brand+model 过滤后仍只应有一份 H70，
+    // 且必须是用户新导入的那份（内置同型号被去重）。
+    final List<DeviceProfile> h70 = all
+        .where((DeviceProfile p) => p.brand == '坚果' && p.model == 'H70')
+        .toList();
+    expect(h70.length, 1, reason: '同 brand+model 只保留一份');
+    expect(h70.single.keyboard.legacyHost, isTrue, reason: '新档覆盖旧档');
     expect(second.keyboard.legacyHost, isTrue);
+
+    // ① 契约真正落在持久化层：直接读 prefs 原始值
+    final SharedPreferences prefs = await SharedPreferences.getInstance();
+    final List<dynamic> raw =
+        jsonDecode(prefs.getString(DeviceProfileStore.kProfilesKey)!) as List<dynamic>;
+    expect(raw.length, 1, reason: '重复导入后用户层只保留一份');
+    final Map<String, dynamic> item = Map<String, dynamic>.from(raw.single as Map);
+    final Map<String, dynamic> kb = Map<String, dynamic>.from(
+        (Map<String, dynamic>.from(item['quirks'] as Map))['keyboard'] as Map);
+    expect(kb['legacy_host'], isTrue, reason: '新档覆盖旧档');
+
+    // ② 补回「总数不膨胀 / 无重复型号」这一维度
+    expect(
+      all.map((DeviceProfile p) => '${p.brand}::${p.model}').toSet().length,
+      all.length,
+      reason: 'loadAll 结果不允许出现重复 brand+model',
+    );
   });
 
   test('matchFor：按 bt_name 前缀命中已导入档案，未命中返回 null', () async {

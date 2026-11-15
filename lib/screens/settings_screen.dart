@@ -197,8 +197,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(color: Colors.white70, fontSize: 14)),
             subtitle: Text(
               '选择 .md 适配档案（头部 YAML 字段 + 证据正文）；'
-              '连接宿主时按蓝牙名前缀自动套用 quirks。'
-              '已导入 $_profileCount 台机型',
+              '连接宿主时按蓝牙名别名自动套用 quirks。'
+              '已加载 $_profileCount 份机型档案（内置 + 自定义导入）',
               style: const TextStyle(fontSize: 12, color: Color(0xFF757575)),
             ),
             onTap: _importProfile,

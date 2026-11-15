@@ -393,7 +393,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     }
   }
 
-  /// 设备名变化时按 bt_name 前缀匹配档案并自动套用 quirks。
+  /// 设备名变化时按 bt_name 别名（子串）匹配档案并自动套用 quirks。
   /// 同一台设备只检查一次；匹配不到只在第一次提示（可去设置页导入）。
   Future<void> _maybeApplyProfile(String device) async {
     if (device.trim().isEmpty) return;
