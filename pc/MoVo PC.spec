@@ -4,10 +4,16 @@ from PyInstaller.utils.hooks import collect_all
 datas = [('app_new.ico', '.'), ('version.txt', '.'), ('models', 'models')]
 binaries = []
 hiddenimports = ['server', 'input_ops', 'cert', 'numpy', 'sounddevice', 'df', 'df.enhance', 'df.deepfilternet3',
-                 'clip_history', 'ui_state']
+                 'clip_history', 'ui_state', 'virtual_pad', 'vgamepad']
 # 注意：PySide6 不进主 exe（见 ClipWindow.spec），避免 Qt 与 torch 的打包冲突
 tmp_ret = collect_all('df')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+# vgamepad：ViGEm 客户端 DLL 在包内，collect_all 连二进制一起收（计划 1 手柄桥接）
+try:
+    tmp_ret = collect_all('vgamepad')
+    datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
+except Exception:
+    pass  # vgamepad 未安装时打包照常，桥接运行期降级
 
 # tkinter：二维码 / 端口 / 日志三个窗口要用。宿主注入 TCL_LIBRARY、TK_LIBRARY 时
 # hook-tkinter 会误判 "installation is broken" 并排除整个 tkinter，且该结论会被
