@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'keyboard_theme.dart';
+
 /// 穿越机 / 飞行手柄界面（产品的第 ③ 种模式）。
 ///
 /// **这一版只做界面与状态聚合**：Report 5（Joystick，ABS 轴 + HAT）还没进描述符，
@@ -17,6 +19,7 @@ class FlightStickPanel extends StatefulWidget {
   const FlightStickPanel({
     super.key,
     required this.scale,
+    required this.theme,
     this.deviceName = '',
     this.onChannels,
     this.onEditLayout,
@@ -24,6 +27,10 @@ class FlightStickPanel extends StatefulWidget {
 
   final double scale;
   final String deviceName;
+
+  /// 当前键盘皮肤（2026-11-16 用户要求：飞行面板也要能换皮）。
+  /// 底色 / 仪表盘 / 字色 / 强调色全部跟皮肤走，换肤立刻生效。
+  final KeyboardTheme theme;
 
   /// 通道输出：{'CH1': 1500, ...}。当前版本不接发送端（描述符里没有 Joystick 集合）。
   final ValueChanged<Map<String, int>>? onChannels;
@@ -35,14 +42,19 @@ class FlightStickPanel extends StatefulWidget {
 }
 
 class _FlightStickPanelState extends State<FlightStickPanel> {
-  static const Color _bg = Color(0xFF0A0C0E);
-  static const Color _plateTop = Color(0xFF1B2126);
-  static const Color _ink = Color(0xFFEFEFF0);
-  static const Color _dim = Color(0xFF8D949B);
-  static const Color _cy = Color(0xFF4FE0CB);
-  static const Color _am = Color(0xFFF2A854);
-  static const Color _rd = Color(0xFFE05B4C);
-  static const Color _ol = Color(0xFF7DF3D2);
+  // 色板全部从当前皮肤派生（换皮实时生效）。
+  KeyboardTheme get _t => widget.theme;
+  Color get _bg => _t.page;
+  Color get _plateTop => _t.plateTop;
+  Color get _ink => _t.capInk;
+  Color get _dim => _t.capSub;
+  Color get _cy => _t.accent;
+  Color get _am => _t.warn;
+  Color get _rd => _t.warn;
+  Color get _ol => _t.accent;
+
+  /// 深一档面板色（滑轨槽、按钮底），由 plateBottom 派生。
+  Color get _plateDeep => _t.plateBottom;
 
   // ---- 状态 ----
   bool _armed = false;
@@ -130,7 +142,7 @@ class _FlightStickPanelState extends State<FlightStickPanel> {
                   // 手感上是「从屏幕下缘往上推」，得让起手点远离系统手势区。
                   padding: EdgeInsets.fromLTRB(8 * s, 8 * s, 8 * s, 18 * s),
                   decoration: BoxDecoration(
-                    gradient: const LinearGradient(
+                    gradient: LinearGradient(
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: <Color>[_plateTop, _bg],
@@ -211,7 +223,7 @@ class _FlightStickPanelState extends State<FlightStickPanel> {
       child: Container(
         alignment: Alignment.center,
         decoration: BoxDecoration(
-          color: on ? _cy.withValues(alpha: 0.18) : const Color(0xFF242C33),
+          color: on ? _cy.withValues(alpha: 0.18) : _plateTop,
           borderRadius: BorderRadius.circular(7 * s),
           border: Border.all(
             color: on ? _cy : const Color(0x22FFFFFF),
@@ -288,7 +300,7 @@ class _FlightStickPanelState extends State<FlightStickPanel> {
                       decoration: BoxDecoration(
                         color: _thrHold
                             ? _cy.withValues(alpha: 0.18)
-                            : const Color(0xFF20272D),
+                            : _plateDeep,
                         borderRadius: BorderRadius.circular(13 * s),
                         border: Border.all(
                             color: _thrHold ? _cy : const Color(0x22FFFFFF)),
@@ -506,7 +518,7 @@ class _FlightStickPanelState extends State<FlightStickPanel> {
                   child: Container(
                     height: 16 * s,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF333B42),
+                      color: _plateTop,
                       borderRadius: BorderRadius.circular(4 * s),
                       border: Border.all(color: const Color(0x33FFFFFF)),
                       boxShadow: const <BoxShadow>[

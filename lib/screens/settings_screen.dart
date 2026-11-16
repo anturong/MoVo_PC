@@ -157,33 +157,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
-          // ── 连接链路（1.30.0 计划 ④：取代原「手柄桥接」开关）──
-          // 三档 = 蓝牙 / 自动 / WSS；桥接开启与否由档位推导，不再单独占一个开关。
+          // ── 连接链路（2026-11-16 定稿：两档、按面板各存一份、无「自动」）──
           _sectionTitle('连接链路'),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.alt_route, color: Colors.white54),
-            title: const Text('链路档位',
+            leading: const Icon(Icons.computer, color: Colors.white54),
+            title: const Text('PC 键盘',
                 style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: const Text(
-                '蓝牙=只走蓝牙直连；自动=WSS 在线优先桥接、否则蓝牙自动连；'
-                'WSS=只走 PC 桥接（虚拟 X360，需 ViGEmBus）。'
-                '各面板主机位点开也能就地切档',
+            subtitle: const Text('蓝牙=直连 HID（默认）· WSS=经电脑桥接',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
-            child: ValueListenableBuilder<LinkMode>(
-              valueListenable: LinkModeStore.I,
-              builder: (BuildContext ctx, LinkMode m, Widget? _) => TriSwitch(
-                labels: const <String>['蓝牙', '自动', 'WSS'],
+            child: ValueListenableBuilder<LinkKind>(
+              valueListenable: LinkModeStore.pcLink,
+              builder: (BuildContext ctx, LinkKind m, Widget? _) => TriSwitch(
+                labels: const <String>['蓝牙', 'WSS'],
                 index: m.index,
                 height: 36,
-                onIndexChanged: (int i) => LinkModeStore.setMode(LinkMode.values[i]),
+                onIndexChanged: (int i) =>
+                    LinkModeStore.setPc(i == 1 ? LinkKind.wss : LinkKind.bt),
               ),
             ),
           ),
-
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.sports_esports, color: Colors.white54),
+            title: const Text('手柄',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: const Text(
+                'WSS=经电脑桥接虚拟 X360（默认，需 ViGEmBus）· 蓝牙=HID 直连',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ValueListenableBuilder<LinkKind>(
+              valueListenable: LinkModeStore.padLink,
+              builder: (BuildContext ctx, LinkKind m, Widget? _) => TriSwitch(
+                labels: const <String>['蓝牙', 'WSS'],
+                index: m.index,
+                height: 36,
+                onIndexChanged: (int i) =>
+                    LinkModeStore.setPad(i == 1 ? LinkKind.wss : LinkKind.bt),
+              ),
+            ),
+          ),
 
           // ── 键盘常驻（覆盖安装 / 开机后自动恢复，原生默认开）──
           _sectionTitle('键盘常驻'),

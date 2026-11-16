@@ -112,8 +112,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
 
   String _message = '';
-  /// 当前连接链路档位（1.30.0 计划 ③）：蓝牙 / 自动 / WSS。
-  LinkMode _link = LinkModeStore.I.value;
+  /// 当前面板的链路（2026-11-16 定稿：两档，按面板各存一份；
+  /// TV/飞行是固定单链路，PC 默认蓝牙、手柄默认 WSS）。
+  LinkKind _link = LinkKind.bt;
 
   List<Map<String, String>> _devices = <Map<String, String>>[];
   String _lastAddress = '';
@@ -278,8 +279,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _pad.addListener(_onPadChanged);
     // 链路档位（蓝牙/自动/WSS）全局单一来源：设置页或弹卡切档都通知到这里，
     // 顶栏主机位图标与文案跟着变。
-    LinkModeStore.I.addListener(_onLinkChanged);
-    _link = LinkModeStore.I.value;
+    LinkModeStore.pcLink.addListener(_onLinkChanged);
+    LinkModeStore.padLink.addListener(_onLinkChanged);
+    _link = LinkModeStore.forMode(_mode);
     LinkModeStore.ensureLoaded();
     _padOpen = widget.initialPadOpen;
     // 入口类别卡片选定的模式直接落位（1.30.0-①）： initState 里 setState
@@ -413,13 +415,19 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     // 直进模式（1.30.0 计划 ①）：入口不再经过选主机页，这里后台自动连
     // 上次用过的宿主。连不上就静默留着「未连接设备」，用户点主机位换设备。
     await _autoConnectOnce();
+    // 自动/WSS 档：进页面先静默拉一次 WSS 桥接（不弹任何东西，
+    // 连不上就留「未连接」状态，用户点主机位/连接方式 chip 就地弹卡）。
+    if (_link == LinkKind.wss && !PadBridge.I.connected) {
+      PadBridge.I.onReconnectRequest?.call();
+    }
   }
 
   /// 自动连上次主机（只跑一次，进页面时）。WSS 档等桥接链路，不主动连蓝牙。
   Future<void> _autoConnectOnce() async {
     if (widget.alreadyStarted) return;
     if (_currentAddress.isNotEmpty) return;
-    if (_link == LinkMode.wss && PadBridge.I.connected) return;
+    // WSS 档不抢蓝牙连接（链路是桥接，蓝牙由用户点卡选）。
+    if (_link == LinkKind.wss) return;
     final String addr = _lastAddress;
     if (addr.isEmpty) return;
     try {
@@ -588,7 +596,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   void _onLinkChanged() {
     if (!mounted) return;
-    setState(() => _link = LinkModeStore.I.value);
+    setState(() => _link = LinkModeStore.forMode(_mode));
   }
 
   void _onPadChanged() {
@@ -606,7 +614,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _hid.stop();
     _themeCtl.removeListener(_onThemeChanged);
     _pad.removeListener(_onPadChanged);
-    LinkModeStore.I.removeListener(_onLinkChanged);
+    LinkModeStore.pcLink.removeListener(_onLinkChanged);
+    LinkModeStore.padLink.removeListener(_onLinkChanged);
     _pad.dispose();
     _addrCtrl.dispose();
     _reportUiTimer?.cancel();
@@ -710,15 +719,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       return;
     }
     if (k.modifier != null) {
+      // 2026-11-16 修复「PC 的 Win 键无效」：以前单击只切粘滞状态、**一个报文都不发**，
+      // 单按 Win 在电脑上毫无反应。现在单击 = 真按一下该修饰键：
+      // 先发「只有修饰位」的报文（Win 下），30ms 后发全 0 抬起 → 电脑弹出开始菜单。
+      // 组合键（Ctrl+C）改用**长按**修饰键进入粘滞，见 [_toggleSticky]。
       final int m = k.modifier!;
-      setState(() {
-        if (_sticky.contains(m)) {
-          _sticky.remove(m);
-          _modifier &= ~m;
-        } else {
-          _sticky.add(m);
-          _modifier |= m;
-        }
+      _send(kReportKeyboard, keyboardReport(modifier: m));
+      Future<void>.delayed(const Duration(milliseconds: 30), () {
+        if (!mounted) return;
+        _send(kReportKeyboard, keyboardReport());
       });
       return;
     }
@@ -734,6 +743,22 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           )
           : pressReport(a),
     );
+  }
+
+  /// 长按修饰键 = 粘滞（下一颗键带上它）：Win+C / Ctrl+C 这类组合键用。
+  void _toggleSticky(KeyDef k) {
+    final int? m = k.modifier;
+    if (m == null) return;
+    setState(() {
+      if (_sticky.contains(m)) {
+        _sticky.remove(m);
+        _modifier &= ~m;
+      } else {
+        _sticky.add(m);
+        _modifier |= m;
+      }
+    });
+    _toast(_sticky.contains(m) ? '已锁定 ${k.label}：下一颗键带它' : '已取消 ${k.label} 锁定');
   }
 
   void _onKeyUp(KeyDef k) {
@@ -806,6 +831,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       case InputMode.flightStick:
         return FlightStickPanel(
           scale: s,
+          // 飞行面板也跟皮肤走（2026-11-16 用户要求：飞行也能换皮）。
+          theme: _theme,
           deviceName: _state['device']?.toString() ?? '',
           // onChannels 暂不接：描述符里还没有 Joystick 集合（Report 5）。
         );
@@ -866,14 +893,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           onTap: _cycleMode,
           onLongPress: _showModeSheet,
         ),
-        // 手柄模式下**不显示键盘皮肤 chip**（2026-11-16 用户要求：手柄没有皮肤），
-        // 同一位置换成「连接方式」指示——蓝牙直连 / WSS 桥接一眼可见。
+        // 手柄 = 不显示皮肤 chip（没有皮肤），同位置放「连接方式」指示；
+        // TV/PC 键盘 + 飞行面板都跟皮肤走（2026-11-16 用户要求：
+        // 飞行面板也要能换皮——面板底色/仪表盘/强调色全部由皮肤派生）。
+        // 点击 = 主题选择面板；长按 = 基于当前主题编辑配色。
         if (_mode == InputMode.gamepad)
           _connChip(s)
-        else ...[
-          // 键盘外观 chip：显示当前主题名 + 高亮色小圆点。
-          // 点击 = 选择面板；长按 = 直接基于当前主题编辑自定义配色。
-          // 与设置页「键盘外观」共用 theme_picker.dart 的同一套组件。
+        else
           _chip(
             s,
             icon: Icons.palette_outlined,
@@ -886,7 +912,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
               showThemeEditor(context, base: _theme);
             },
           ),
-        ],
         _chip(
           s,
           // 图标跟链路走（1.30.0 计划 ③/⑦）：蓝牙档 = 蓝牙图标、
@@ -904,10 +929,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         // 命中机型适配档案时显示档案名（没有则不显示）。
         if (_profile != null)
           _chip(s, icon: Icons.fact_check, label: _profile!.displayName),
-        // 手柄模式下顶栏要挤进四颗手柄设置项，照原版把 Reconnect 收成图标、
-        // 去掉 CAPS/NUM/SCR（手柄用不到指示灯）。
-        // 2026-11-16 用户要求：主机位点击=双链路重连，独立 Reconnect 冗余，删除。
-        if (_mode != InputMode.gamepad) _ledChip(s, caps, num, scr),
+        // CAPS/NUM/SCR 是键盘指示灯：只在 TV/PC 键盘面板显示
+        // （2026-11-16 用户反馈：飞行手柄顶栏这排灯不知道是干什么的）。
+        if (_mode == InputMode.tvKeyboard || _mode == InputMode.pcKeyboard)
+          _ledChip(s, caps, num, scr),
       ],
     );
 
@@ -991,26 +1016,25 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 连接方式指示（手柄页顶栏，替代被删的皮肤 chip，2026-11-16 用户要求）：
   /// WSS·桥接 = 手柄报文走电脑的 ViGEm 虚拟 Xbox 360；蓝牙 = 直连 HID。
   Widget _connChip(double s) {
-    final bool bridge = PadBridge.I.enabled;
-    final bool up = bridge && PadBridge.I.connected;
-    // 2026-11-16 用户要求：三态全改色——绿=已连接、黄=未连接、蓝牙=默认灰。
-    final Color st = !bridge
-        ? const Color(0xFFB8C2CB)
-        : (up ? const Color(0xFF4CAF50) : const Color(0xFFFFB74D));
+    // 2026-11-16 用户定稿：chip 身份跟着**手柄自己的档位**走——
+    // WSS 档显示「WSS·已连接/未连接」，蓝牙档显示「蓝牙」（不再永远挂着 WSS）。
+    final bool wss = _link == LinkKind.wss;
+    final bool up = wss && PadBridge.I.connected;
+    final bool btUp = !wss && _state['state'] == 'connected';
+    final Color st = wss
+        ? (up ? const Color(0xFF4CAF50) : const Color(0xFFFFB74D))
+        : (btUp ? const Color(0xFF4CAF50) : const Color(0xFFB8C2CB));
     return _chip(
       s,
-      icon: bridge ? Icons.cable : Icons.bluetooth,
-      label: bridge ? (up ? 'WSS·已连接' : 'WSS·未连接') : '蓝牙',
+      icon: wss ? Icons.cable : Icons.bluetooth,
+      label: wss ? (up ? 'WSS·已连接' : 'WSS·未连接') : '蓝牙',
       dot: st,
       tintOverride: st,
       onLongPress: _showDebug,
-      onTap: () => _toast(
-        up
-            ? '手柄经 WSS 桥接到电脑（虚拟 Xbox 360）'
-            : bridge
-                ? '桥接已开启但 WSS 未连上：回主页连接电脑'
-                : '手柄走蓝牙直连；设置页开启「手柄走 PC 桥接」可切到 WSS',
-      ),
+      // 2026-11-16 用户反馈「这里逻辑有问题」：以前点击只弹一句
+      // 「回主页连接电脑」，既不连也不给选择。现在点击 = 就地弹主机卡排
+      // （自动/WSS 档里就是 WSS 卡 + 三档滑块，选完立刻连）。
+      onTap: _onHostChipTap,
     );
   }
 
@@ -1092,30 +1116,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     _persistDpadMode(next);
                   }),
                   row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
-                  // 链路三档（1.30.0 计划 ③）：与设置页/主机位弹卡同一份状态。
-                  ListTile(
-                    dense: true,
-                    title: const Text(
-                      '连接链路',
-                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
-                    ),
-                    subtitle: const Text(
-                      '蓝牙=直连 · 自动=优先WSS · WSS=桥接',
-                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: TriSwitch(
-                      labels: const <String>['蓝牙', '自动', 'WSS'],
-                      index: _link.index,
-                      onIndexChanged: (int i) async {
-                        final LinkMode next = LinkMode.values[i];
-                        await LinkModeStore.setMode(next);
-                        if (mounted) setState(() => _link = next);
-                      },
-                    ),
-                  ),
                   // 手柄形态预设（1.30.0-③）：只换键位映射与轴分配，
                   // Report 4 结构不变。桥接模式下 PC 端按形态路由轴位。
                   ListTile(
@@ -1135,29 +1135,19 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     ),
                     onTap: () => _pad.setForm(_pad.form.next),
                   ),
-                  ListTile(
-                    dense: true,
-                    title: const Text(
-                      '连接链路',
-                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
-                    ),
-                    subtitle: const Text(
-                      '蓝牙=直连 · 自动=优先WSS · WSS=桥接',
-                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
-                    ),
-                  ),
+                  // 连接链路两档（2026-11-16 定稿：没有「自动」；手柄默认 WSS）。
+                  _linkTile('连接链路', '蓝牙=手柄走 HID 直连 · WSS=经电脑桥接虚拟手柄'),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                     child: TriSwitch(
-                      labels: const <String>['蓝牙', '自动', 'WSS'],
+                      labels: const <String>['蓝牙', 'WSS'],
                       index: _link.index,
-                      onIndexChanged: (int i) async {
-                        final LinkMode next = LinkMode.values[i];
-                        await LinkModeStore.setMode(next);
-                        if (mounted) setState(() => _link = next);
-                      },
+                      onIndexChanged: _onLinkPicked,
                     ),
                   ),
+                  // 主机兼容 / 机型适配档案都是 TV 宿主专属（2026-11-16 用户
+                  // 定稿：PC 与飞行面板没有可导入的 TV 档案，不摆这两行）。
+                  if (_mode == InputMode.tvKeyboard)
                   ListTile(
                     dense: true,
                     title: const Text(
@@ -1180,6 +1170,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       _showHostOverrideSheet();
                     },
                   ),
+                  // PC 键盘是双链路：摆两档（默认蓝牙）；TV/飞行单链路不摆。
+                  if (_mode == InputMode.pcKeyboard) ...<Widget>[
+                    _linkTile('连接链路', '蓝牙=直连 HID（默认）· WSS=经电脑桥接'),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: TriSwitch(
+                        labels: const <String>['蓝牙', 'WSS'],
+                        index: _link.index,
+                        onIndexChanged: _onLinkPicked,
+                      ),
+                    ),
+                  ],
                   row(
                     '按键音',
                     '${KeySound.packLabel}${_soundOn ? '' : ' · 关'}',
@@ -1339,6 +1341,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       _showHostOverrideSheet();
                     },
                   ),
+                  if (_mode == InputMode.tvKeyboard)
                   ListTile(
                     dense: true,
                     title: const Text(
@@ -2167,6 +2170,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       },
       onTapUp: (_) => _onKeyUp(k),
       onTapCancel: () => _onKeyUp(k),
+      // 长按修饰键 = 粘滞锁定（单击已经是「按一下」，组合键走这里）。
+      onLongPress: () => _toggleSticky(k),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 70),
         transform: Matrix4.translationValues(0, pressed ? 2.5 : 0, 0),
@@ -2763,20 +2768,52 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   // ---------------- 主机位：链路图标 + 就地小卡排（1.30.0 计划 ②③⑦） ----------------
 
-  /// 面板是否双链路（蓝牙 + WSS 都能走）。
-  /// 键盘 TV 面板 / 飞行摇杆 = 只有蓝牙（遥控/摇杆语义只在蓝牙 HID 上）；
+  /// 面板是否双链路（蓝牙 + WSS 都能走，弹三档滑块）。
+  /// TV 键盘 = 只有蓝牙（遥控语义只在蓝牙 HID 上）；
   /// PC 键盘 / 手柄 = 双链路（蓝牙直连或 WSS 桥接）。
+  /// 飞行手柄 = 只有 WSS（2026-11-16 用户定稿：飞行是桥接语义，不走蓝牙）。
   bool get _dualLink =>
       _mode == InputMode.pcKeyboard || _mode == InputMode.gamepad;
 
+  bool get _wssOnly => _mode == InputMode.flightStick;
+
   IconData _linkIconForPanel() {
+    if (_wssOnly) return Icons.lan_outlined;
     if (!_dualLink) return Icons.bluetooth;
-    return switch (_link) {
-      LinkMode.bt => Icons.bluetooth,
-      LinkMode.auto => Icons.sync_alt,
-      LinkMode.wss => Icons.lan_outlined,
-    };
+    // 2026-11-16 用户反馈：PC 键盘明明走蓝牙，图标却还是「自动」。
+    // 已连上时以**实际链路**为准（蓝牙连上 = 蓝牙图标）；未连才显示档位图标。
+    final bool btConnected = _state['state'] == 'connected';
+    if (_link == LinkKind.wss) return Icons.lan_outlined;
+    return btConnected || _link == LinkKind.bt ? Icons.bluetooth : Icons.lan_outlined;
   }
+
+  /// 写入当前面板的链路档位（PC → setPc，手柄 → setPad），并刷新本地值。
+  Future<void> _applyLink(LinkKind k) async {
+    if (_mode == InputMode.gamepad) {
+      await LinkModeStore.setPad(k);
+    } else if (_mode == InputMode.pcKeyboard) {
+      await LinkModeStore.setPc(k);
+    }
+    if (!mounted) return;
+    setState(() => _link = k);
+  }
+
+  /// 滑块回调（0 = 蓝牙，1 = WSS）。
+  Future<void> _onLinkPicked(int i) =>
+      _applyLink(i == 1 ? LinkKind.wss : LinkKind.bt);
+
+  /// 设置面板里的「连接链路」标题行（两个抽屉共用同一份样式）。
+  Widget _linkTile(String title, String sub) => ListTile(
+        dense: true,
+        title: Text(
+          title,
+          style: const TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+        ),
+        subtitle: Text(
+          sub,
+          style: const TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
+        ),
+      );
 
   /// 主机位点击：一律就地弹小卡排（2026-11-16 用户要求——自动档的
   /// 「零点击直连」在进页面时做，点主机位就是切档/换设备的入口）。
@@ -2795,9 +2832,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       builder: (BuildContext ctx) {
         return StatefulBuilder(
           builder: (BuildContext ctx, StateSetter setSheet) {
-            final LinkMode mode = LinkModeStore.I.value;
-            final bool showBt = !_dualLink || mode != LinkMode.wss;
-            final bool showWss = _dualLink && mode != LinkMode.bt;
+            final LinkKind mode = _link;
+            // TV=只蓝牙；飞行=只 WSS；PC/手柄=按档位（自动混列）。
+            final bool showBt = _mode == InputMode.tvKeyboard ||
+                (_dualLink && mode != LinkKind.wss);
+            final bool showWss =
+                _wssOnly || (_dualLink && mode == LinkKind.wss);
             final List<Widget> cards = <Widget>[
               if (showWss) _hostCardWss(ctx),
               if (showBt) ..._devices.map((Map<String, String> d) => _hostCardBt(ctx, d)),
@@ -2812,7 +2852,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     Row(
                       children: <Widget>[
                         Text(
-                          _dualLink ? '连接主机 · ${mode.label}' : '连接主机 · 蓝牙',
+                          _dualLink
+                              ? '连接主机 · ${mode.label}'
+                              : _wssOnly
+                                  ? '连接主机 · WSS'
+                                  : '连接主机 · 蓝牙',
                           style: const TextStyle(
                             color: Color(0xFFE7EBEF),
                             fontSize: 14,
@@ -2830,16 +2874,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                         ),
                       ],
                     ),
-                    // 双链路面板：三档档位滑块（与设置页同一份状态）。
+                    // 双链路面板：两档滑块（2026-11-16 定稿：没有「自动」）。
                     if (_dualLink) ...<Widget>[
                       TriSwitch(
-                        labels: const <String>['蓝牙', '自动', 'WSS'],
+                        labels: const <String>['蓝牙', 'WSS'],
                         index: mode.index,
                         onIndexChanged: (int i) async {
-                          final LinkMode next = LinkMode.values[i];
-                          await LinkModeStore.setMode(next);
+                          final LinkKind next =
+                              i == 1 ? LinkKind.wss : LinkKind.bt;
+                          await _applyLink(next);
                           setSheet(() {});
-                          if (mounted) setState(() => _link = next);
                         },
                       ),
                       const SizedBox(height: 10),
