@@ -49,6 +49,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   Map<String, dynamic> _state = <String, dynamic>{'state': 'idle'};
 
+  /// 打开中的设置抽屉刷新器：setState 时同步刷新抽屉值，
+  /// 覆盖测试注入与真机外部状态变化（2026-11-16）。
+  StateSetter? _drawerSetState;
+
+  @override
+  void setState(VoidCallback fn) {
+    _drawerSetState?.call(fn);
+    super.setState(fn);
+  }
+
   /// 当前宿主能力表（N2）：三集合 + 每键兜底顺序。初值 = 未知设备的保守
   /// 安全默认（= 遥控器预设包：键盘标准 usage、Consumer 只认返回/主页、
   /// 不假设鼠标集合）。档案匹配 / 手动选预设后整体替换。
@@ -847,10 +857,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           _chip(s, icon: Icons.fact_check, label: _profile!.displayName),
         // 手柄模式下顶栏要挤进四颗手柄设置项，照原版把 Reconnect 收成图标、
         // 去掉 CAPS/NUM/SCR（手柄用不到指示灯）。
-        if (_mode != InputMode.gamepad) ...<Widget>[
-          _chip(s, icon: Icons.refresh, label: 'Reconnect', onTap: _reconnect),
-          _ledChip(s, caps, num, scr),
-        ],
+        // 2026-11-16 用户要求：主机位点击=双链路重连，独立 Reconnect 冗余，删除。
+        if (_mode != InputMode.gamepad) _ledChip(s, caps, num, scr),
       ],
     );
 
@@ -887,27 +895,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         // B1/B2：值是「这台设备」的记忆；B3：`·手动 / ·自动` 区分来源，
         // 用户手动切过的能一眼看出来（自动 = 档案匹配或安全默认）。
         // B4：长按弹面板，可清除本机手动设置回到自动。
-        // 键盘模式才显示兼容/按键音（手柄模式已收进 ⚙ 手柄设置抽屉）。
+        // 键盘模式（TV/PC）：兼容/按键音/音量收进 ⚙ 键盘设置抽屉
+        // （2026-11-16 用户要求，照手柄同款收纳；皮肤/三灯/主机位留页面）。
         if (_mode != InputMode.gamepad) ...<Widget>[
-          _chip(
-            s,
-            icon: _legacySource == HostOverride.kSourceManual
-                ? Icons.push_pin_outlined
-                : Icons.usb,
-            label:
-                '${_legacyHost ? 'Compat' : 'Std'}·'
-                '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
-            active: _legacyHost,
-            onTap: _toggleLegacy,
-            onLongPress: _showHostOverrideSheet,
-          ),
-          _chip(
-            s,
-            icon: Icons.music_note,
-            label: KeySound.packLabel,
-            onTap: _cycleSoundPack,
-            onLongPress: _toggleSound,
-          ),
+          _chip(s, icon: Icons.tune, label: '设置', onTap: _showKeyboardSettings),
+          // 音量开关留页面（2026-11-16 用户要求：音量不收）。
           _iconChip(
             s,
             _soundOn ? Icons.volume_up : Icons.volume_off,
@@ -985,6 +977,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       builder: (BuildContext ctx) {
         return StatefulBuilder(
           builder: (BuildContext ctx, StateSetter setSheet) {
+            _drawerSetState = setSheet;
             Widget row(String title, String value, VoidCallback onTap) {
               return ListTile(
                 dense: true,
@@ -1027,7 +1020,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                         IconButton(
                           icon: const Icon(Icons.close,
                               size: 18, color: Color(0xFF9AA4AD)),
-                          onPressed: () => Navigator.of(ctx).pop(),
+                          onPressed: () {
+                            _drawerSetState = null;
+                            Navigator.of(ctx).pop();
+                          }
                         ),
                       ],
                     ),
@@ -1039,11 +1035,27 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     _persistDpadMode(next);
                   }),
                   row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
-                  row(
-                    '主机兼容',
-                    '${_legacyHost ? 'Compat' : 'Std'}·'
-                        '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
-                    _toggleLegacy,
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '主机兼容',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    // 改手动后回自动：长按本行 → 面板里「清除当前设备」。
+                    subtitle: const Text(
+                      '点按切换 · 长按清除手动回自动',
+                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
+                    ),
+                    trailing: Text(
+                      '${_legacyHost ? 'Compat' : 'Std'}·'
+                          '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
+                      style: TextStyle(color: _accent, fontSize: 13),
+                    ),
+                    onTap: _toggleLegacy,
+                    // 长按 = 兼容覆盖面板（原顶栏 chip 的长按语义，测试 B4 依赖）。
+                    onLongPress: () {
+                      _showHostOverrideSheet();
+                    },
                   ),
                   row(
                     '按键音',
@@ -1069,6 +1081,147 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     row('布局', _pad.modified ? '已修改 · 点此重置' : '默认', () {
                       if (_pad.modified) _pad.resetLayout();
                     }),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 素色图标 chip（音量开关等常驻页面的小开关用）。
+  Widget _iconChip(
+    double s,
+    IconData icon,
+    VoidCallback onTap, {
+    bool on = true,
+  }) {
+    return Padding(
+      padding: EdgeInsets.only(right: 6 * s),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          width: 30 * s,
+          height: 30 * s,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: _chipBg,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            icon,
+            size: 15 * s,
+            color: on ? Colors.white : Colors.white.withValues(alpha: 0.35),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 键盘设置抽屉（TV/PC 键盘同款，2026-11-16 用户要求）：
+  /// 主机兼容 / 蓝牙机型适配 / 按键音 / 音量——照手柄 ⚙ 抽屉的收纳方式。
+  void _showKeyboardSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1E242B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (BuildContext ctx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setSheet) {
+            _drawerSetState = setSheet;
+            Widget row(String title, String value, VoidCallback onTap) {
+              return ListTile(
+                dense: true,
+                title: Text(
+                  title,
+                  style: const TextStyle(
+                    color: Color(0xFFE7EBEF),
+                    fontSize: 14,
+                  ),
+                ),
+                trailing: Text(
+                  value,
+                  style: TextStyle(color: _accent, fontSize: 13),
+                ),
+                onTap: () {
+                  onTap();
+                  setSheet(() {});
+                  setState(() {});
+                },
+              );
+            }
+
+            return SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+                    child: Row(
+                      children: <Widget>[
+                        Text(
+                          '键盘设置 · ${_mode == InputMode.pcKeyboard ? "PC" : "TV"}',
+                          style: const TextStyle(
+                            color: Color(0xFFE7EBEF),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.close,
+                              size: 18, color: Color(0xFF9AA4AD)),
+                          onPressed: () {
+                            _drawerSetState = null;
+                            Navigator.of(ctx).pop();
+                          }
+                        ),
+                      ],
+                    ),
+                  ),
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '主机兼容',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    // 改手动后回自动：长按本行 → 面板里「清除当前设备」。
+                    subtitle: const Text(
+                      '点按切换 · 长按清除手动回自动',
+                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
+                    ),
+                    trailing: Text(
+                      '${_legacyHost ? 'Compat' : 'Std'}·'
+                          '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
+                      style: TextStyle(color: _accent, fontSize: 13),
+                    ),
+                    onTap: _toggleLegacy,
+                    // 长按 = 兼容覆盖面板（原顶栏 chip 的长按语义，测试 B4 依赖）。
+                    onLongPress: () {
+                      _showHostOverrideSheet();
+                    },
+                  ),
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '蓝牙机型适配（兼容面板）',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    trailing: Icon(Icons.chevron_right,
+                        size: 18, color: _accent),
+                    onTap: () {
+                      _showHostOverrideSheet();
+                    },
+                  ),
+                  row(
+                    '按键音',
+                    '${KeySound.packLabel}${_soundOn ? '' : ' · 关'}',
+                    _cycleSoundPack,
+                  ),
                   const SizedBox(height: 8),
                 ],
               ),
@@ -1113,35 +1266,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                 ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _iconChip(
-    double s,
-    IconData icon,
-    VoidCallback onTap, {
-    bool on = false,
-    VoidCallback? onLongPress,
-  }) {
-    return Padding(
-      padding: EdgeInsets.only(right: 6 * s),
-      child: GestureDetector(
-        onTap: onTap,
-        onLongPress: onLongPress,
-        child: Container(
-          width: 34 * s,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: _chipBg,
-            borderRadius: BorderRadius.circular(8 * s),
-            border: Border.all(
-              color: on ? _accent : Colors.transparent,
-              width: 0.8,
-            ),
-          ),
-          child: Icon(icon, size: 15 * s, color: on ? _accent : _ink),
         ),
       ),
     );
@@ -2725,7 +2849,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             ),
             actions: <Widget>[
               TextButton(
-                onPressed: () => Navigator.of(ctx).pop(),
+                onPressed: () {
+                  _drawerSetState = null;
+                  Navigator.of(ctx).pop();
+                },
                 child: const Text('关闭'),
               ),
             ],

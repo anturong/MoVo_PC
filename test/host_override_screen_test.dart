@@ -140,6 +140,9 @@ void main() {
       ),
     );
     await tester.pump();
+    // Compat chip 已从顶栏搬进 ⚙ 键盘设置抽屉（2026-11-16 收纳改版）。
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 20));
     expect(tester.takeException(), isNull);
   }
