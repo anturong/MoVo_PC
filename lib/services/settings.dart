@@ -26,6 +26,10 @@ class LcdSettings {
   /// 原主界面右上角「小虫子」图标已按用户要求收进设置页，用 Switch 开启。
   final bool debugMode;
 
+  /// 手柄走 PC 桥接：开启后手柄页的 Report 4 报文经 WSS 发给 PC，
+  /// 由 PC 的 ViGEm 虚拟 Xbox 360 手柄注入（计划 1）；关闭走蓝牙原生。
+  final bool padBridge;
+
   const LcdSettings({
     this.dotRadius = 0.78,
     this.dotSpacing = 2.0,
@@ -34,6 +38,7 @@ class LcdSettings {
     this.clipboardSync = false,
     this.micMode = false,
     this.debugMode = false,
+    this.padBridge = false,
   });
 
   LcdSettings copyWith({
@@ -44,6 +49,7 @@ class LcdSettings {
     bool? clipboardSync,
     bool? micMode,
     bool? debugMode,
+    bool? padBridge,
   }) {
     return LcdSettings(
       dotRadius: dotRadius ?? this.dotRadius,
@@ -53,6 +59,7 @@ class LcdSettings {
       clipboardSync: clipboardSync ?? this.clipboardSync,
       micMode: micMode ?? this.micMode,
       debugMode: debugMode ?? this.debugMode,
+      padBridge: padBridge ?? this.padBridge,
     );
   }
 
@@ -64,6 +71,7 @@ class LcdSettings {
         'clipboardSync': clipboardSync,
         'micMode': micMode,
         'debugMode': debugMode,
+        'padBridge': padBridge,
       };
 
   factory LcdSettings.fromJson(Map<String, dynamic> j) => LcdSettings(
@@ -74,6 +82,7 @@ class LcdSettings {
         clipboardSync: j['clipboardSync'] as bool? ?? false,
         micMode: j['micMode'] as bool? ?? false,
         debugMode: j['debugMode'] as bool? ?? false,
+        padBridge: j['padBridge'] as bool? ?? false,
       );
 
   static const Map<String, double> limits = {

@@ -17,6 +17,7 @@ import 'key_sound.dart';
 import 'mouse_throttle.dart';
 import '../services/device_profile.dart';
 import '../services/orientation.dart';
+import '../services/pad_bridge.dart';
 import '../widgets/theme_picker.dart';
 import 'keyboard_theme.dart';
 
@@ -584,6 +585,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     // 诊断文本只局部刷新；报文本身立刻往下发，绝不等 UI 节流。
     _noteReport('ID=$id  ${hexOf(bytes)}');
     try {
+      // 手柄桥接：Report 4 走 WSS 发给 PC 的 ViGEm 虚拟手柄（计划 1）；
+      // 桥接未开启/未连接时走蓝牙原生，行为不变。
+      if (id == kReportGamepad && PadBridge.I.enabled &&
+          PadBridge.I.sendReport4(bytes)) {
+        return;
+      }
       final bool ok = await _hid.sendReport(id, bytes);
       if (!ok && mounted && !quiet) {
         setState(() => _message = '报文未送出：还没连上主机');

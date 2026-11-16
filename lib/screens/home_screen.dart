@@ -16,6 +16,7 @@ import '../ime/ime_policy.dart';
 import '../models/machine.dart';
 import '../services/app_log.dart';
 import '../services/orientation.dart';
+import '../services/pad_bridge.dart';
 import '../services/settings.dart';
 import '../services/storage.dart';
 import '../version.dart';
@@ -96,6 +97,8 @@ class _HomeScreenState extends State<HomeScreen> {
       _settings = s;
       // 调试模式开关已移入设置页，返回主页时同步回来。
       _debugMode = s.debugMode;
+      // 手柄桥接开关同步给单例（手柄页跨页发送用）。
+      PadBridge.I.enabled = s.padBridge;
     });
     // 剪贴板同步开关：连接中就即时下发
     if (_connected && old.clipboardSync != s.clipboardSync) {
@@ -305,6 +308,7 @@ class _HomeScreenState extends State<HomeScreen> {
         customClient: httpClient,
       );
       _channel = IOWebSocketChannel(ws);
+      PadBridge.I.attach(_channel);
 
       _wsSub = _channel!.stream.listen(
         (data) {

@@ -16,6 +16,7 @@ from aiohttp import web
 
 import cert as cert_module
 import clip_history
+import virtual_pad
 import input_ops
 
 try:
@@ -333,6 +334,11 @@ class TextServer:
         self.running = True
         self._log(f"✅ 服务已启动 wss://{self.ip}:{self.port}")
         self.on_status(True)
+        # 手柄桥接（计划 1）：ViGEm/vgamepad 缺失时降级，只记日志不影响其余功能
+        if virtual_pad.backend.start():
+            self._log("🎮 手柄桥接已就绪（ViGEm Xbox 360）")
+        else:
+            self._log(f"🎮 手柄桥接不可用: {virtual_pad.backend.error}")
 
     async def _shutdown(self):
         try:
@@ -438,6 +444,12 @@ class TextServer:
         elif t == "mic":
             self._set_mic(bool(data.get("on")),
                           int(data.get("rate") or 44100))
+        elif t == "pad_state":
+            # 手柄桥接（计划 1）：手机手柄页 Report 4 直通 ViGEm 虚拟手柄。
+            # latest-wins：只喂最新帧，丢中间帧不影响手柄状态正确性。
+            b = data.get("b") or []
+            ok = loop.run_in_executor(None, virtual_pad.backend.update, b)
+            await ok
         elif t == "debug_log":
             text = str(data.get("text") or "")
             if text:

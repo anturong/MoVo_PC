@@ -203,6 +203,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
+          _sectionTitle('手柄桥接'),
+          SwitchListTile(
+            value: _s.padBridge,
+            onChanged: (v) => _update(_s.copyWith(padBridge: v)),
+            activeColor: const Color(0xFF4ECCA3),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('手柄走 PC 桥接（Xbox 360）',
+                style: TextStyle(color: Colors.white70, fontSize: 14)),
+            subtitle: const Text(
+                '开启后手柄页报文经电脑的 ViGEm 虚拟 Xbox 360 手柄注入，'
+                'XInput-only 游戏可识别（需电脑已装 ViGEmBus 驱动且 PC 端在线）',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
+          ),
+
           // ── 蓝牙机型适配（开源社区共建档案）──
           _sectionTitle('蓝牙机型适配'),
           ListTile(
