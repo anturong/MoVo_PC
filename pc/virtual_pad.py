@@ -50,7 +50,9 @@ _BIT_TO_XUSB = [
     (8, _XUSB["back"]), (9, _XUSB["start"]),
     (10, _XUSB["left_thumb"]), (11, _XUSB["right_thumb"]),
 ]
-_BIT2_TO_XUSB = [(0, _XUSB["guide"])]
+# byte2 的 bit0（= 组合按钮位 16，Guide/Xbox 键）。
+# 曾误写为 bit0（与 A 撞位，按 A 会同时触发 GUIDE），2026-11-16 修正。
+_BIT2_TO_XUSB = [(16, _XUSB["guide"])]
 
 # web 模式 D-pad：Report4 按钮 bit12=上 13=下 14=左 15=右
 _WEB_DPAD = [
