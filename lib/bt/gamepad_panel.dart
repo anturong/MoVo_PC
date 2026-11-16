@@ -417,7 +417,7 @@ class _GamepadPanelState extends State<GamepadPanel> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        SizedBox(height: 38 * k),
+        SizedBox(height: 28 * k),
         _editWrap(k, 'left_stick', _stick(k, 'L', true)),
         SizedBox(height: 16 * k),
         _editWrap(k, 'dpad', _dpadView(k)),
@@ -1285,17 +1285,17 @@ class _GamepadPanelState extends State<GamepadPanel> {
     }
 
     return SizedBox(
-      width: 114 * k,
-      height: 114 * k,
+      width: 104 * k,
+      height: 104 * k,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onPanStart: (DragStartDetails d) {
-          setState(() => _dpad = bitAt(d.localPosition, 114 * k));
+          setState(() => _dpad = bitAt(d.localPosition, 104 * k));
           if (_dpad != 0 && _c.vibration) HapticFeedback.lightImpact();
           _sendState();
         },
         onPanUpdate: (DragUpdateDetails d) {
-          final int b = bitAt(d.localPosition, 114 * k);
+          final int b = bitAt(d.localPosition, 104 * k);
           if (b != _dpad) {
             setState(() => _dpad = b);
             if (b != 0 && _c.vibration) HapticFeedback.lightImpact();
@@ -1313,11 +1313,11 @@ class _GamepadPanelState extends State<GamepadPanel> {
         child: Stack(
           children: <Widget>[
             CustomPaint(
-              size: Size(114 * k, 114 * k),
+              size: Size(104 * k, 104 * k),
               painter: _DpadWellPainter(k),
             ),
             CustomPaint(
-              size: Size(114 * k, 114 * k),
+              size: Size(104 * k, 104 * k),
               painter: _DpadShadowPainter(k, _dpad),
             ),
             Transform(
@@ -1327,7 +1327,7 @@ class _GamepadPanelState extends State<GamepadPanel> {
                 ..rotateX(rx * math.pi / 180)
                 ..rotateY(ry * math.pi / 180),
               child: CustomPaint(
-                size: Size(114 * k, 114 * k),
+                size: Size(104 * k, 104 * k),
                 painter: _DpadBodyPainter(k, _dpad),
               ),
             ),
