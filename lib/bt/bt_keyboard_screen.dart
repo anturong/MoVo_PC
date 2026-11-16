@@ -835,17 +835,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           s,
           label: device.isEmpty ? '未连接设备' : device,
           dot: connected ? _ok : _warn,
-          onTap: _showPairing,
-          onLongPress: _showDebug,
+          // 2026-11-16 用户要求：点主机位=直接刷新重连；配对面板挪到长按。
+          onTap: _reconnect,
+          onLongPress: _showPairing,
         ),
         // 命中机型适配档案时显示档案名（没有则不显示）。
         if (_profile != null)
           _chip(s, icon: Icons.fact_check, label: _profile!.displayName),
         // 手柄模式下顶栏要挤进四颗手柄设置项，照原版把 Reconnect 收成图标、
         // 去掉 CAPS/NUM/SCR（手柄用不到指示灯）。
-        if (_mode == InputMode.gamepad)
-          _iconChip(s, Icons.refresh, _reconnect)
-        else ...<Widget>[
+        if (_mode != InputMode.gamepad) ...<Widget>[
           _chip(s, icon: Icons.refresh, label: 'Reconnect', onTap: _reconnect),
           _ledChip(s, caps, num, scr),
         ],
@@ -948,16 +947,22 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 连接方式指示（手柄页顶栏，替代被删的皮肤 chip，2026-11-16 用户要求）：
   /// WSS·桥接 = 手柄报文走电脑的 ViGEm 虚拟 Xbox 360；蓝牙 = 直连 HID。
   Widget _connChip(double s) {
-    final bool bridge = PadBridge.I.enabled && PadBridge.I.connected;
+    final bool bridge = PadBridge.I.enabled;
+    final bool up = bridge && PadBridge.I.connected;
+    // 2026-11-16 用户要求：连接成功必须一眼可见——绿点=已连接，黄点=未连接。
     return _chip(
       s,
       icon: bridge ? Icons.cable : Icons.bluetooth,
-      label: bridge ? 'WSS·桥接' : '蓝牙',
-      active: bridge,
+      label: bridge ? (up ? 'WSS·已连接' : 'WSS·未连接') : '蓝牙',
+      dot: !bridge ? _ok : (up ? _ok : _warn),
+      active: up,
+      onLongPress: _showDebug,
       onTap: () => _toast(
-        bridge
+        up
             ? '手柄经 WSS 桥接到电脑（虚拟 Xbox 360）'
-            : '手柄走蓝牙直连；设置页开启「手柄走 PC 桥接」可切到 WSS',
+            : bridge
+                ? '桥接已开启但 WSS 未连上：回主页连接电脑'
+                : '手柄走蓝牙直连；设置页开启「手柄走 PC 桥接」可切到 WSS',
       ),
     );
   }
