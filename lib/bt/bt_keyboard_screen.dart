@@ -949,13 +949,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   Widget _connChip(double s) {
     final bool bridge = PadBridge.I.enabled;
     final bool up = bridge && PadBridge.I.connected;
-    // 2026-11-16 用户要求：连接成功必须一眼可见——绿点=已连接，黄点=未连接。
+    // 2026-11-16 用户要求：三态全改色——绿=已连接、黄=未连接、蓝牙=默认灰。
+    final Color st = !bridge
+        ? const Color(0xFFB8C2CB)
+        : (up ? const Color(0xFF4CAF50) : const Color(0xFFFFB74D));
     return _chip(
       s,
       icon: bridge ? Icons.cable : Icons.bluetooth,
       label: bridge ? (up ? 'WSS·已连接' : 'WSS·未连接') : '蓝牙',
-      dot: !bridge ? _ok : (up ? _ok : _warn),
-      active: up,
+      dot: st,
+      tintOverride: st,
       onLongPress: _showDebug,
       onTap: () => _toast(
         up
@@ -1045,6 +1048,20 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     _cycleSoundPack,
                   ),
                   row('震动', _pad.vibration ? '开' : '关', _pad.toggleVibration),
+                  // 配对面板收进设置抽屉（2026-11-16 用户要求）
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '配对 / 连接主机',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    trailing: Icon(Icons.chevron_right,
+                        size: 18, color: _accent),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      _showPairing();
+                    },
+                  ),
                   if (_pad.edit)
                     row('布局', _pad.modified ? '已修改 · 点此重置' : '默认', () {
                       if (_pad.modified) _pad.resetLayout();
@@ -1136,8 +1153,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     bool active = false,
     VoidCallback? onTap,
     VoidCallback? onLongPress,
+    Color? tintOverride,
   }) {
-    final Color tint = active ? _accent : _ink;
+    // tintOverride：整字+图标全改色（WSS 连接状态三态用，2026-11-16 用户要求）
+    final Color tint = tintOverride ?? (active ? _accent : _ink);
     return Padding(
       padding: EdgeInsets.only(right: 6 * s),
       child: GestureDetector(
