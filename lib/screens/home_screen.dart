@@ -54,6 +54,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _reconnectTimer;
   int _reconnectAttempt = 0;
   bool _manualDisconnect = false;
+  int _connectGen = 0; // 连接代际：旧代回调不触发重连
 
   // 键入模式：点「开启键盘」后展开键盘，文字出现后自动发送
   Timer? _autoSendTimer;
@@ -297,6 +298,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _manualDisconnect = false;
     _reconnectTimer?.cancel();
+    // 重连风暴修复（2026-11-16）：换连接前先把旧连接干净退场——
+    // 否则旧 socket 被 GC 关闭时其 onDone 迟到触发 _onDisconnected，
+    // 把"旧连接的死亡"当成"当前断线"，引发每秒重连风暴。
+    final int gen = ++_connectGen;
+    try {
+      await _wsSub?.cancel();
+    } catch (_) {}
+    try {
+      await _channel?.sink.close();
+    } catch (_) {}
+    _wsSub = null;
+    _channel = null;
     setState(() => _statusText = '连接中...');
     _sendDebugLog('Connecting to ${m.ip}:${m.port} ...');
 
@@ -314,8 +327,13 @@ class _HomeScreenState extends State<HomeScreen> {
         (data) {
           if (data is String) _onMessage(data);
         },
-        onDone: () => _onDisconnected('连接已关闭'),
-        onError: (e) => _onDisconnected('连接错误: $e'),
+        onDone: () {
+          // 只有当前一代连接的 onDone 才算真断线；旧代的迟到回调直接忽略。
+          if (gen == _connectGen) _onDisconnected('连接已关闭');
+        },
+        onError: (e) {
+          if (gen == _connectGen) _onDisconnected('连接错误: $e');
+        },
       );
 
       _updateLastConnected(m);
