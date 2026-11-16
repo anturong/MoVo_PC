@@ -404,6 +404,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       if (hit != null) {
         setState(() => _profile = hit);
         _applyQuirks(hit);
+        // TV 档案命中：用 TV 版布局（现役紧凑/带遥控键的那套）。
+        if (_layout.id == 'pc75') setState(() => _layout = kLayoutFull);
+      } else {
+        // 无档案 = 非电视宿主（PC/模拟器/未知）：默认 PC 75% 布局
+        // （真 F1–F12 + Home/PgUp/PgDn/End + Win）。用户仍可在顶栏手动切换。
+        if (_layout.id != 'pc75') setState(() => _layout = kLayoutPc75);
       }
     } catch (_) {
       // 档案读取失败不影响键盘主功能。

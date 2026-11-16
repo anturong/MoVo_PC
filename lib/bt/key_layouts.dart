@@ -429,4 +429,56 @@ final KeyLayout kLayoutSlim = _layoutOf(
   ],
 );
 
-final List<KeyLayout> kKeyLayouts = <KeyLayout>[kLayoutFull, kLayoutSlim];
+
+/// PC 专用 75% 布局（用户记忆中的 Bluke Inline 75% 排版，2026-11-16）。
+///
+/// 与 [kLayoutFull] **同一套 _layoutOf/KLE 网格与键帽样式**（排版系统零改动），
+/// 差异只在"TV 适配时被换掉的那几键"：
+///   - 右列：TV 版是遥控键（桌面/语音/静音/播放），PC 版还原
+///     Home / PgUp / PgDn / End（键盘页真键码，PC 上即导航语义）；
+///   - 底行：TV 版标题位是电视菜单键，PC 版还原 Win（GUI 修饰键 kModLWin）。
+/// F 行 / 字母区 / 方向键与 TV 版完全一致（共用同一批行构造函数）。
+final KeyLayout kLayoutPc75 = _layoutOf(
+  'pc75',
+  'PC 75%',
+  '6 行 · F1–F12 + Home/PgUp/PgDn/End 导航列 + Win',
+  <List<_C>>[
+    <_C>[
+      const _C(1, 'Esc', visual: KeyVisual.accent, nav: 'back'),
+      for (int i = 1; i <= 12; i++) _C(1, 'F$i', visual: KeyVisual.fn),
+      const _C(1, 'PrtSc', visual: KeyVisual.fn),
+      const _C(1, 'Scroll', visual: KeyVisual.fn),
+      const _C(1, 'Delete', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      ..._digitRow(esc: false),
+      const _C(1, 'Home', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      ..._letterRow2(),
+      const _C(1, 'PgUp', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      ..._letterRow3(),
+      const _C(1, 'PgDn', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      ..._letterRow4(),
+      const _C(1, 'End', visual: KeyVisual.fn),
+    ],
+    <_C>[
+      const _C(1, 'Ctrl', visual: KeyVisual.fn, mod: kModLCtrl),
+      const _C(1, 'Win', visual: KeyVisual.fn, mod: kModLWin),
+      const _C(1, 'Alt', visual: KeyVisual.fn, mod: kModLAlt),
+      const _C(7, '', hid: 'Space'),
+      const _C(1, 'Alt', visual: KeyVisual.fn, mod: kModRAlt),
+      const _C(1, 'Fn', visual: KeyVisual.fn),
+      const _C(1, 'Ctrl', visual: KeyVisual.fn, mod: kModRCtrl),
+      const _C(1, '\u2190', visual: KeyVisual.accent, nav: 'left'),
+      const _C(1, '\u2193', visual: KeyVisual.accent, nav: 'down'),
+      const _C(1, '\u2192', visual: KeyVisual.accent, nav: 'right'),
+    ],
+  ],
+);
+
+final List<KeyLayout> kKeyLayouts = <KeyLayout>[kLayoutFull, kLayoutPc75, kLayoutSlim];
