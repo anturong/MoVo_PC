@@ -810,21 +810,27 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           onTap: _cycleMode,
           onLongPress: _showModeSheet,
         ),
-        // 键盘外观 chip：显示当前主题名 + 高亮色小圆点。
-        // 点击 = 选择面板；长按 = 直接基于当前主题编辑自定义配色。
-        // 与设置页「键盘外观」共用 theme_picker.dart 的同一套组件。
-        _chip(
-          s,
-          icon: Icons.palette_outlined,
-          label: _theme.name,
-          swatch: _theme.accent,
-          onTap: () {
-            showThemePicker(context);
-          },
-          onLongPress: () {
-            showThemeEditor(context, base: _theme);
-          },
-        ),
+        // 手柄模式下**不显示键盘皮肤 chip**（2026-11-16 用户要求：手柄没有皮肤），
+        // 同一位置换成「连接方式」指示——蓝牙直连 / WSS 桥接一眼可见。
+        if (_mode == InputMode.gamepad)
+          _connChip(s)
+        else ...[
+          // 键盘外观 chip：显示当前主题名 + 高亮色小圆点。
+          // 点击 = 选择面板；长按 = 直接基于当前主题编辑自定义配色。
+          // 与设置页「键盘外观」共用 theme_picker.dart 的同一套组件。
+          _chip(
+            s,
+            icon: Icons.palette_outlined,
+            label: _theme.name,
+            swatch: _theme.accent,
+            onTap: () {
+              showThemePicker(context);
+            },
+            onLongPress: () {
+              showThemeEditor(context, base: _theme);
+            },
+          ),
+        ],
         _chip(
           s,
           label: device.isEmpty ? '未连接设备' : device,
@@ -851,21 +857,14 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       children: <Widget>[
         // 手柄的四颗设置项照原版并进这一行（原版就是单行：
         // Mode / Edit Layout / 主机 / 震动），面板里不再单开一条设置条。
+        // 2026-11-16 用户要求：Mode / 皮肤 / 兼容 / 按键音全部收进面板内的
+        // 「⚙ 手柄设置」抽屉，顶栏只留编辑与震动两颗高频按钮。
         if (_mode == InputMode.gamepad) ...<Widget>[
           _chip(
             s,
-            icon: switch (_dpadMode) {
-              GamepadDpadMode.web => Icons.language,
-              GamepadDpadMode.android => Icons.android,
-              GamepadDpadMode.native => Icons.gamepad,
-            },
-            label: 'Mode: ${_dpadMode.label}',
-            onTap: () {
-              final GamepadDpadMode next = _dpadMode.next();
-              setState(() => _dpadMode = next);
-              // 记进当前设备的记忆（B2 的 dpad 字段），换设备不互相覆盖。
-              _persistDpadMode(next);
-            },
+            icon: Icons.tune,
+            label: '设置',
+            onTap: _showGamepadSettings,
           ),
           if (_pad.edit && _pad.modified)
             _chip(
@@ -880,43 +879,40 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             label: _pad.edit ? 'Done' : 'Edit Layout',
             onTap: _pad.toggleEdit,
           ),
-          _chip(
-            s,
-            icon: Icons.sports_esports,
-            label: _pad.consoleName,
-            onTap: _pad.cycleConsole,
-          ),
           _vibrationChip(s),
         ],
         // 旧主机兼容开关：TV 键盘也要能看见（老电视把报文当成鼠标的兜底）。
         // B1/B2：值是「这台设备」的记忆；B3：`·手动 / ·自动` 区分来源，
         // 用户手动切过的能一眼看出来（自动 = 档案匹配或安全默认）。
         // B4：长按弹面板，可清除本机手动设置回到自动。
-        _chip(
-          s,
-          icon: _legacySource == HostOverride.kSourceManual
-              ? Icons.push_pin_outlined
-              : Icons.usb,
-          label:
-              '${_legacyHost ? 'Compat' : 'Std'}·'
-              '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
-          active: _legacyHost,
-          onTap: _toggleLegacy,
-          onLongPress: _showHostOverrideSheet,
-        ),
-        _chip(
-          s,
-          icon: Icons.music_note,
-          label: KeySound.packLabel,
-          onTap: _cycleSoundPack,
-          onLongPress: _toggleSound,
-        ),
-        _iconChip(
-          s,
-          _soundOn ? Icons.volume_up : Icons.volume_off,
-          _toggleSound,
-          on: _soundOn,
-        ),
+        // 键盘模式才显示兼容/按键音（手柄模式已收进 ⚙ 手柄设置抽屉）。
+        if (_mode != InputMode.gamepad) ...<Widget>[
+          _chip(
+            s,
+            icon: _legacySource == HostOverride.kSourceManual
+                ? Icons.push_pin_outlined
+                : Icons.usb,
+            label:
+                '${_legacyHost ? 'Compat' : 'Std'}·'
+                '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
+            active: _legacyHost,
+            onTap: _toggleLegacy,
+            onLongPress: _showHostOverrideSheet,
+          ),
+          _chip(
+            s,
+            icon: Icons.music_note,
+            label: KeySound.packLabel,
+            onTap: _cycleSoundPack,
+            onLongPress: _toggleSound,
+          ),
+          _iconChip(
+            s,
+            _soundOn ? Icons.volume_up : Icons.volume_off,
+            _toggleSound,
+            on: _soundOn,
+          ),
+        ],
       ],
     );
 
@@ -946,6 +942,115 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           );
         },
       ),
+    );
+  }
+
+  /// 连接方式指示（手柄页顶栏，替代被删的皮肤 chip，2026-11-16 用户要求）：
+  /// WSS·桥接 = 手柄报文走电脑的 ViGEm 虚拟 Xbox 360；蓝牙 = 直连 HID。
+  Widget _connChip(double s) {
+    final bool bridge = PadBridge.I.enabled && PadBridge.I.connected;
+    return _chip(
+      s,
+      icon: bridge ? Icons.cable : Icons.bluetooth,
+      label: bridge ? 'WSS·桥接' : '蓝牙',
+      active: bridge,
+      onTap: () => _toast(
+        bridge
+            ? '手柄经 WSS 桥接到电脑（虚拟 Xbox 360）'
+            : '手柄走蓝牙直连；设置页开启「手柄走 PC 桥接」可切到 WSS',
+      ),
+    );
+  }
+
+  /// 手柄设置抽屉：把原先挤在顶栏的 Mode / 皮肤 / 兼容 / 按键音 / 震动收进来。
+  /// 顶栏由此瘦身（2026-11-16 用户要求：这些全收在一起）。
+  void _showGamepadSettings() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1E242B),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (BuildContext ctx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setSheet) {
+            Widget row(String title, String value, VoidCallback onTap) {
+              return ListTile(
+                dense: true,
+                title: Text(
+                  title,
+                  style: const TextStyle(
+                    color: Color(0xFFE7EBEF),
+                    fontSize: 14,
+                  ),
+                ),
+                trailing: Text(
+                  value,
+                  style: TextStyle(color: _accent, fontSize: 13),
+                ),
+                onTap: () {
+                  onTap();
+                  setSheet(() {});
+                  setState(() {});
+                },
+              );
+            }
+
+            return SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+                    child: Row(
+                      children: <Widget>[
+                        const Text(
+                          '手柄设置',
+                          style: TextStyle(
+                            color: Color(0xFFE7EBEF),
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        IconButton(
+                          icon: const Icon(Icons.close,
+                              size: 18, color: Color(0xFF9AA4AD)),
+                          onPressed: () => Navigator.of(ctx).pop(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  row('D-pad 输出档位', _dpadMode.label, () {
+                    final GamepadDpadMode next = _dpadMode.next();
+                    _dpadMode = next;
+                    // 记进当前设备的记忆（B2 的 dpad 字段），换设备不互相覆盖。
+                    _persistDpadMode(next);
+                  }),
+                  row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
+                  row(
+                    '主机兼容',
+                    '${_legacyHost ? 'Compat' : 'Std'}·'
+                        '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
+                    _toggleLegacy,
+                  ),
+                  row(
+                    '按键音',
+                    '${KeySound.packLabel}${_soundOn ? '' : ' · 关'}',
+                    _cycleSoundPack,
+                  ),
+                  row('震动', _pad.vibration ? '开' : '关', _pad.toggleVibration),
+                  if (_pad.edit)
+                    row('布局', _pad.modified ? '已修改 · 点此重置' : '默认', () {
+                      if (_pad.modified) _pad.resetLayout();
+                    }),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 

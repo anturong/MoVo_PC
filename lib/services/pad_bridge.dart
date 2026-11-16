@@ -22,6 +22,9 @@ class PadBridge {
   /// HomeScreen 在连接建立/断开时更新；连接断开时桥接自然失效。
   void attach(WebSocketChannel? channel) => _channel = channel;
 
+  /// WSS 通道是否在线（顶栏「连接方式」指示用）。
+  bool get connected => _channel != null;
+
   bool get _ready => enabled && _channel != null;
 
   /// 手柄面板 Report 4（14 字节）出口。

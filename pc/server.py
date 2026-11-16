@@ -6,6 +6,7 @@ import multiprocessing as mp
 import os
 import queue
 import shutil
+import time
 import socket
 import ssl
 import sys
@@ -447,7 +448,12 @@ class TextServer:
         elif t == "pad_state":
             # 手柄桥接（计划 1）：手机手柄页 Report 4 直通 ViGEm 虚拟手柄。
             # latest-wins：只喂最新帧，丢中间帧不影响手柄状态正确性。
+            # 诊断日志（2026-11-16 排查 GUIDE 串位）：1s 内只记一条原始字节。
             b = data.get("b") or []
+            _now = time.monotonic()
+            if _now - _last_pad_log[0] > 1.0:
+                _last_pad_log[0] = _now
+                self._log("🎮 pad_state " + " ".join(f"{x:02X}" for x in b))
             ok = loop.run_in_executor(None, virtual_pad.backend.update, b)
             await ok
         elif t == "debug_log":
