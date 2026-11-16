@@ -454,8 +454,14 @@ class TextServer:
             if _now - _last_pad_log[0] > 1.0:
                 _last_pad_log[0] = _now
                 self._log("🎮 pad_state " + " ".join(f"{x:02X}" for x in b))
-            ok = loop.run_in_executor(None, virtual_pad.backend.update, b)
-            await ok
+            # 异常绝不许炸掉 WS 连接（曾致每秒连接风暴：update 抛错 → handler
+            # 异常 → aiohttp 关连接 → 手机秒级重连 → 再发 → 再炸）。异常进日志，
+            # 连接保持，桥接侧下次报文自愈。
+            try:
+                ok = loop.run_in_executor(None, virtual_pad.backend.update, b)
+                await ok
+            except Exception as e:
+                self._log(f"❌ pad_state 处理异常: {type(e).__name__}: {e}")
         elif t == "debug_log":
             text = str(data.get("text") or "")
             if text:
