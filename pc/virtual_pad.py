@@ -52,7 +52,10 @@ _BIT_TO_XUSB = [
 ]
 # byte2 的 bit0（= 组合按钮位 16，Guide/Xbox 键）。
 # 曾误写为 bit0（与 A 撞位，按 A 会同时触发 GUIDE），2026-11-16 修正。
-_BIT2_TO_XUSB = [(16, _XUSB["guide"])]
+# byte2 的 bit0（= 组合按钮位 16，Guide/Xbox 键）。
+# bit17（Share，Xbox Series 才有的键）在 X360 上不存在——映射成 View/Back，
+# 让手机面板的 Share 键在 XInput 侧有实际功能（2026-11-16 用户实测反馈）。
+_BIT2_TO_XUSB = [(16, _XUSB["guide"]), (17, _XUSB["back"])]
 
 # web 模式 D-pad：Report4 按钮 bit12=上 13=下 14=左 15=右
 _WEB_DPAD = [
