@@ -186,11 +186,11 @@ class VirtualPadBackend:
             v = axis(raw)
             return 0.0 if abs(v) < dead / 32767.5 else v
 
-        # 符号约定差异（2026-11-16 实测标定）：手机面板的摇杆是数学约定
-        # （上/右为正方向之一），与 HID/XInput 约定相反，四轴统一取反。
-        lx = -axis_dead(axes[0])
+        # 符号约定差异（2026-11-16 二次标定）：只有 Y 轴与 HID/XInput 相反
+        # （首次四轴全取反后用户实测画圈方向反转——镜像奇数个轴才会反转旋转方向）。
+        lx = axis_dead(axes[0])
         ly = -axis_dead(axes[1])
-        rx = -axis_dead(axes[2])
+        rx = axis_dead(axes[2])
         ry = -axis_dead(axes[3])
         g.left_joystick_float(lx, ly)
         g.right_joystick_float(rx, ry)
