@@ -1815,26 +1815,3 @@ class _ViewGlyphPainter extends CustomPainter {
   @override
   bool shouldRepaint(_ViewGlyphPainter old) => old.k != k;
 }
-
-/// Xbox Guide：一个 X 标记。
-class _XGlyphPainter extends CustomPainter {
-  _XGlyphPainter(this.k);
-  final double k;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double w = size.width;
-    final double r = w * 0.36;
-    final Offset c = Offset(w / 2, w / 2);
-    final Paint p = Paint()
-      ..color = Colors.white.withValues(alpha: 0.9)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.2 * k
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(c + Offset(-r, -r), c + Offset(r, r), p);
-    canvas.drawLine(c + Offset(r, -r), c + Offset(-r, r), p);
-  }
-
-  @override
-  bool shouldRepaint(_XGlyphPainter old) => old.k != k;
-}

@@ -34,9 +34,6 @@ class PadBridge {
   /// 点主机位=两条链路都刷新，蓝牙由键盘屏自己处理，WSS 走这里）。
   VoidCallback? onReconnectRequest;
 
-  /// 主页注册的"WSS 重连"入口：键盘屏主机位点击时触发（2026-11-16 用户要求：
-  /// 点主机位=两条链路都刷新，蓝牙由键盘屏自己处理，WSS 走这里）。
-  VoidCallback? onReconnectRequest;
 
   bool get _ready => enabled && _channel != null;
 
