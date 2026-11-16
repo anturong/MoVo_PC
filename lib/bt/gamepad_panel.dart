@@ -419,7 +419,7 @@ class _GamepadPanelState extends State<GamepadPanel> {
       children: <Widget>[
         SizedBox(height: 28 * k),
         _editWrap(k, 'left_stick', _stick(k, 'L', true)),
-        SizedBox(height: 16 * k),
+        SizedBox(height: 8 * k),
         _editWrap(k, 'dpad', _dpadView(k)),
       ],
     );

@@ -100,6 +100,15 @@ class _HomeScreenState extends State<HomeScreen> {
       _debugMode = s.debugMode;
       // 手柄桥接开关同步给单例（手柄页跨页发送用）。
       PadBridge.I.enabled = s.padBridge;
+      // 主机位点击重连的回调（键盘屏触发，见 PadBridge.onReconnectRequest）
+      PadBridge.I.onReconnectRequest = () {
+        _manualDisconnect = false;
+        _connect();
+      };
+      PadBridge.I.onReconnectRequest = () {
+        _manualDisconnect = false;
+        _connect();
+      };
     });
     // 剪贴板同步开关：连接中就即时下发
     if (_connected && old.clipboardSync != s.clipboardSync) {

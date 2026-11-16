@@ -836,7 +836,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           label: device.isEmpty ? '未连接设备' : device,
           dot: connected ? _ok : _warn,
           // 2026-11-16 用户要求：点主机位=直接刷新重连；配对面板挪到长按。
-          onTap: _reconnect,
+          onTap: () {
+            _reconnect();
+            PadBridge.I.onReconnectRequest?.call();
+          },
           onLongPress: _showPairing,
         ),
         // 命中机型适配档案时显示档案名（没有则不显示）。

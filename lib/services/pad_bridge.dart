@@ -30,6 +30,14 @@ class PadBridge {
   /// WSS 通道是否在线（顶栏「连接方式」指示用）。
   bool get connected => _channel != null;
 
+  /// 主页注册的"WSS 重连"入口：键盘屏主机位点击时触发（2026-11-16 用户要求：
+  /// 点主机位=两条链路都刷新，蓝牙由键盘屏自己处理，WSS 走这里）。
+  VoidCallback? onReconnectRequest;
+
+  /// 主页注册的"WSS 重连"入口：键盘屏主机位点击时触发（2026-11-16 用户要求：
+  /// 点主机位=两条链路都刷新，蓝牙由键盘屏自己处理，WSS 走这里）。
+  VoidCallback? onReconnectRequest;
+
   bool get _ready => enabled && _channel != null;
 
   /// 手柄面板 Report 4（14 字节）出口。
