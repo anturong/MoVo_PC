@@ -778,26 +778,30 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 初始模式进选主机页 → 键盘页直接落位该模式，不用进面板后再切。
   /// 卡片 = InputMode 四模式（产品脑图定的类别：TV / PC / 手柄 / 飞行手柄）。
   void _openHostCategorySheet(BuildContext context) {
-    final List<(InputMode, IconData, String)> categories = [
+    final List<(InputMode, String, String, Widget)> categories = [
       (
         InputMode.tvKeyboard,
-        Icons.keyboard_outlined,
-        '电视 / 投影遥控键位，方向 + 确认 + 返回',
+        'TV / 投影键盘',
+        '遥控键位：方向 + 确认 + 返回',
+        const _MiniKeysPreview(pc: false),
       ),
       (
         InputMode.pcKeyboard,
-        Icons.computer_outlined,
-        'PC 自定义键位，真 F 行 + 导航列 + Win',
+        'PC 键盘',
+        '真 F 行 + 导航列 + Win，键位可自定义',
+        const _MiniKeysPreview(pc: true),
       ),
       (
         InputMode.gamepad,
-        Icons.sports_esports_outlined,
+        '游戏手柄',
         'Xbox 布局；PC 在线走 WSS 桥接（虚拟 X360）',
+        const _MiniPadPreview(),
       ),
       (
         InputMode.flightStick,
-        Icons.flight_outlined,
-        '摇杆轴 + HAT，飞行游戏键位',
+        '飞行手柄',
+        '摇杆轴 + 油门杆，飞行游戏键位预设',
+        const _MiniStickPreview(),
       ),
     ];
     showModalBottomSheet<void>(
@@ -821,47 +825,33 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
-              for (final (InputMode mode, IconData icon, String desc)
-                  in categories)
-                ListTile(
-                  dense: true,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  leading: Container(
-                    width: 38,
-                    height: 38,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF24313D),
-                      shape: BoxShape.circle,
+              // 2×2 图形卡片（2026-11-16 用户要求：做成各模式界面的样子，
+              // 并标文字说明）——预览小样 + 标题 + 说明。
+              GridView.count(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisCount: 2,
+                childAspectRatio: 1.45,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                children: <Widget>[
+                  for (final (
+                        InputMode mode,
+                        String title,
+                        String desc,
+                        Widget preview
+                      ) in categories)
+                    _HostCategoryCard(
+                      title: title,
+                      desc: desc,
+                      preview: preview,
+                      onTap: () {
+                        Navigator.of(ctx).pop();
+                        openBtKeyboard(context, initialMode: mode);
+                      },
                     ),
-                    child: Icon(icon, size: 20, color: const Color(0xFF4ECCA3)),
-                  ),
-                  title: Text(
-                    mode.chipLabel,
-                    style: const TextStyle(
-                      color: Color(0xFFE7EBEF),
-                      fontSize: 15,
-                    ),
-                  ),
-                  subtitle: Text(
-                    desc,
-                    style: const TextStyle(
-                      color: Color(0xFF6F7A83),
-                      fontSize: 12,
-                    ),
-                  ),
-                  trailing: const Icon(
-                    Icons.chevron_right,
-                    size: 18,
-                    color: Color(0xFF4ECCA3),
-                  ),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    openBtKeyboard(context, initialMode: mode);
-                  },
-                ),
+                ],
+              ),
             ],
           ),
         ),
@@ -1009,4 +999,372 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+}
+
+
+// ---- 连接主机类别卡片（1.30.0-①）----
+// 卡片 = 各模式界面的迷你预览小样（用户要求「做成这些界面的样子」）
+// + 文字说明（标题 + 一句话）。全部纯 Container/Icon 拼装，不引图片资源。
+
+/// 类别卡片：上预览下文字，整卡可点。
+class _HostCategoryCard extends StatelessWidget {
+  const _HostCategoryCard({
+    required this.title,
+    required this.desc,
+    required this.preview,
+    required this.onTap,
+  });
+
+  final String title;
+  final String desc;
+  final Widget preview;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFF222B33),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF181F26),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: preview,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFFE7EBEF),
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                desc,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Color(0xFF6F7A83),
+                  fontSize: 10,
+                  height: 1.25,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 迷你键帽：预览键盘用的一颗小方键。
+Widget _miniKey(double w, double h, {Color? color}) => Container(
+      width: w,
+      height: h,
+      margin: const EdgeInsets.all(1),
+      decoration: BoxDecoration(
+        color: color ?? const Color(0xFF2C363F),
+        borderRadius: BorderRadius.circular(3),
+      ),
+    );
+
+/// 迷你键盘预览：pc=false 是 TV 遥控板（紧凑方块 + 大 Enter）；
+/// pc=true 是 PC 75%（顶部 F 行 + 右侧导航列 + Win 键高亮）。
+class _MiniKeysPreview extends StatelessWidget {
+  const _MiniKeysPreview({required this.pc});
+
+  final bool pc;
+
+  static const Color _hot = Color(0xFFF06292); // Dracula 粉（Esc/Enter 同款）
+
+  @override
+  Widget build(BuildContext context) {
+    // FittedBox 自适应缩放（2026-11-16 用户反馈「展示全点」）：
+    // 小卡片里整幅键盘等比缩小显示，绝不裁边。
+    Widget child;
+    if (pc) {
+      child = Column(
+        children: <Widget>[
+          // F 行
+          Row(children: <Widget>[
+            for (int i = 0; i < 8; i++) _miniKey(11, 7, color: _hot),
+          ]),
+          const SizedBox(height: 2),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              // 主键区 3 行
+              Expanded(
+                child: Column(
+                  children: <Widget>[
+                    Row(children: <Widget>[
+                      for (int i = 0; i < 9; i++) _miniKey(11, 9),
+                    ]),
+                    Row(children: <Widget>[
+                      _miniKey(16, 9),
+                      for (int i = 0; i < 8; i++) _miniKey(11, 9),
+                    ]),
+                    Row(children: <Widget>[
+                      _miniKey(20, 9),
+                      for (int i = 0; i < 6; i++) _miniKey(11, 9),
+                      _miniKey(18, 9, color: _hot),
+                    ]),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 3),
+              // 导航列
+              Column(
+                children: <Widget>[
+                  _miniKey(10, 9),
+                  _miniKey(10, 9),
+                  _miniKey(10, 9),
+                  _miniKey(10, 9),
+                ],
+              ),
+            ],
+          ),
+        ],
+      );
+    } else {
+      // TV：紧凑四行，Esc 粉 + 长空格 + 右下方向键区
+      child = Column(
+        children: <Widget>[
+          Row(children: <Widget>[
+            _miniKey(14, 9, color: _hot),
+            for (int i = 0; i < 8; i++) _miniKey(11, 9),
+          ]),
+          Row(children: <Widget>[
+            _miniKey(18, 9),
+            for (int i = 0; i < 7; i++) _miniKey(11, 9),
+          ]),
+          Row(children: <Widget>[
+            _miniKey(22, 9),
+            for (int i = 0; i < 5; i++) _miniKey(11, 9),
+            _miniKey(20, 9, color: _hot),
+          ]),
+          Row(children: <Widget>[
+            _miniKey(40, 9),
+            _miniKey(11, 9),
+            _miniKey(11, 9, color: _hot),
+            _miniKey(11, 9),
+          ]),
+        ],
+      );
+    }
+    return Center(
+      child: FittedBox(fit: BoxFit.scaleDown, child: child),
+    );
+  }
+}
+
+/// 迷你手柄预览：双摇杆 + 十字键 + ABXY 四色点 + 肩键横条。
+class _MiniPadPreview extends StatelessWidget {
+  const _MiniPadPreview();
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints c) {
+        final double w = c.maxWidth;
+        final double h = c.maxHeight;
+        Widget dot(Color color) => Container(
+              width: 11,
+              height: 11,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+              ),
+            );
+        // 十字键
+        Widget dpad() => SizedBox(
+              width: 30,
+              height: 30,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  Container(width: 10, height: 10, color: const Color(0xFF2C363F)),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Container(width: 10, height: 10, color: const Color(0xFF2C363F)),
+                      Container(width: 10, height: 10, color: const Color(0xFF242E37)),
+                      Container(width: 10, height: 10, color: const Color(0xFF2C363F)),
+                    ],
+                  ),
+                  Container(width: 10, height: 10, color: const Color(0xFF2C363F)),
+                ],
+              ),
+            );
+        Widget stick() => Container(
+              width: 30,
+              height: 30,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: const Color(0xFF151B21),
+                border: Border.all(color: const Color(0xFF2C363F), width: 3),
+              ),
+            );
+        return Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            Positioned(
+              left: 6,
+              top: 4,
+              child: Container(
+                width: w * 0.28,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2C363F),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+            Positioned(
+              right: 6,
+              top: 4,
+              child: Container(
+                width: w * 0.28,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2C363F),
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+            ),
+            Positioned(left: 8, bottom: 6, child: dpad()),
+            Positioned(right: 8, bottom: 6, child: stick()),
+            Positioned(
+              left: w * 0.42,
+              bottom: h * 0.30,
+              child: stick(),
+            ),
+            Positioned(
+              right: w * 0.24,
+              top: h * 0.24,
+              child: Column(
+                children: <Widget>[
+                  dot(const Color(0xFFFFCA28)),
+                  Row(children: <Widget>[
+                    dot(const Color(0xFF42A5F5)),
+                    const SizedBox(width: 2),
+                    dot(const Color(0xFFEF5350)),
+                  ]),
+                  dot(const Color(0xFF66BB6A)),
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 迷你飞行摇杆预览：四根油门/微调滑条 + 右侧大旋钮 + 左上小十字。
+class _MiniStickPreview extends StatelessWidget {
+  const _MiniStickPreview();
+
+  @override
+  Widget build(BuildContext context) {
+    Widget slider(double v, {Color? thumb}) => SizedBox(
+          width: 10,
+          child: Stack(
+            alignment: Alignment.bottomCenter,
+            children: <Widget>[
+              Container(
+                width: 5,
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2C363F),
+                  borderRadius: BorderRadius.circular(2.5),
+                ),
+              ),
+              Positioned(
+                bottom: v * 34,
+                child: Container(
+                  width: 10,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: thumb ?? const Color(0xFF9AA4AD),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+    return Row(
+      children: <Widget>[
+        const SizedBox(width: 6),
+        // 小十字（微调）
+        SizedBox(
+          width: 30,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(Icons.keyboard_arrow_up,
+                  size: 10, color: const Color(0xFF9AA4AD)),
+              Icon(Icons.keyboard_arrow_left,
+                  size: 10, color: const Color(0xFF9AA4AD)),
+              Icon(Icons.keyboard_arrow_right,
+                  size: 10, color: const Color(0xFF9AA4AD)),
+              Icon(Icons.keyboard_arrow_down,
+                  size: 10, color: const Color(0xFF9AA4AD)),
+            ].map<Widget>((Widget i) => i).toList(),
+          ),
+        ),
+        const Spacer(),
+        slider(0.2),
+        const SizedBox(width: 6),
+        slider(0.5),
+        const SizedBox(width: 6),
+        slider(0.8, thumb: const Color(0xFFF06292)),
+        const SizedBox(width: 6),
+        slider(0.35),
+        const Spacer(),
+        // 右侧大旋钮
+        Container(
+          width: 40,
+          height: 40,
+          margin: const EdgeInsets.only(right: 8),
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: const Color(0xFF151B21),
+            border: Border.all(color: const Color(0xFF2C363F), width: 5),
+          ),
+          child: Center(
+            child: Container(
+              width: 12,
+              height: 12,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Color(0xFF2C363F),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
