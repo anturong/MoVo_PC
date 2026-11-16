@@ -1354,10 +1354,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       _toast('${next.description}：下一版');
       return;
     }
-    setState(() => _mode = next);
+    _applyMode(next);
     if (!next.hidReady) {
       _toast('${next.description}：界面可用，HID 报文待接');
     }
+  }
+
+  /// 切模式并同步「TV / PC 键盘分离」的布局绑定（2026-11-16 用户要求）：
+  /// 电视键盘 → TV 板（遥控键位）；PC 键盘 → PC 75%（真 F 行 + 导航列 + Win）。
+  /// 手柄 / 摇杆模式不动键盘布局，切回键盘时按模式恢复。
+  void _applyMode(InputMode next) {
+    setState(() {
+      _mode = next;
+      if (next == InputMode.tvKeyboard) _layout = kLayoutFull;
+      if (next == InputMode.pcKeyboard) _layout = kLayoutPc75;
+    });
   }
 
   void _showModeSheet() {
@@ -1411,7 +1422,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                         _toast('${m.description}：下一版');
                         return;
                       }
-                      setState(() => _mode = m);
+                      _applyMode(m);
                     },
                   ),
                 const Divider(height: 1, color: Color(0xFF2A333B)),

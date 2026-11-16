@@ -47,7 +47,7 @@ void main() {
 
     final Finder qr = find.byIcon(Icons.qr_code_scanner);
     final Finder devices = find.byIcon(Icons.devices);
-    final Finder bt = find.byIcon(Icons.bluetooth);
+    final Finder bt = find.byIcon(Icons.cast_connected);
     expect(qr, findsOneWidget);
     expect(devices, findsOneWidget);
     expect(bt, findsOneWidget);

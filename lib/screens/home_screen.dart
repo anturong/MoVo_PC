@@ -705,12 +705,12 @@ class _HomeScreenState extends State<HomeScreen> {
           onPressed: _openMachineManager,
         ),
         const SizedBox(width: 8),
-        // 第三个图标原来是测 bug 用的小虫子（调试模式开关）。
-        // 按用户要求：改成蓝牙标志，作为软件 B 的入口，点开直接弹出触控板；
-        // 调试模式收进「设置 > 调试」用 Switch 开启，长按日志入口也放设置里。
+        // 入口语义从「蓝牙」升级为「连接主机」（2026-11-16 用户要求）：
+        // 蓝牙只是传输方式之一（另有 WSS 桥接），图标不能再暗示单一链路。
+        // 点开直接弹出触控板/键鼠面板；调试模式收在「设置 > 调试」。
         _appBarAction(
-          icon: Icons.bluetooth,
-          tooltip: '蓝牙键盘 / 弹出式触控板',
+          icon: Icons.cast_connected,
+          tooltip: '连接主机 / 手机当键盘手柄',
           onPressed: () => openBtKeyboard(context),
         ),
         const SizedBox(width: 8),
