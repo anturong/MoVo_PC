@@ -961,10 +961,12 @@ class _GamepadPanelState extends State<GamepadPanel> {
                               color: Colors.white.withValues(alpha: 0.9),
                             ),
                           )
-                        : SizedBox(
-                            width: 26 * k,
-                            height: 26 * k,
-                            child: CustomPaint(painter: _XGlyphPainter(k)),
+                        // Guide/Home 键用标准小房子图标（2026-11-16 用户要求，
+                        // 原来的 _XGlyphPainter ✕ 让人以为是关闭/取消）。
+                        : Icon(
+                            Icons.home_outlined,
+                            size: 24 * k,
+                            color: Colors.white.withValues(alpha: 0.9),
                           ),
                   ),
                 ),
