@@ -1,11 +1,16 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'flight_stick_panel.dart';
 import 'gamepad_panel.dart';
+import '../services/link_mode.dart';
+import '../widgets/tri_switch.dart';
 import 'hid_channel.dart';
 import 'hid_codes.dart';
 import 'hid_protocol.dart';
@@ -107,6 +112,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
 
   String _message = '';
+  /// 当前连接链路档位（1.30.0 计划 ③）：蓝牙 / 自动 / WSS。
+  LinkMode _link = LinkModeStore.I.value;
+
   List<Map<String, String>> _devices = <Map<String, String>>[];
   String _lastAddress = '';
   final TextEditingController _addrCtrl = TextEditingController();
@@ -254,7 +262,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   Color get _accent => _theme.accent;
   Color get _ink => _theme.ink;
   Color get _ok => _theme.ok;
-  Color get _warn => _theme.warn;
   Color get _ledOn => _theme.ledOn;
   Color get _capShadow => _theme.capShadow;
   Color get _capShadowSoft => _theme.capShadowSoft;
@@ -269,6 +276,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _themeCtl.load();
     // 顶栏那几颗手柄设置项读的是同一份 controller，状态一变要跟着重建。
     _pad.addListener(_onPadChanged);
+    // 链路档位（蓝牙/自动/WSS）全局单一来源：设置页或弹卡切档都通知到这里，
+    // 顶栏主机位图标与文案跟着变。
+    LinkModeStore.I.addListener(_onLinkChanged);
+    _link = LinkModeStore.I.value;
+    LinkModeStore.ensureLoaded();
     _padOpen = widget.initialPadOpen;
     // 入口类别卡片选定的模式直接落位（1.30.0-①）： initState 里 setState
     // 是合法的——只标脏本 State，_applyMode 会同步绑定 TV/PC 键盘布局。
@@ -398,6 +410,24 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       }
     }
     await _loadDevices();
+    // 直进模式（1.30.0 计划 ①）：入口不再经过选主机页，这里后台自动连
+    // 上次用过的宿主。连不上就静默留着「未连接设备」，用户点主机位换设备。
+    await _autoConnectOnce();
+  }
+
+  /// 自动连上次主机（只跑一次，进页面时）。WSS 档等桥接链路，不主动连蓝牙。
+  Future<void> _autoConnectOnce() async {
+    if (widget.alreadyStarted) return;
+    if (_currentAddress.isNotEmpty) return;
+    if (_link == LinkMode.wss && PadBridge.I.connected) return;
+    final String addr = _lastAddress;
+    if (addr.isEmpty) return;
+    try {
+      final bool ok = await _hid.reconnect(addr);
+      if (!ok && mounted) {
+        setState(() => _message = '自动连接失败，点主机位选择设备');
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadDevices() async {
@@ -556,6 +586,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     });
   }
 
+  void _onLinkChanged() {
+    if (!mounted) return;
+    setState(() => _link = LinkModeStore.I.value);
+  }
+
   void _onPadChanged() {
     if (mounted) setState(() {});
   }
@@ -571,6 +606,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _hid.stop();
     _themeCtl.removeListener(_onThemeChanged);
     _pad.removeListener(_onPadChanged);
+    LinkModeStore.I.removeListener(_onLinkChanged);
     _pad.dispose();
     _addrCtrl.dispose();
     _reportUiTimer?.cancel();
@@ -853,13 +889,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         ],
         _chip(
           s,
+          // 图标跟链路走（1.30.0 计划 ③/⑦）：蓝牙档 = 蓝牙图标、
+          // WSS 档 = 网桥图标、自动档 = 双链路图标；单链路面板永远是那一种。
+          // 2026-11-16 用户反馈：图标+文字已够，前置小圆点去掉。
+          icon: _linkIconForPanel(),
           label: device.isEmpty ? '未连接设备' : device,
-          dot: connected ? _ok : _warn,
-          // 2026-11-16 用户要求：点主机位=直接刷新重连；配对面板挪到长按。
-          onTap: () {
-            _reconnect();
-            PadBridge.I.onReconnectRequest?.call();
-          },
+          tintOverride: connected ? _ok : null,
+          // 点主机位 = 就地弹小卡排（2026-11-16 用户要求：不跳整页列表）。
+          // 双链路面板弹带三档滑块的混列；单链路面板只列该链路设备。
+          onTap: _onHostChipTap,
+          // 长按 = 完整「连接主机」页（手动 MAC / 全量列表）。
           onLongPress: _showPairing,
         ),
         // 命中机型适配档案时显示档案名（没有则不显示）。
@@ -978,14 +1017,20 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 手柄设置抽屉：把原先挤在顶栏的 Mode / 皮肤 / 兼容 / 按键音 / 震动收进来。
   /// 顶栏由此瘦身（2026-11-16 用户要求：这些全收在一起）。
   void _showGamepadSettings() {
-    showModalBottomSheet<void>(
+    // 2026-11-16 用户要求：设置面板要**全屏**（半屏抽屉不算）。
+    // 用全屏 dialog 承载同一份内容：内容、_drawerSetState 实时刷新都不变，
+    // 只是呈现从底部半屏改为铺满整屏。
+    showGeneralDialog<void>(
       context: context,
-      backgroundColor: const Color(0xFF1E242B),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (BuildContext ctx) {
-        return StatefulBuilder(
+      barrierDismissible: true,
+      barrierLabel: '设置',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 160),
+      pageBuilder: (BuildContext ctx, Animation<double> a1,
+          Animation<double> a2) {
+        return Material(
+          color: const Color(0xFF1E242B),
+          child: StatefulBuilder(
           builder: (BuildContext ctx, StateSetter setSheet) {
             _drawerSetState = setSheet;
             Widget row(String title, String value, VoidCallback onTap) {
@@ -1011,7 +1056,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             }
 
             return SafeArea(
-              child: Column(
+              // 内容可滚动（2026-11-16：加链路三档后「布局复位」行会被挤出屏）。
+              child: SingleChildScrollView(
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   Padding(
@@ -1045,6 +1092,30 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     _persistDpadMode(next);
                   }),
                   row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
+                  // 链路三档（1.30.0 计划 ③）：与设置页/主机位弹卡同一份状态。
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '连接链路',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      '蓝牙=直连 · 自动=优先WSS · WSS=桥接',
+                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TriSwitch(
+                      labels: const <String>['蓝牙', '自动', 'WSS'],
+                      index: _link.index,
+                      onIndexChanged: (int i) async {
+                        final LinkMode next = LinkMode.values[i];
+                        await LinkModeStore.setMode(next);
+                        if (mounted) setState(() => _link = next);
+                      },
+                    ),
+                  ),
                   // 手柄形态预设（1.30.0-③）：只换键位映射与轴分配，
                   // Report 4 结构不变。桥接模式下 PC 端按形态路由轴位。
                   ListTile(
@@ -1063,6 +1134,29 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       style: TextStyle(color: _accent, fontSize: 13),
                     ),
                     onTap: () => _pad.setForm(_pad.form.next),
+                  ),
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '连接链路',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    subtitle: const Text(
+                      '蓝牙=直连 · 自动=优先WSS · WSS=桥接',
+                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: TriSwitch(
+                      labels: const <String>['蓝牙', '自动', 'WSS'],
+                      index: _link.index,
+                      onIndexChanged: (int i) async {
+                        final LinkMode next = LinkMode.values[i];
+                        await LinkModeStore.setMode(next);
+                        if (mounted) setState(() => _link = next);
+                      },
+                    ),
                   ),
                   ListTile(
                     dense: true,
@@ -1113,8 +1207,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   const SizedBox(height: 8),
                 ],
               ),
+              ),
             );
           },
+        ),
         );
       },
     );
@@ -1152,14 +1248,20 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 键盘设置抽屉（TV/PC 键盘同款，2026-11-16 用户要求）：
   /// 主机兼容 / 蓝牙机型适配 / 按键音 / 音量——照手柄 ⚙ 抽屉的收纳方式。
   void _showKeyboardSettings() {
-    showModalBottomSheet<void>(
+    // 2026-11-16 用户要求：设置面板要**全屏**（半屏抽屉不算）。
+    // 用全屏 dialog 承载同一份内容：内容、_drawerSetState 实时刷新都不变，
+    // 只是呈现从底部半屏改为铺满整屏。
+    showGeneralDialog<void>(
       context: context,
-      backgroundColor: const Color(0xFF1E242B),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (BuildContext ctx) {
-        return StatefulBuilder(
+      barrierDismissible: true,
+      barrierLabel: '设置',
+      barrierColor: Colors.black54,
+      transitionDuration: const Duration(milliseconds: 160),
+      pageBuilder: (BuildContext ctx, Animation<double> a1,
+          Animation<double> a2) {
+        return Material(
+          color: const Color(0xFF1E242B),
+          child: StatefulBuilder(
           builder: (BuildContext ctx, StateSetter setSheet) {
             _drawerSetState = setSheet;
             Widget row(String title, String value, VoidCallback onTap) {
@@ -1185,7 +1287,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             }
 
             return SafeArea(
-              child: Column(
+              // 抽屉行数增长后小屏会纵向溢出 → 内容可滚动
+              // （2026-11-16 加机型适配导入行时踩到 7.8px overflow）。
+              child: SingleChildScrollView(
+                child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
                   Padding(
@@ -1237,13 +1342,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   ListTile(
                     dense: true,
                     title: const Text(
-                      '蓝牙机型适配（兼容面板）',
+                      '机型适配档案（导入 / 管理）',
                       style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    // 设置页的导入区整体搬到这里（2026-11-16 用户要求）：
+                    // 探针生成的 .md（华为/坚果同款三码合一）从这里导入。
+                    subtitle: const Text(
+                      '导入 .md 档案（YAML 头部 + 证据正文），连宿主按别名自动套用',
+                      style: TextStyle(
+                          color: Color(0xFF6F7A83), fontSize: 11),
                     ),
                     trailing: Icon(Icons.chevron_right,
                         size: 18, color: _accent),
                     onTap: () {
-                      _showHostOverrideSheet();
+                      Navigator.of(ctx).pop();
+                      _showProfileImportSheet();
                     },
                   ),
                   row(
@@ -1254,8 +1367,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   const SizedBox(height: 8),
                 ],
               ),
+              ),
             );
           },
+        ),
         );
       },
     );
@@ -2645,6 +2760,380 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   }
 
   // ---------------- 配对 / 调试 ----------------
+
+  // ---------------- 主机位：链路图标 + 就地小卡排（1.30.0 计划 ②③⑦） ----------------
+
+  /// 面板是否双链路（蓝牙 + WSS 都能走）。
+  /// 键盘 TV 面板 / 飞行摇杆 = 只有蓝牙（遥控/摇杆语义只在蓝牙 HID 上）；
+  /// PC 键盘 / 手柄 = 双链路（蓝牙直连或 WSS 桥接）。
+  bool get _dualLink =>
+      _mode == InputMode.pcKeyboard || _mode == InputMode.gamepad;
+
+  IconData _linkIconForPanel() {
+    if (!_dualLink) return Icons.bluetooth;
+    return switch (_link) {
+      LinkMode.bt => Icons.bluetooth,
+      LinkMode.auto => Icons.sync_alt,
+      LinkMode.wss => Icons.lan_outlined,
+    };
+  }
+
+  /// 主机位点击：一律就地弹小卡排（2026-11-16 用户要求——自动档的
+  /// 「零点击直连」在进页面时做，点主机位就是切档/换设备的入口）。
+  void _onHostChipTap() {
+    _showHostCards();
+  }
+
+  /// 一排横向小卡：蓝牙卡（已配对设备）/ WSS 卡（PC 桥接）/ 自动档混列。
+  void _showHostCards() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1B2229),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (BuildContext ctx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setSheet) {
+            final LinkMode mode = LinkModeStore.I.value;
+            final bool showBt = !_dualLink || mode != LinkMode.wss;
+            final bool showWss = _dualLink && mode != LinkMode.bt;
+            final List<Widget> cards = <Widget>[
+              if (showWss) _hostCardWss(ctx),
+              if (showBt) ..._devices.map((Map<String, String> d) => _hostCardBt(ctx, d)),
+            ];
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 12, 14, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Text(
+                          _dualLink ? '连接主机 · ${mode.label}' : '连接主机 · 蓝牙',
+                          style: const TextStyle(
+                            color: Color(0xFFE7EBEF),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            _showPairing();
+                          },
+                          child: const Text('完整列表',
+                              style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                    // 双链路面板：三档档位滑块（与设置页同一份状态）。
+                    if (_dualLink) ...<Widget>[
+                      TriSwitch(
+                        labels: const <String>['蓝牙', '自动', 'WSS'],
+                        index: mode.index,
+                        onIndexChanged: (int i) async {
+                          final LinkMode next = LinkMode.values[i];
+                          await LinkModeStore.setMode(next);
+                          setSheet(() {});
+                          if (mounted) setState(() => _link = next);
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    if (cards.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 22),
+                        child: Text(
+                          '没有可选的设备：先去系统蓝牙配对，或点右上「完整列表」。',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: Color(0xFF6F7A83), fontSize: 12),
+                        ),
+                      )
+                    else
+                      SizedBox(
+                        height: 92,
+                        child: ListView(
+                          scrollDirection: Axis.horizontal,
+                          children: cards,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 蓝牙设备小卡：名字 + 地址；上次用过的高亮。
+  Widget _hostCardBt(BuildContext sheetCtx, Map<String, String> d) {
+    final String addr = d['address'] ?? '';
+    final String name = d['name'] ?? '未知设备';
+    final bool last = addr.isNotEmpty &&
+        addr.toUpperCase() == _lastAddress.toUpperCase();
+    return _smallHostCard(
+      sheetCtx,
+      icon: Icons.bluetooth,
+      title: name,
+      subtitle: last ? '上次使用' : addr,
+      highlight: last,
+      onTap: () {
+        Navigator.of(sheetCtx).pop();
+        if (addr.isEmpty) return;
+        _connectCardHost(addr, name);
+      },
+    );
+  }
+
+  /// WSS / PC 桥接小卡：显示 PC 链路在线态，点它触发桥接重连。
+  Widget _hostCardWss(BuildContext sheetCtx) {
+    final bool online = PadBridge.I.connected;
+    return _smallHostCard(
+      sheetCtx,
+      icon: Icons.lan_outlined,
+      title: 'MoVo PC',
+      subtitle: online ? '桥接在线' : '未在线',
+      highlight: online,
+      onTap: () {
+        Navigator.of(sheetCtx).pop();
+        // 双链路一起刷：蓝牙 _reconnect + WSS 桥接重连（原主机位语义）。
+        _reconnect();
+        PadBridge.I.onReconnectRequest?.call();
+        if (!online) {
+          setState(() => _message = 'MoVo PC 未在线，已切回蓝牙连接');
+        }
+      },
+    );
+  }
+
+  /// 小卡点选后的蓝牙连接（与整页列表的 _enter 同语义，但不跳页）。
+  Future<void> _connectCardHost(String addr, String name) async {
+    setState(() => _message = '正在连接 $name…');
+    try {
+      final bool ok = await _hid.reconnect(addr);
+      if (!ok && mounted) {
+        setState(() => _message = '连不上 $name。可到电视蓝牙列表里点一下本设备。');
+      }
+    } catch (_) {}
+  }
+
+  Widget _smallHostCard(
+    BuildContext sheetCtx, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool highlight,
+    required VoidCallback onTap,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Material(
+        color: const Color(0xFF222B33),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: onTap,
+          child: Container(
+            width: 104,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: highlight ? _accent : Colors.transparent,
+                width: 0.8,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Icon(icon, size: 16, color: highlight ? _accent : const Color(0xFF6F7A83)),
+                const SizedBox(height: 4),
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Color(0xFFE7EBEF), fontSize: 12),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: highlight ? _accent : const Color(0xFF6F7A83),
+                    fontSize: 9,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ---------------- 机型适配档案：导入 / 管理（TV 抽屉入口，1.30.0 计划 ⑤） ----------------
+
+  /// 档案导入/管理面板：从设置页搬来的能力（选 .md → 解析入库 → 自动套用），
+  /// 外加已加载档案清单与「立即套用到当前宿主」。
+  void _showProfileImportSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1B2229),
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+      ),
+      builder: (BuildContext ctx) {
+        return StatefulBuilder(
+          builder: (BuildContext ctx, StateSetter setSheet) {
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  child: FutureBuilder<List<DeviceProfile>>(
+                    future: _profileStore.loadAll(),
+                    builder: (BuildContext c,
+                        AsyncSnapshot<List<DeviceProfile>> snap) {
+                      final List<DeviceProfile> all =
+                          snap.data ?? const <DeviceProfile>[];
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            children: <Widget>[
+                              Text(
+                                '机型适配档案 · ${all.length} 份',
+                                style: const TextStyle(
+                                  color: Color(0xFFE7EBEF),
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const Spacer(),
+                              IconButton(
+                                icon: const Icon(Icons.close,
+                                    size: 18, color: Color(0xFF9AA4AD)),
+                                onPressed: () => Navigator.of(ctx).pop(),
+                              ),
+                            ],
+                          ),
+                          const Text(
+                            '选择探针生成的 .md 档案（YAML 头部 + 证据正文，'
+                            '含键鼠/遥控三套码表）。同品牌+型号覆盖旧档；'
+                            '连接宿主时按蓝牙名/型号别名自动套用。',
+                            style: TextStyle(
+                                color: Color(0xFF6F7A83), fontSize: 11),
+                          ),
+                          const SizedBox(height: 8),
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF2E3B47),
+                              foregroundColor: _accent,
+                            ),
+                            onPressed: () async {
+                              await _importProfileFile();
+                              setSheet(() {});
+                            },
+                            icon: const Icon(Icons.file_open, size: 16),
+                            label: const Text('导入 .md 档案'),
+                          ),
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: all.isEmpty
+                                ? const Center(
+                                    child: Text('还没有加载任何档案',
+                                        style: TextStyle(
+                                            color: Color(0xFF6F7A83),
+                                            fontSize: 12)),
+                                  )
+                                : ListView.separated(
+                                    itemCount: all.length,
+                                    separatorBuilder: (_, __) =>
+                                        const Divider(height: 1, color: Color(0xFF242E37)),
+                                    itemBuilder: (BuildContext c, int i) {
+                                      final DeviceProfile p = all[i];
+                                      return ListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        title: Text(p.displayName,
+                                            style: const TextStyle(
+                                                color: Color(0xFFE7EBEF),
+                                                fontSize: 13)),
+                                        subtitle: Text(
+                                          '${p.os.isEmpty ? '未知系统' : p.os}'
+                                          '${p.modelAliases.isEmpty ? '' : ' · 别名 ${p.modelAliases.join(' / ')}'}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              color: Color(0xFF6F7A83),
+                                              fontSize: 10),
+                                        ),
+                                        trailing: TextButton(
+                                          onPressed: () {
+                                            Navigator.of(ctx).pop();
+                                            _applyProfileToCurrent(p);
+                                          },
+                                          child: const Text('套用',
+                                              style: TextStyle(fontSize: 11)),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  /// 选文件导入（file_picker），成功后就地刷新清单。
+  Future<void> _importProfileFile() async {
+    try {
+      final FilePickerResult? result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: <String>['md', 'markdown'],
+      );
+      final String? path = result?.files.single.path;
+      if (path == null) return;
+      final String content = await File(path).readAsString();
+      final DeviceProfile p = await _profileStore.importFromText(content);
+      if (!mounted) return;
+      setState(() => _toast('已导入机型档案：${p.displayName}'));
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _toast('导入失败：$e'));
+    }
+  }
+
+  /// 手动套用某份档案到当前宿主（弹层里点「套用」）。
+  void _applyProfileToCurrent(DeviceProfile p) {
+    setState(() {
+      _profile = p;
+      _applyQuirks(p);
+      if (p.keyboard.navScheme == 'remote' && _layout.id == 'pc75') {
+        _layout = kLayoutFull;
+      }
+    });
+    _toast('已套用机型档案：${p.displayName}');
+  }
 
   void _showPairing() {
     if (_addrCtrl.text.isEmpty && _lastAddress.isNotEmpty) {

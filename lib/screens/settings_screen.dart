@@ -1,16 +1,16 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../bt/hid_channel.dart';
 import '../bt/keyboard_theme.dart';
-import '../services/device_profile.dart';
 import '../services/orientation.dart';
+import '../services/link_mode.dart';
 import '../services/settings.dart';
 import '../version.dart';
 import '../widgets/lcd_panel.dart';
 import '../widgets/theme_picker.dart';
+import '../widgets/tri_switch.dart';
 import 'debug_screen.dart';
 
 /// 设置页：点阵样式调参 + 自动发送延时。
@@ -29,11 +29,9 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late LcdSettings _s;
   final _storage = SettingsStorage();
-  final _profileStore = DeviceProfileStore();
 
   /// 键盘屏顶栏与这里共用同一个主题控制器：任一侧改主题，另一侧即时刷新。
   final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
-  int _profileCount = 0;
 
   /// 键盘常驻开关（原生默认开）：开=覆盖安装/开机后自动恢复蓝牙键盘。
   bool _keepAlive = true;
@@ -46,7 +44,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // 设置页是竖屏页面（列表 + 滑块），锁竖屏与首页一致。
     lockPortraitOnly();
     _s = widget.initial;
-    _loadProfileCount();
     _loadKeepAlive();
     // 读回磁盘上的选中主题（键盘屏可能还没被创建过）。
     _themeCtl.load();
@@ -68,49 +65,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // 退出时仍锁竖屏：下面那层是首页，不能因为这里放开方向而跟着横过来。
     lockPortraitOnly();
     super.dispose();
-  }
-
-  Future<void> _loadProfileCount() async {
-    try {
-      final List<DeviceProfile> all = await _profileStore.loadAll();
-      if (mounted) setState(() => _profileCount = all.length);
-    } catch (_) {}
-  }
-
-  /// 导入机型适配档案（profiles/*.md：YAML front-matter + 证据正文）。
-  /// 同品牌+型号覆盖旧档；文件选择走 file_picker（系统文件选择器）。
-  Future<void> _importProfile() async {
-    try {
-      final FilePickerResult? result = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: <String>['md', 'markdown'],
-      );
-      final String? path = result?.files.single.path;
-      if (path == null) return;
-      final String content = await File(path).readAsString();
-      final DeviceProfile profile = await _profileStore.importFromText(content);
-      await _loadProfileCount();
-      if (mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('已导入机型档案：${profile.displayName}'),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('导入失败：$e'),
-            backgroundColor: const Color(0xFF8B3A2F),
-            duration: const Duration(seconds: 3),
-          ),
-        );
-      }
-    }
   }
 
   void _update(LcdSettings s) {
@@ -203,36 +157,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
-          _sectionTitle('手柄桥接'),
-          SwitchListTile(
-            value: _s.padBridge,
-            onChanged: (v) => _update(_s.copyWith(padBridge: v)),
-            activeColor: const Color(0xFF4ECCA3),
-            contentPadding: EdgeInsets.zero,
-            title: const Text('手柄走 PC 桥接（Xbox 360）',
-                style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: const Text(
-                '开启后手柄页报文经电脑的 ViGEm 虚拟 Xbox 360 手柄注入，'
-                'XInput-only 游戏可识别（需电脑已装 ViGEmBus 驱动且 PC 端在线）',
-                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
-          ),
-
-          // ── 蓝牙机型适配（开源社区共建档案）──
-          _sectionTitle('蓝牙机型适配'),
+          // ── 连接链路（1.30.0 计划 ④：取代原「手柄桥接」开关）──
+          // 三档 = 蓝牙 / 自动 / WSS；桥接开启与否由档位推导，不再单独占一个开关。
+          _sectionTitle('连接链路'),
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading:
-                const Icon(Icons.fact_check, color: Colors.white54),
-            title: const Text('导入机型适配',
+            leading: const Icon(Icons.alt_route, color: Colors.white54),
+            title: const Text('链路档位',
                 style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: Text(
-              '选择 .md 适配档案（头部 YAML 字段 + 证据正文）；'
-              '连接宿主时按蓝牙名别名自动套用 quirks。'
-              '已加载 $_profileCount 份机型档案（内置 + 自定义导入）',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF757575)),
-            ),
-            onTap: _importProfile,
+            subtitle: const Text(
+                '蓝牙=只走蓝牙直连；自动=WSS 在线优先桥接、否则蓝牙自动连；'
+                'WSS=只走 PC 桥接（虚拟 X360，需 ViGEmBus）。'
+                '各面板主机位点开也能就地切档',
+                style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ValueListenableBuilder<LinkMode>(
+              valueListenable: LinkModeStore.I,
+              builder: (BuildContext ctx, LinkMode m, Widget? _) => TriSwitch(
+                labels: const <String>['蓝牙', '自动', 'WSS'],
+                index: m.index,
+                height: 36,
+                onIndexChanged: (int i) => LinkModeStore.setMode(LinkMode.values[i]),
+              ),
+            ),
+          ),
+
 
           // ── 键盘常驻（覆盖安装 / 开机后自动恢复，原生默认开）──
           _sectionTitle('键盘常驻'),
