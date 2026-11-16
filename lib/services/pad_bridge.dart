@@ -20,7 +20,12 @@ class PadBridge {
   WebSocketChannel? _channel;
 
   /// HomeScreen 在连接建立/断开时更新；连接断开时桥接自然失效。
-  void attach(WebSocketChannel? channel) => _channel = channel;
+  /// 调试日志：连接生命周期（enable/attach/detach）全量进 logcat（Flutter 标签）。
+  void attach(WebSocketChannel? channel) {
+    _channel = channel;
+    debugPrint('[PadBridge] attach => ${channel == null ? "DETACHED" : "ATTACHED"}'
+        ' enabled=$enabled ready=$_ready');
+  }
 
   /// WSS 通道是否在线（顶栏「连接方式」指示用）。
   bool get connected => _channel != null;
@@ -30,7 +35,10 @@ class PadBridge {
   /// 手柄面板 Report 4（14 字节）出口。
   /// 未启用/未连接时静默丢弃（返回 false，调用方自行走蓝牙原生路径）。
   bool sendReport4(List<int> bytes) {
-    if (!_ready) return false;
+    if (!_ready) {
+      debugPrint('[PadBridge] send skip: enabled=$enabled channel=${_channel != null}');
+      return false;
+    }
     try {
       _channel!.sink.add(_encode(bytes));
       return true;
