@@ -1,9 +1,9 @@
 class AppVersion {
   /// 版本号跟 pubspec.yaml 的 `version:` 对齐，发版时两处一起改。
   /// 契约由 test/version_contract_test.dart 守护：只改一边测试立刻红。
-  static const String version = '1.29.8+2051';
+  static const String version = '1.29.9+2052';
   static const String shortVersion = '1.29';
   static const String buildName = '';
-  static const String revision = 'r8';
+  static const String revision = 'r9';
   static const String display = '1.29.8';
 }

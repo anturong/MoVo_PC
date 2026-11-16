@@ -3,7 +3,10 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
+import '../services/pad_bridge.dart';
+import 'gamepad_form.dart';
 import 'hid_codes.dart';
 import 'hid_protocol.dart';
 
@@ -170,6 +173,39 @@ class GamepadController extends ChangeNotifier {
   bool _vibOn = true;
   final Map<String, Map<String, _Xf>> _layouts = <String, Map<String, _Xf>>{};
 
+  /// 手柄形态预设（1.30.0-③）：游戏手柄 / 飞行手柄。
+  /// 只换键位映射与轴分配（见 [GamepadForm]），Report 4 结构不变。
+  GamepadForm _form = GamepadForm.gamepad;
+
+  GamepadController() {
+    _loadForm();
+  }
+
+  GamepadForm get form => _form;
+
+  Future<void> _loadForm() async {
+    try {
+      final SharedPreferences sp = await SharedPreferences.getInstance();
+      final String v = sp.getString('gamepad_form') ?? '';
+      if (v == 'flight') _form = GamepadForm.flight;
+    } catch (_) {}
+    // 形态同步进桥接单例：pad_state 报文带 form 字段，PC 端按形态路由轴位。
+    PadBridge.I.form = _form == GamepadForm.flight ? 'flight' : 'gamepad';
+    notifyListeners();
+  }
+
+  Future<void> setForm(GamepadForm f) async {
+    if (f == _form) return;
+    _form = f;
+    PadBridge.I.form = f == GamepadForm.flight ? 'flight' : 'gamepad';
+    try {
+      final SharedPreferences sp = await SharedPreferences.getInstance();
+      await sp.setString(
+          'gamepad_form', f == GamepadForm.flight ? 'flight' : 'gamepad');
+    } catch (_) {}
+    notifyListeners();
+  }
+
   _Console get _cfg => _consoles[_consoleIndex];
   String get consoleName => _cfg.name;
   bool get edit => _editOn;
@@ -300,6 +336,10 @@ class _GamepadPanelState extends State<GamepadPanel> {
   void _sendState() {
     final void Function(int, List<int>)? cb = widget.onSend;
     if (cb == null) return;
+    // 飞行手柄形态（1.30.0-③）：LX=副翼 / LY=俯仰 / RX=方向舵不变；
+    // 右摇杆 Y 变油门——轴槽 3 照发（旧 PC 端当右摇杆 Y）、轴槽 4 由
+    // throttle 参数写 Z/Rz（新 PC 端映射右扳机）。Report 4 结构不变。
+    final bool flight = _c.form == GamepadForm.flight;
     cb(
       kReportGamepad,
       gamepadReport(
@@ -310,6 +350,7 @@ class _GamepadPanelState extends State<GamepadPanel> {
         rightX: _rxN,
         rightY: _ryN,
         dpadMode: widget.dpadMode.index,
+        throttle: flight ? (_ryN + 1) / 2 : null,
       ),
     );
   }

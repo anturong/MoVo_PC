@@ -33,10 +33,15 @@ class BtKeyboardScreen extends StatefulWidget {
   /// 主机选择页已经做过 start + connect，这里不要重复注册（会掉线）。
   final bool alreadyStarted;
 
+  /// 入口类别卡片选定的初始模式（1.30.0-①）：TV / PC / 手柄 / 摇杆。
+  /// null = 默认 TV 键盘（老路径不变）。
+  final InputMode? initialMode;
+
   const BtKeyboardScreen({
     super.key,
     this.initialPadOpen = false,
     this.alreadyStarted = false,
+    this.initialMode,
   });
 
   @override
@@ -265,6 +270,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     // 顶栏那几颗手柄设置项读的是同一份 controller，状态一变要跟着重建。
     _pad.addListener(_onPadChanged);
     _padOpen = widget.initialPadOpen;
+    // 入口类别卡片选定的模式直接落位（1.30.0-①）： initState 里 setState
+    // 是合法的——只标脏本 State，_applyMode 会同步绑定 TV/PC 键盘布局。
+    if (widget.initialMode != null && widget.initialMode != _mode) {
+      _applyMode(widget.initialMode!);
+    }
     // 沉浸式全屏：横屏遥控面板是「一直按着拖」的界面，系统手势条必须收起来。
     // 否则从屏幕下缘起手的竖向拖动会被系统抢走（上滑 = 回桌面 / 上滑停 = 最近任务），
     // 表现就是「油门一推就切出 app」。immersiveSticky 下首次上滑只唤出临时系统栏，不会退出。
@@ -1035,6 +1045,25 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     _persistDpadMode(next);
                   }),
                   row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
+                  // 手柄形态预设（1.30.0-③）：只换键位映射与轴分配，
+                  // Report 4 结构不变。桥接模式下 PC 端按形态路由轴位。
+                  ListTile(
+                    dense: true,
+                    title: const Text(
+                      '手柄形态',
+                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      _pad.form.desc,
+                      style: const TextStyle(
+                          color: Color(0xFF6F7A83), fontSize: 11),
+                    ),
+                    trailing: Text(
+                      _pad.form.label,
+                      style: TextStyle(color: _accent, fontSize: 13),
+                    ),
+                    onTap: () => _pad.setForm(_pad.form.next),
+                  ),
                   ListTile(
                     dense: true,
                     title: const Text(

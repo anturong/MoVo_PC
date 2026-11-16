@@ -12,6 +12,7 @@ import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../bt/bt_mode.dart';
+import '../bt/input_mode.dart';
 import '../ime/ime_policy.dart';
 import '../models/machine.dart';
 import '../services/app_log.dart';
@@ -734,11 +735,12 @@ class _HomeScreenState extends State<HomeScreen> {
         const SizedBox(width: 8),
         // 入口语义从「蓝牙」升级为「连接主机」（2026-11-16 用户要求）：
         // 蓝牙只是传输方式之一（另有 WSS 桥接），图标不能再暗示单一链路。
-        // 点开直接弹出触控板/键鼠面板；调试模式收在「设置 > 调试」。
+        // 点开先弹「连接什么」类别卡片（1.30.0-①：TV / PC / 手柄 / 飞行手柄），
+        // 选完带着模式进选主机页；调试模式收在「设置 > 调试」。
         _appBarAction(
           icon: Icons.cast_connected,
           tooltip: '连接主机 / 手机当键盘手柄',
-          onPressed: () => openBtKeyboard(context),
+          onPressed: () => _openHostCategorySheet(context),
         ),
         const SizedBox(width: 8),
       ],
@@ -768,6 +770,101 @@ class _HomeScreenState extends State<HomeScreen> {
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         onPressed: onPressed,
+      ),
+    );
+  }
+
+  /// 入口类别卡片（1.30.0-①）：点「连接主机」先问「连什么」，选完带着
+  /// 初始模式进选主机页 → 键盘页直接落位该模式，不用进面板后再切。
+  /// 卡片 = InputMode 四模式（产品脑图定的类别：TV / PC / 手柄 / 飞行手柄）。
+  void _openHostCategorySheet(BuildContext context) {
+    final List<(InputMode, IconData, String)> categories = [
+      (
+        InputMode.tvKeyboard,
+        Icons.keyboard_outlined,
+        '电视 / 投影遥控键位，方向 + 确认 + 返回',
+      ),
+      (
+        InputMode.pcKeyboard,
+        Icons.computer_outlined,
+        'PC 自定义键位，真 F 行 + 导航列 + Win',
+      ),
+      (
+        InputMode.gamepad,
+        Icons.sports_esports_outlined,
+        'Xbox 布局；PC 在线走 WSS 桥接（虚拟 X360）',
+      ),
+      (
+        InputMode.flightStick,
+        Icons.flight_outlined,
+        '摇杆轴 + HAT，飞行游戏键位',
+      ),
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1B2229),
+      builder: (BuildContext ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Padding(
+                padding: EdgeInsets.only(left: 4, bottom: 10),
+                child: Text(
+                  '连接主机',
+                  style: TextStyle(
+                    color: Color(0xFF4ECCA3),
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              for (final (InputMode mode, IconData icon, String desc)
+                  in categories)
+                ListTile(
+                  dense: true,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: Container(
+                    width: 38,
+                    height: 38,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF24313D),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(icon, size: 20, color: const Color(0xFF4ECCA3)),
+                  ),
+                  title: Text(
+                    mode.chipLabel,
+                    style: const TextStyle(
+                      color: Color(0xFFE7EBEF),
+                      fontSize: 15,
+                    ),
+                  ),
+                  subtitle: Text(
+                    desc,
+                    style: const TextStyle(
+                      color: Color(0xFF6F7A83),
+                      fontSize: 12,
+                    ),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    size: 18,
+                    color: Color(0xFF4ECCA3),
+                  ),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    openBtKeyboard(context, initialMode: mode);
+                  },
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -460,7 +460,11 @@ class TextServer:
             # 异常 → aiohttp 关连接 → 手机秒级重连 → 再发 → 再炸）。异常进日志，
             # 连接保持，桥接侧下次报文自愈。
             try:
-                ok = loop.run_in_executor(None, virtual_pad.backend.update, b)
+                # form：手柄形态（1.30.0-③）。旧手机端没有该字段 → gamepad，
+                # 行为与旧版完全一致；flight = 飞行手柄预设（油门走第 5 轴槽）。
+                ok = loop.run_in_executor(
+                    None, virtual_pad.backend.update, b,
+                    str(data.get("form") or "gamepad"))
                 await ok
             except Exception as e:
                 self._log(f"❌ pad_state 处理异常: {type(e).__name__}: {e}")

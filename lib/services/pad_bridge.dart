@@ -35,6 +35,11 @@ class PadBridge {
   VoidCallback? onReconnectRequest;
 
 
+  /// 当前手柄形态（1.30.0-③）：'gamepad' / 'flight'。随 pad_state 一起
+  /// 发给 PC——PC 端识别 flight 后把第 5 轴槽映射右扳机、右摇杆 Y 归零。
+  /// GamepadController 载入/切换形态时同步到这里。
+  String form = 'gamepad';
+
   bool get _ready => enabled && _channel != null;
 
   /// 手柄面板 Report 4（14 字节）出口。
@@ -54,5 +59,5 @@ class PadBridge {
   }
 
   String _encode(List<int> bytes) =>
-      '{"type":"pad_state","b":[${bytes.join(',')}]}';
+      '{"type":"pad_state","b":[${bytes.join(',')}],"form":"$form"}';
 }

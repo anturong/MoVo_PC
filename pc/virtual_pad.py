@@ -125,12 +125,17 @@ class VirtualPadBackend:
 
     # ---- 数据入口 -------------------------------------------------------
 
-    def update(self, bytes_list) -> bool:
-        """收一帧 Report 4（14 字节 list[int]）。非阻塞，只换最新帧。"""
+    def update(self, bytes_list, form="gamepad") -> bool:
+        """收一帧 Report 4（14 字节 list[int]）+ 手柄形态。非阻塞，只换最新帧。
+
+        form：'gamepad' = 标准 XInput 键位（默认，旧手机端没有该字段）；
+              'flight' = 飞行手柄预设——第 5 轴槽（axes[4]）是油门，
+              映射到右扳机；右摇杆 Y 位（axes[3]）归零。
+        """
         if not self.available or not bytes_list or len(bytes_list) != 14:
             return False
         with self._lock:
-            self._latest = list(bytes_list)
+            self._latest = (list(bytes_list), form)
         return True
 
     # ---- 后台消费 -------------------------------------------------------
@@ -144,12 +149,16 @@ class VirtualPadBackend:
                 self._latest = None
             if frame is not None:
                 try:
-                    self._apply(frame)
+                    if isinstance(frame, tuple):
+                        b, form = frame
+                    else:  # 兼容：旧调用方只喂字节
+                        b, form = frame, "gamepad"
+                    self._apply(b, form)
                 except Exception as e:
                     log.warning("virtual_pad apply 失败: %s", e)
             time.sleep(interval)
 
-    def _apply(self, b):
+    def _apply(self, b, form="gamepad"):
         g = self._gamepad
         if g is None:
             return
@@ -194,13 +203,23 @@ class VirtualPadBackend:
         lx = axis_dead(axes[0])
         ly = -axis_dead(axes[1])
         rx = axis_dead(axes[2])
-        ry = -axis_dead(axes[3])
+        flight = (form == "flight")
+        # 飞行手柄形态：右摇杆 Y 位归零（该位置已被油门语义接管）；
+        # 油门取第 5 轴槽（axes[4]，-1..1 → 0..255 右扳机）。
+        ry = 0.0 if flight else -axis_dead(axes[3])
         g.left_joystick_float(lx, ly)
         g.right_joystick_float(rx, ry)
 
-        # ---- 扳机（Report4 里 LT/RT 是按钮 bit6/7，数字量 → 满行程）----
-        lt = TRIGGER_FULL if buttons & (1 << 6) else 0
-        rt = TRIGGER_FULL if buttons & (1 << 7) else 0
+        # ---- 扳机 ----
+        if flight:
+            # 飞行预设：右扳机 = 油门（模拟量，axes[4] -1..1 → 0..255）。
+            lt = TRIGGER_FULL if buttons & (1 << 6) else 0
+            rt = int(round((axis(axes[4]) + 1.0) / 2.0 * 255))
+            rt = max(0, min(255, rt))
+        else:
+            # 标准形态：Report4 里 LT/RT 是按钮 bit6/7，数字量 → 满行程。
+            lt = TRIGGER_FULL if buttons & (1 << 6) else 0
+            rt = TRIGGER_FULL if buttons & (1 << 7) else 0
         g.left_trigger(value=lt)
         g.right_trigger(value=rt)
 

@@ -5,6 +5,9 @@ import 'package:flutter/material.dart';
 import '../services/orientation.dart';
 import 'bt_keyboard_screen.dart';
 import 'hid_channel.dart';
+import 'host_type.dart';
+import 'input_mode.dart';
+import '../services/pad_bridge.dart';
 
 /// 进键盘之前的主机选择页。
 ///
@@ -12,7 +15,11 @@ import 'hid_channel.dart';
 /// 根本看不到列表；而且必须先注册 HID、进键盘、再去挑设备，顺序反了。
 /// 现在改成：先列已配对主机 → 选中并连上 → 再进键盘。
 class BtConnectScreen extends StatefulWidget {
-  const BtConnectScreen({super.key});
+  /// 入口类别卡片选定的模式（1.30.0-①）：连上主机后直接落到该模式，
+  /// 不再默认 TV 键盘。null = 沿用键盘页默认。
+  final InputMode? initialMode;
+
+  const BtConnectScreen({super.key, this.initialMode});
 
   @override
   State<BtConnectScreen> createState() => _BtConnectScreenState();
@@ -24,7 +31,10 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
 
   List<Map<String, String>> _devices = <Map<String, String>>[];
   List<String> _history = <String>[];
-  String _lastHost = '';
+
+  /// 每台宿主的类型（1.30.0-②）：手动记忆优先，否则名字启发式。
+  /// 键 = 大写地址。徽标与路由都读这张表。
+  final Map<String, HostType> _types = <String, HostType>{};  String _lastHost = '';
   String _busy = '';
   String _message = '';
   bool _loading = true;
@@ -131,6 +141,14 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
       if (mounted) setState(() => _message = '读不到配对列表: $e');
     }
     if (!mounted) return;
+    // 宿主类型表：手动记忆 > 名字启发式（1.30.0-②）。长按列表行可改。
+    final Map<String, HostType> types = <String, HostType>{};
+    for (final Map<String, String> dev in d) {
+      final String addr = (dev['address'] ?? '').toUpperCase();
+      final HostType? manual = await HostTypeStore.loadManual(addr);
+      types[addr] = manual ?? HostTypeStore.guess(dev['name'] ?? '');
+    }
+    if (!mounted) return;
     setState(() {
       // last_host 也当成历史第一条：老版本只存了单个地址、没有历史列表，
       // 升级后第一次打开也要让刚才用过的那台浮到最上面。
@@ -140,6 +158,9 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
       ];
       _devices = _sortByHistory(d, order);
       _history = order;
+      _types
+        ..clear()
+        ..addAll(types);
       _lastHost = order.isEmpty ? '' : order.first;
       if (_addrCtrl.text.isEmpty && _lastHost.isNotEmpty) _addrCtrl.text = _lastHost;
     });
@@ -173,7 +194,7 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
     return <Map<String, String>>[...hit, ...rest];
   }
 
-  Future<void> _enter(String address) async {
+  Future<void> _enter(String address, {InputMode? mode}) async {
     if (address.isEmpty || _busy.isNotEmpty) return;
     setState(() {
       _busy = address;
@@ -203,7 +224,11 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
     _replacingWithKeyboard = true;
     await Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
-        builder: (_) => const BtKeyboardScreen(alreadyStarted: true),
+        builder: (_) => BtKeyboardScreen(
+          alreadyStarted: true,
+          // PC 宿主默认 PC 键盘模式；类别卡片选过的模式优先（1.30.0-①②）。
+          initialMode: mode ?? widget.initialMode,
+        ),
       ),
     );
   }
@@ -375,12 +400,21 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
         // 当前已连接的宿主：高亮 + 「已连接」标签，用户一眼知道现在挂在哪台。
         final bool connected = _connectedAddr.isNotEmpty &&
             addr.toUpperCase() == _connectedAddr.toUpperCase();
+        // 宿主类型与路由徽标（1.30.0-②）：
+        //   电视·直连 / PC·桥接（WSS 在线）/ PC·蓝牙（WSS 离线回落）。
+        final HostType type = _types[addr.toUpperCase()] ??
+            HostTypeStore.guess(name);
+        final String route = type == HostType.pc
+            ? (PadBridge.I.connected ? '桥接' : '蓝牙')
+            : '直连';
         return Material(
           color: _panel,
           borderRadius: BorderRadius.circular(10),
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
-            onTap: () => _enter(addr),
+            onTap: () => _routeDevice(d),
+            // 长按 = 改宿主类型记忆（tv ⇄ pc ⇄ 自动）。
+            onLongPress: () => _toggleHostType(d),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               child: Row(
@@ -404,6 +438,19 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
                             style: const TextStyle(
                                 color: _dim, fontSize: 11)),
                       ],
+                    ),
+                  ),
+                  // 类型徽标常驻：📺 电视·直连 / 🖥 PC·桥接|蓝牙。
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: Text(
+                      '${type.badge} ${type.label}·$route',
+                      style: TextStyle(
+                        color: type == HostType.pc
+                            ? (PadBridge.I.connected ? _ok : _dim)
+                            : _dim,
+                        fontSize: 11,
+                      ),
                     ),
                   ),
                   if (connected)
@@ -439,6 +486,53 @@ class _BtConnectScreenState extends State<BtConnectScreen> {
         );
       },
     );
+  }
+
+  /// 宿主自动路由（1.30.0-②）：点条目后按类型走不同链路。
+  ///
+  ///   * TV / 模拟器：蓝牙直连（原路径不变）。
+  ///   * PC 且 WSS 在线：蓝牙照连（键盘/触控板走 HID），手柄走桥接
+  ///     ——桥接开关与 WSS 通道全局由 PadBridge 持有，这里不用动。
+  ///   * PC 且 WSS 离线：自动回落蓝牙 + 顶部中性提示「已切换为蓝牙连接」。
+  ///
+  /// 模式：PC 宿主默认 PC 键盘；类别卡片选过的模式优先。
+  void _routeDevice(Map<String, String> d) {
+    final String addr = d['address'] ?? '';
+    if (addr.isEmpty || _busy.isNotEmpty) return;
+    final String name = d['name'] ?? '';
+    final HostType type =
+        _types[addr.toUpperCase()] ?? HostTypeStore.guess(name);
+    if (type == HostType.pc && !PadBridge.I.connected) {
+      setState(() => _message = 'MoVo PC 未在线，已切换为蓝牙连接');
+    } else {
+      setState(() => _message = '');
+    }
+    final InputMode? mode = widget.initialMode ??
+        (type == HostType.pc ? InputMode.pcKeyboard : null);
+    _enter(addr, mode: mode);
+  }
+
+  /// 长按列表行：宿主类型三态循环 自动 → 电视 → PC → 自动。
+  /// 「自动」= 删手动记忆，重新走名字启发式。
+  Future<void> _toggleHostType(Map<String, String> d) async {
+    final String addr = d['address'] ?? '';
+    final String name = d['name'] ?? '未知设备';
+    if (addr.isEmpty) return;
+    final String key = addr.toUpperCase();
+    final HostType? manual = await HostTypeStore.loadManual(addr);
+    final List<HostType?> cycle = <HostType?>[null, HostType.tv, HostType.pc];
+    final HostType? next =
+        cycle[(cycle.indexWhere((HostType? t) => t == manual) + 1) % 3];
+    await HostTypeStore.saveManual(addr, next);
+    setState(() {
+      _types[key] = next ?? HostTypeStore.guess(name);
+      final String label = next == null
+          ? '自动'
+          : next == HostType.tv
+              ? '电视（手动）'
+              : 'PC（手动）';
+      _message = '$name：类型改为 $label';
+    });
   }
 
   Widget _manualRow() {

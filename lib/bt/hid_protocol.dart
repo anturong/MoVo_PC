@@ -128,6 +128,10 @@ List<int> gamepadReport({
   double rightX = 0,
   double rightY = 0,
   int dpadMode = kGamepadDpadModeNative,
+
+  /// 飞行手柄形态（1.30.0-③）：油门 0..1，写入轴槽 4（Z/Rz 位）。
+  /// null = 不占用（旧行为：android 模式下该槽镜像右摇杆 Y，否则 0）。
+  double? throttle,
 }) {
   final int buttonsWithoutDpad = buttonMask & ~_kDpadButtonMask;
   final int encoded;
@@ -157,7 +161,8 @@ List<int> gamepadReport({
     leftY,
     rightX,
     android ? rightX : rightY,
-    android ? rightY : 0,
+    // 飞行形态：油门占 Z/Rz 槽；否则维持旧行为（android 镜像右摇杆 Y）。
+    throttle != null ? throttle * 2 - 1 : (android ? rightY : 0),
   ];
   for (int i = 0; i < axes.length; i++) {
     final double v = axes[i].clamp(-1.0, 1.0).toDouble();
