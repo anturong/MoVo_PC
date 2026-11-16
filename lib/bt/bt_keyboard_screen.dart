@@ -112,6 +112,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
 
   String _message = '';
+  /// Win 键上一次单击时间（双击判定 ≤320ms：双击 = 一次性锁定组合）。
+  DateTime _lastWinTapAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   /// 当前面板的链路（2026-11-16 定稿：两档，按面板各存一份；
   /// TV/飞行是固定单链路，PC 默认蓝牙、手柄默认 WSS）。
   LinkKind _link = LinkKind.bt;
@@ -200,6 +203,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// N2：初值跟能力表走 —— 未知设备保守默认**不假设宿主有鼠标集合**，
   /// 默认方向键降级；档案匹配后在 [_applyQuirks] 里按 touchpad.pointer 修正
   /// （华为/坚果档案 pointer: true → 仍默认指针，已验证行为不变）。
+  /// 触控板模式：true = 鼠标指针，false = 方向键降级。
+  /// 2026-11-16 用户要求：**PC 面板默认指针模式**；TV 仍走保守默认
+  /// （有档案跟档案、无档案方向键降级）——见 initState / _applyMode。
   bool _padPointer = kCapDefault.mouseAxes;
 
   final Map<int, Offset> _padPointers = <int, Offset>{};
@@ -289,6 +295,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     if (widget.initialMode != null && widget.initialMode != _mode) {
       _applyMode(widget.initialMode!);
     }
+    // PC 面板触控板默认指针模式（TV 不动）。
+    if (_mode == InputMode.pcKeyboard) _padPointer = true;
     // 沉浸式全屏：横屏遥控面板是「一直按着拖」的界面，系统手势条必须收起来。
     // 否则从屏幕下缘起手的竖向拖动会被系统抢走（上滑 = 回桌面 / 上滑停 = 最近任务），
     // 表现就是「油门一推就切出 app」。immersiveSticky 下首次上滑只唤出临时系统栏，不会退出。
@@ -719,15 +727,41 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       return;
     }
     if (k.modifier != null) {
-      // 2026-11-16 修复「PC 的 Win 键无效」：以前单击只切粘滞状态、**一个报文都不发**，
-      // 单按 Win 在电脑上毫无反应。现在单击 = 真按一下该修饰键：
-      // 先发「只有修饰位」的报文（Win 下），30ms 后发全 0 抬起 → 电脑弹出开始菜单。
-      // 组合键（Ctrl+C）改用**长按**修饰键进入粘滞，见 [_toggleSticky]。
       final int m = k.modifier!;
-      _send(kReportKeyboard, keyboardReport(modifier: m));
-      Future<void>.delayed(const Duration(milliseconds: 30), () {
-        if (!mounted) return;
-        _send(kReportKeyboard, keyboardReport());
+      // 统一粘键语言（2026-11-16 用户定稿）：单击修饰键 = **锁定/解锁**，
+      // 键帽高亮表示锁定中——就是 TV 原本那套，PC 跟着走。
+      // 特例：Win（只有 PC 有）
+      //   单击 = 直接弹开始菜单（立刻发 Win 按下 + 30ms 后抬起）；
+      //   双击 = 一次性锁定（下一颗键带上 Win，用完自动解除）。
+      if (m == kModLWin && _mode == InputMode.pcKeyboard) {
+        final DateTime now = DateTime.now();
+        final bool dbl = now.difference(_lastWinTapAt).inMilliseconds < 320;
+        _lastWinTapAt = now;
+        if (dbl) {
+          setState(() {
+            _sticky.add(m);
+            _modifier |= m;
+          });
+          _toast('Win 已锁定：下一颗键带它');
+          return;
+        }
+        // 先当成单独按键：电脑立刻弹开始菜单（不牺牲手感）。
+        _send(kReportKeyboard, keyboardReport(modifier: m));
+        Future<void>.delayed(const Duration(milliseconds: 30), () {
+          if (!mounted) return;
+          _send(kReportKeyboard, keyboardReport());
+        });
+        return;
+      }
+      // 其它修饰键：点一下锁定、再点解锁。
+      setState(() {
+        if (_sticky.contains(m)) {
+          _sticky.remove(m);
+          _modifier &= ~m;
+        } else {
+          _sticky.add(m);
+          _modifier |= m;
+        }
       });
       return;
     }
@@ -743,22 +777,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           )
           : pressReport(a),
     );
-  }
-
-  /// 长按修饰键 = 粘滞（下一颗键带上它）：Win+C / Ctrl+C 这类组合键用。
-  void _toggleSticky(KeyDef k) {
-    final int? m = k.modifier;
-    if (m == null) return;
-    setState(() {
-      if (_sticky.contains(m)) {
-        _sticky.remove(m);
-        _modifier &= ~m;
-      } else {
-        _sticky.add(m);
-        _modifier |= m;
-      }
-    });
-    _toast(_sticky.contains(m) ? '已锁定 ${k.label}：下一颗键带它' : '已取消 ${k.label} 锁定');
   }
 
   void _onKeyUp(KeyDef k) {
@@ -926,8 +944,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           // 长按 = 完整「连接主机」页（手动 MAC / 全量列表）。
           onLongPress: _showPairing,
         ),
-        // 命中机型适配档案时显示档案名（没有则不显示）。
-        if (_profile != null)
+        // 机型适配入口（2026-11-16 用户要求：TV 顶栏三灯之后一颗按钮，
+        // 点开是卡片式面板）。命中档案时 chip 直接显示档案名，没命中显示
+        // 「机型适配」；点了能选自动 / 手动指定同品牌。
+        if (_mode == InputMode.tvKeyboard)
+          _chip(
+            s,
+            icon: Icons.fact_check,
+            label: _profile?.displayName ?? '机型适配',
+            tintOverride: _profile != null ? _accent : null,
+            onTap: _showProfileCards,
+          )
+        else if (_profile != null)
           _chip(s, icon: Icons.fact_check, label: _profile!.displayName),
         // CAPS/NUM/SCR 是键盘指示灯：只在 TV/PC 键盘面板显示
         // （2026-11-16 用户反馈：飞行手柄顶栏这排灯不知道是干什么的）。
@@ -1361,7 +1389,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                         size: 18, color: _accent),
                     onTap: () {
                       Navigator.of(ctx).pop();
-                      _showProfileImportSheet();
+                      _showProfileCards();
                     },
                   ),
                   row(
@@ -1667,7 +1695,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     setState(() {
       _mode = next;
       if (next == InputMode.tvKeyboard) _layout = kLayoutFull;
-      if (next == InputMode.pcKeyboard) _layout = kLayoutPc75;
+      if (next == InputMode.pcKeyboard) {
+        _layout = kLayoutPc75;
+        // PC 面板触控板默认指针（2026-11-16 用户要求；TV 不动）。
+        _padPointer = true;
+      }
     });
   }
 
@@ -2172,8 +2204,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       },
       onTapUp: (_) => _onKeyUp(k),
       onTapCancel: () => _onKeyUp(k),
-      // 长按修饰键 = 粘滞锁定（单击已经是「按一下」，组合键走这里）。
-      onLongPress: () => _toggleSticky(k),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 70),
         transform: Matrix4.translationValues(0, pressed ? 2.5 : 0, 0),
@@ -3026,9 +3056,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   // ---------------- 机型适配档案：导入 / 管理（TV 抽屉入口，1.30.0 计划 ⑤） ----------------
 
-  /// 档案导入/管理面板：从设置页搬来的能力（选 .md → 解析入库 → 自动套用），
-  /// 外加已加载档案清单与「立即套用到当前宿主」。
-  void _showProfileImportSheet() {
+  /// 机型适配面板（2026-11-16 用户定稿）：**卡片式**，不是列表 + 导入按钮。
+  ///
+  /// 第一张固定是「自动适配」（按蓝牙名/型号别名自动命中），后面依次是
+  /// 已导入的档案卡；点卡 = 手动套用（含「强制指定同品牌」的兜底用法）。
+  /// 导入入口收在标题栏右侧。
+  void _showProfileCards() {
+    final String device = _state['device']?.toString() ?? '';
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: const Color(0xFF1B2229),
@@ -3042,10 +3076,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             return SafeArea(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(ctx).size.height * 0.75,
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.78,
                 ),
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
                   child: FutureBuilder<List<DeviceProfile>>(
                     future: _profileStore.loadAll(),
                     builder: (BuildContext c,
@@ -3058,15 +3092,29 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                         children: <Widget>[
                           Row(
                             children: <Widget>[
-                              Text(
-                                '机型适配档案 · ${all.length} 份',
-                                style: const TextStyle(
+                              const Text(
+                                '机型适配',
+                                style: TextStyle(
                                   color: Color(0xFFE7EBEF),
                                   fontSize: 15,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
                               const Spacer(),
+                              TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  foregroundColor: _accent,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8),
+                                ),
+                                onPressed: () async {
+                                  await _importProfileFile();
+                                  setSheet(() {});
+                                },
+                                icon: const Icon(Icons.file_open, size: 15),
+                                label: const Text('导入',
+                                    style: TextStyle(fontSize: 12)),
+                              ),
                               IconButton(
                                 icon: const Icon(Icons.close,
                                     size: 18, color: Color(0xFF9AA4AD)),
@@ -3074,68 +3122,54 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                               ),
                             ],
                           ),
-                          const Text(
-                            '选择探针生成的 .md 档案（YAML 头部 + 证据正文，'
-                            '含键鼠/遥控三套码表）。同品牌+型号覆盖旧档；'
-                            '连接宿主时按蓝牙名/型号别名自动套用。',
-                            style: TextStyle(
+                          Text(
+                            device.isEmpty
+                                ? '当前未连接主机：可以先手动指定档案'
+                                : '当前主机：$device',
+                            style: const TextStyle(
                                 color: Color(0xFF6F7A83), fontSize: 11),
                           ),
                           const SizedBox(height: 8),
-                          FilledButton.icon(
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF2E3B47),
-                              foregroundColor: _accent,
-                            ),
-                            onPressed: () async {
-                              await _importProfileFile();
-                              setSheet(() {});
-                            },
-                            icon: const Icon(Icons.file_open, size: 16),
-                            label: const Text('导入 .md 档案'),
-                          ),
-                          const SizedBox(height: 8),
-                          Expanded(
-                            child: all.isEmpty
-                                ? const Center(
-                                    child: Text('还没有加载任何档案',
-                                        style: TextStyle(
-                                            color: Color(0xFF6F7A83),
-                                            fontSize: 12)),
-                                  )
-                                : ListView.separated(
-                                    itemCount: all.length,
-                                    separatorBuilder: (_, __) =>
-                                        const Divider(height: 1, color: Color(0xFF242E37)),
-                                    itemBuilder: (BuildContext c, int i) {
-                                      final DeviceProfile p = all[i];
-                                      return ListTile(
-                                        dense: true,
-                                        contentPadding: EdgeInsets.zero,
-                                        title: Text(p.displayName,
-                                            style: const TextStyle(
-                                                color: Color(0xFFE7EBEF),
-                                                fontSize: 13)),
-                                        subtitle: Text(
-                                          '${p.os.isEmpty ? '未知系统' : p.os}'
-                                          '${p.modelAliases.isEmpty ? '' : ' · 别名 ${p.modelAliases.join(' / ')}'}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                              color: Color(0xFF6F7A83),
-                                              fontSize: 10),
-                                        ),
-                                        trailing: TextButton(
-                                          onPressed: () {
-                                            Navigator.of(ctx).pop();
-                                            _applyProfileToCurrent(p);
-                                          },
-                                          child: const Text('套用',
-                                              style: TextStyle(fontSize: 11)),
-                                        ),
-                                      );
+                          Flexible(
+                            child: ListView(
+                              shrinkWrap: true,
+                              children: <Widget>[
+                                // 第一张：自动适配
+                                _profileCard(
+                                  title: '自动适配',
+                                  subtitle: _profile == null
+                                      ? '按蓝牙名 / 型号别名自动匹配 · 当前未命中'
+                                      : '按蓝牙名自动匹配 · 当前：${_profile!.displayName}',
+                                  badge: 'AUTO',
+                                  highlight: _profile != null,
+                                  onTap: () async {
+                                    Navigator.of(ctx).pop();
+                                    await _autoMatchProfile();
+                                  },
+                                ),
+                                const SizedBox(height: 8),
+                                for (final DeviceProfile p in all) ...<Widget>[
+                                  _profileCard(
+                                    title: p.displayName,
+                                    subtitle:
+                                        '${p.brand} · ${p.os.isEmpty ? '未知系统' : p.os}'
+                                        '${p.modelAliases.isEmpty ? '' : ' · 别名 ${p.modelAliases.join(' / ')}'}',
+                                    badge: (p.brand.isNotEmpty &&
+                                            device.isNotEmpty &&
+                                            device.contains(p.brand))
+                                        ? '同品牌'
+                                        : '',
+                                    highlight: _profile?.displayName ==
+                                        p.displayName,
+                                    onTap: () {
+                                      Navigator.of(ctx).pop();
+                                      _applyProfileToCurrent(p);
                                     },
                                   ),
+                                  const SizedBox(height: 8),
+                                ],
+                              ],
+                            ),
                           ),
                         ],
                       );
@@ -3148,6 +3182,94 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         );
       },
     );
+  }
+
+  /// 卡片外壳：圆角面板 + 标题 + 说明 + 角标（同品牌 / AUTO）。
+  Widget _profileCard({
+    required String title,
+    required String subtitle,
+    required String badge,
+    required bool highlight,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: const Color(0xFF222B33),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: highlight ? _accent : Colors.transparent,
+              width: 0.9,
+            ),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(Icons.fact_check,
+                  size: 16, color: highlight ? _accent : const Color(0xFF6F7A83)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Color(0xFFE7EBEF), fontSize: 13)),
+                    const SizedBox(height: 2),
+                    Text(subtitle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            color: Color(0xFF6F7A83), fontSize: 10)),
+                  ],
+                ),
+              ),
+              if (badge.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(left: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2E3B47),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(badge,
+                      style: TextStyle(color: _accent, fontSize: 9)),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 「自动适配」卡：按当前主机名重新匹配档案；命中就套用，未命中提示
+  /// 可以手动指定同品牌档案（2026-11-16 用户要求的兜底）。
+  Future<void> _autoMatchProfile() async {
+    final String device = _state['device']?.toString() ?? '';
+    if (device.isEmpty) {
+      _toast('还没连主机：先连上，或手动指定一份档案');
+      return;
+    }
+    try {
+      final DeviceProfile? hit = await _profileStore.matchFor(device);
+      if (!mounted) return;
+      if (hit == null) {
+        _toast('没匹配到「$device」的档案：可手动指定同品牌档案');
+        return;
+      }
+      setState(() => _profile = hit);
+      _applyQuirks(hit);
+      _toast('已自动适配：${hit.displayName}');
+    } catch (e) {
+      _toast('自动适配失败：$e');
+    }
   }
 
   /// 选文件导入（file_picker），成功后就地刷新清单。
