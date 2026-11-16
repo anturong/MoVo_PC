@@ -32,6 +32,9 @@
 - **备份（唯一灾备点，随 OneDrive 同步）**：
   `C:\Users\41456\OneDrive\我编写的常用工具\MoVo\keystore\` 内放
   `movo-release.jks` + `key.properties` 副本 + `密码说明.txt`。换电脑/重装系统先确认这份还在。
+- **备份二（异地第三备份，2026-11-16 用户决策）**：私有仓库内 `keystore.rar`——
+  **rar 已加密**，密钥与密码分离（仓库泄漏也拿不到签名身份，密码只在用户手里）。
+  仓库仍应保持 private；rar 内文件与备份一一致。
 - **构建行为**：`android/app/build.gradle.kts` 读 key.properties 配 release 签名；
   文件缺失时回落 debug 签名并打警告（构建不挂，但产物**严禁发布**）。
 - **历史教训**：旧 debug keystore 随旧开发机环境丢失且从未备份，导致 1.29.2 → 1.29.3
