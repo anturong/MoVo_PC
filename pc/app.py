@@ -216,8 +216,11 @@ class TrayApp:
         self.icon = pystray.Icon(
             "movo-pc",
             icon=ICON_IDLE,
-            title="MoVo PC — 未启动",
+            title=f"MoVo PC v{APP_VERSION} — 未启动",
             menu=pystray.Menu(
+                # 版本号常显：判断是不是新版一眼可见（用户要求，2026-11-16）
+                pystray.MenuItem(lambda _i: f"MoVo PC v{APP_VERSION}", None,
+                                 enabled=False),
                 pystray.MenuItem(lambda _i: self._status_text(), None,
                                  enabled=False),
                 pystray.MenuItem(lambda _i: self._addr_text(), None,
