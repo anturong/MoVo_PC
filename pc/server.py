@@ -18,6 +18,8 @@ from aiohttp import web
 import cert as cert_module
 import clip_history
 import virtual_pad
+
+_last_pad_log = [0.0]  # pad_state 诊断日志限频时间戳（模块级）
 import input_ops
 
 try:
