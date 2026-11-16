@@ -950,7 +950,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             label: '设置',
             onTap: _showGamepadSettings,
           ),
-          if (_pad.edit && _pad.modified)
+          // 2026-11-16 用户要求：进入编辑模式就该有 Reset Defaults，
+          // 不用等改过布局（存盘）才出现——编辑中随时可一键复位。
+          if (_pad.edit)
             _chip(
               s,
               icon: Icons.refresh,
