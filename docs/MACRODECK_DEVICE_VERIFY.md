@@ -115,3 +115,21 @@
 - 做法：推送后用 `mv` 改成短名（`MacroDeck-重绘启动.zip`），保留 `.zip` 后缀，展示名仍然正确。
 
 - 验证：analyze 0 issue / 292 测试全绿 / release 2072（MoVo 签名）；真机导入两包后管理页分别显示 `原图启动`、`重绘启动`，缩略图与面板页 15 键图标均正常渲染。
+
+## 补充（2026-11-17 15:35）：多文件夹 profile 只显示默认页 + launch-application 不支持
+
+对比 `桌面重绘启动 / 桌面原图启动`（15 键）与后出的 `…-仅启动页`（9 键）三个包，结论：
+
+**1. 这两个 9 键包是旧包的子集，不是新面板**
+- 旧包 profile 有 **2 个 folder**：`Home`（`isDefault=true`，15 键，全是 `press-key`）+ `启动面板`（9 键，folder id `87211ec1`）。
+- `仅启动页` 包 = 只保留 `启动面板` 那一个 folder；folder id 与 9 个 widget id（`3a4ed8b7…`）完全一致，用到的 15 个图标 GUID 也都在旧包的 40 个里（只是图片从 40 张裁到 15 张）。
+- 所以旧包**内容上已包含**这两个包，重复导入只会多出两条同内容条目。
+
+**2. 为什么手机上从没看到这 9 键**
+- `MacroManifestParser.parse()` 只取 `isDefault == true` 的 folder（没有则取第一个），其余 folder 直接丢弃。所以 2 文件夹的 profile 在 app 里只显示 `Home` 那一页。
+- 如需支持多页，要做「folder 选择/翻页」的 UI 与解析层多文件夹输出——目前是**已知缺口**，不是解析失败。
+
+**3. 这 9 键的动作类型 app 不支持**
+- 它们的 `blockType` 是 `app.macro-deck.keyboard.launch-application`（在 PC 上启动程序），参数 `path` 为 `chrome.exe` / `msedge.exe` / `GameViewer.exe` / `HiBitUninstaller.exe` / `vlc.exe` / `PocketNAS-PC.exe` / `steam://rungameid/2114740` / `Steam.exe` / `note-gen.exe`。
+- 当前只实现 `press-key`；`MacroAction.unknown` 会在点击时弹「该按钮动作暂不支持：…」，不会发任何报文。
+- 要真正可用需两条改动之一：① PC 侧 MoVo 服务新增「启动程序」指令（新增可执行命令面，需重新划安全边界）；② 在 MacroDeck 里把这些键改成发组合键。
