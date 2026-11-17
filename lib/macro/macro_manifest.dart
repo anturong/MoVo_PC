@@ -49,11 +49,11 @@ class MacroAction {
   }
 
   factory MacroAction.unknown(String blockType) => MacroAction._(
-        blockType: blockType,
-        key: '',
-        modifiers: const <String>[],
-        repeat: 1,
-      );
+    blockType: blockType,
+    key: '',
+    modifiers: const <String>[],
+    repeat: 1,
+  );
 
   bool get isPressKey => blockType == kPressKeyBlock;
   bool get isUnknown => !isPressKey;
@@ -119,8 +119,8 @@ class MacroAction {
 
   /// 修饰键也要从 MacroDeck 命名映射到 keyboard 库命名。
   List<String> get pcMods => List<String>.unmodifiable(
-        modifiers.map((String m) => keyAliases[m.toLowerCase()] ?? m.toLowerCase()),
-      );
+    modifiers.map((String m) => keyAliases[m.toLowerCase()] ?? m.toLowerCase()),
+  );
 }
 
 /// 一个触发器（真实包全为 onShortPress）及其动作列表。
@@ -140,7 +140,11 @@ class MacroState {
   final String label;
   final String? iconRef;
 
-  const MacroState({required this.id, required this.label, required this.iconRef});
+  const MacroState({
+    required this.id,
+    required this.label,
+    required this.iconRef,
+  });
 }
 
 /// 一个按钮（widget）。
@@ -201,6 +205,10 @@ class MacroPanel {
   final List<MacroWidget> widgets;
   final Map<String, String> iconPaths; // icon guid -> zip 内相对路径
 
+  /// 动画图标 guid（pack.json 里 isAnimated=true）。这些取的是 `master.webp`，
+  /// 内含 ANIM/ANMF 多帧，UI 需要逐帧播放而不是当作静态图。
+  final Set<String> animatedIcons;
+
   const MacroPanel({
     required this.id,
     required this.name,
@@ -208,11 +216,23 @@ class MacroPanel {
     required this.columns,
     required this.widgets,
     required this.iconPaths,
+    this.animatedIcons = const <String>{},
   });
 
   /// 取某图标 guid 的 webp 路径；找不到返回 null（UI 降级为文字）。
-  String? iconPath(String? guid) =>
-      guid == null ? null : iconPaths[guid];
+  String? iconPath(String? guid) => guid == null ? null : iconPaths[guid];
+
+  /// 该图标是否为多帧动画。
+  bool isAnimated(String? guid) =>
+      guid != null && animatedIcons.contains(guid);
+}
+
+/// 图标索引：guid → 相对路径 + 其中的动画 guid 集合。
+class _IconIndex {
+  final Map<String, String> paths;
+  final Set<String> animated;
+
+  const _IconIndex({required this.paths, required this.animated});
 }
 
 /// 解析异常：仅在结构性损坏（不是合法 JSON / 不是 Grid 面板）时抛出，
@@ -245,9 +265,10 @@ class MacroManifestParser {
     final int rows = _asInt(profile['defaultRows'], fallback: 3);
     final int cols = _asInt(profile['defaultColumns'], fallback: 5);
 
-    final List<dynamic> folders = profile['folders'] is List
-        ? profile['folders'] as List<dynamic>
-        : const <dynamic>[];
+    final List<dynamic> folders =
+        profile['folders'] is List
+            ? profile['folders'] as List<dynamic>
+            : const <dynamic>[];
     // 取名下是默认文件夹，没有就取第一个；再没有就空面板。
     Map<String, dynamic>? folder;
     for (final dynamic f in folders) {
@@ -256,13 +277,15 @@ class MacroManifestParser {
         break;
       }
     }
-    folder ??= folders.isNotEmpty && folders.first is Map<String, dynamic>
-        ? folders.first as Map<String, dynamic>
-        : null;
+    folder ??=
+        folders.isNotEmpty && folders.first is Map<String, dynamic>
+            ? folders.first as Map<String, dynamic>
+            : null;
 
-    final List<dynamic> widgetsRaw = folder != null && folder['widgets'] is List
-        ? folder['widgets'] as List<dynamic>
-        : const <dynamic>[];
+    final List<dynamic> widgetsRaw =
+        folder != null && folder['widgets'] is List
+            ? folder['widgets'] as List<dynamic>
+            : const <dynamic>[];
     final List<MacroWidget> widgets = <MacroWidget>[];
     for (final dynamic w in widgetsRaw) {
       if (w is! Map<String, dynamic>) continue;
@@ -270,13 +293,15 @@ class MacroManifestParser {
       if (parsed != null) widgets.add(parsed);
     }
 
+    final _IconIndex icons = _buildIconIndex(packRaws);
     return MacroPanel(
       id: (profile['id'] ?? '').toString(),
       name: (profile['name'] ?? '面板').toString(),
       rows: rows < 1 ? 3 : rows,
       columns: cols < 1 ? 5 : cols,
       widgets: List<MacroWidget>.unmodifiable(widgets),
-      iconPaths: _buildIconPaths(packRaws),
+      iconPaths: icons.paths,
+      animatedIcons: icons.animated,
     );
   }
 
@@ -337,9 +362,10 @@ class MacroManifestParser {
       }
       Object? comboValue;
       Object? repeatValue;
-      final List<dynamic> params = a['parameters'] is List
-          ? a['parameters'] as List<dynamic>
-          : const <dynamic>[];
+      final List<dynamic> params =
+          a['parameters'] is List
+              ? a['parameters'] as List<dynamic>
+              : const <dynamic>[];
       for (final dynamic p in params) {
         if (p is! Map<String, dynamic>) continue;
         final String name = (p['name'] ?? '').toString();
@@ -350,16 +376,19 @@ class MacroManifestParser {
       List<String> mods = <String>[];
       if (comboValue is Map<String, dynamic>) {
         key = (comboValue['key'] ?? '').toString();
-        final List<dynamic> rawMods = comboValue['modifiers'] is List
-            ? comboValue['modifiers'] as List<dynamic>
-            : const <dynamic>[];
+        final List<dynamic> rawMods =
+            comboValue['modifiers'] is List
+                ? comboValue['modifiers'] as List<dynamic>
+                : const <dynamic>[];
         mods = rawMods.map((dynamic m) => m.toString()).toList();
       }
-      result.add(MacroAction.pressKey(
-        key: key,
-        modifiers: mods,
-        repeat: _asInt(repeatValue, fallback: 1),
-      ));
+      result.add(
+        MacroAction.pressKey(
+          key: key,
+          modifiers: mods,
+          repeat: _asInt(repeatValue, fallback: 1),
+        ),
+      );
     }
     return List<MacroAction>.unmodifiable(result);
   }
@@ -374,11 +403,13 @@ class MacroManifestParser {
       if (appearance is Map<String, dynamic>) {
         iconRef = _parseIconRef(appearance['icon']);
       }
-      result.add(MacroState(
-        id: (s['id'] ?? '').toString(),
-        label: (s['label'] ?? '').toString(),
-        iconRef: iconRef,
-      ));
+      result.add(
+        MacroState(
+          id: (s['id'] ?? '').toString(),
+          label: (s['label'] ?? '').toString(),
+          iconRef: iconRef,
+        ),
+      );
     }
     return List<MacroState>.unmodifiable(result);
   }
@@ -390,38 +421,55 @@ class MacroManifestParser {
     return ref.isEmpty ? null : ref;
   }
 
-  /// pack.json 的 icons[].id 就是 webp 目录名，取 256.webp（清晰度/体积平衡）。
-  Map<String, String> _buildIconPaths(Iterable<String> packRaws) {
+  /// pack.json 的 icons[].id 就是 webp 目录名。
+  ///
+  ///  * 静态图标取 256.webp（清晰度/体积平衡）。
+  ///  * 动画图标（isAnimated=true）取 `master.webp`——只有它含 ANIM/ANMF 多帧，
+  ///    256/512/128 都是单帧封面，拿它播不出动效（用户实测雨刷不动即此因）。
+  _IconIndex _buildIconIndex(Iterable<String> packRaws) {
     const String packPrefix = 'data/icons/packs/';
     final Map<String, String> paths = <String, String>{};
+    final Set<String> animated = <String>{};
     for (final String raw in packRaws) {
       final Object? decoded = _tryJson(raw);
       if (decoded is! Map<String, dynamic>) continue;
       final String packId = (decoded['id'] ?? '').toString();
       if (packId.isEmpty) continue;
-      final List<dynamic> icons = decoded['icons'] is List
-          ? decoded['icons'] as List<dynamic>
-          : const <dynamic>[];
+      final List<dynamic> icons =
+          decoded['icons'] is List
+              ? decoded['icons'] as List<dynamic>
+              : const <dynamic>[];
       for (final dynamic icon in icons) {
         if (icon is! Map<String, dynamic>) continue;
         final String id = (icon['id'] ?? '').toString();
         if (id.isEmpty) continue;
-        final List<dynamic> sizes = icon['availableSizes'] is List
-            ? icon['availableSizes'] as List<dynamic>
-            : const <dynamic>[];
+        final String dir = '$packPrefix$packId/icons/$id';
+        if (icon['isAnimated'] == true) {
+          animated.add(id);
+          paths[id] = '$dir/master.webp';
+          continue;
+        }
+        final List<dynamic> sizes =
+            icon['availableSizes'] is List
+                ? icon['availableSizes'] as List<dynamic>
+                : const <dynamic>[];
         int pick = 256;
         if (sizes.isNotEmpty && !sizes.contains(256)) {
-          final List<int> ints = sizes
-              .map((dynamic n) => int.tryParse(n.toString()) ?? 0)
-              .where((int n) => n > 0)
-              .toList()
-            ..sort();
+          final List<int> ints =
+              sizes
+                  .map((dynamic n) => int.tryParse(n.toString()) ?? 0)
+                  .where((int n) => n > 0)
+                  .toList()
+                ..sort();
           pick = ints.isNotEmpty ? ints[(ints.length / 2).floor()] : 256;
         }
-        paths[id] = '$packPrefix$packId/icons/$id/$pick.webp';
+        paths[id] = '$dir/$pick.webp';
       }
     }
-    return Map<String, String>.unmodifiable(paths);
+    return _IconIndex(
+      paths: Map<String, String>.unmodifiable(paths),
+      animated: Set<String>.unmodifiable(animated),
+    );
   }
 
   Object? _tryJson(Object? raw) {

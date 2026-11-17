@@ -19,9 +19,7 @@ Future<void> openMacroPanel(
 }) async {
   final NavigatorState navigator = Navigator.of(context);
   await navigator.push<void>(
-    MaterialPageRoute<void>(
-      builder: (_) => MacroPanelScreen(onKey: onKey),
-    ),
+    MaterialPageRoute<void>(builder: (_) => MacroPanelScreen(onKey: onKey)),
   );
   await lockPortraitOnly();
 }

@@ -5,7 +5,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -41,10 +45,44 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // 强震动通道：MacroDeck 按键按下用它替代系统 mediumImpact（后者太轻）。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "movo/haptics")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "strong" -> {
+                        val ms = call.argument<Int>("ms") ?: 80
+                        vibrateStrong(ms)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         btHid = BluetoothHidController.get(this).also {
             it.attach(this, flutterEngine.dartExecutor.binaryMessenger)
         }
         keySound = KeySoundPlayer(this, flutterEngine.dartExecutor.binaryMessenger)
+    }
+
+    /**
+     * 强震动：[ms] 毫秒、最大幅度的单次震动，用于面板按键的明确触觉反馈。
+     * 系统 HapticFeedback.mediumImpact() 在部分机型上几乎无感，这里直接驱动 Vibrator。
+     */
+    private fun vibrateStrong(ms: Int) {
+        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        } else {
+            @Suppress("DEPRECATION")
+            getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        }
+        if (vibrator?.hasVibrator() != true) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(
+                VibrationEffect.createOneShot(ms.toLong(), VibrationEffect.DEFAULT_AMPLITUDE)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(ms.toLong())
+        }
     }
 
     private fun recognizerIntent(localeTag: String?): Intent =

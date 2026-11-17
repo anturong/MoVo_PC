@@ -52,3 +52,45 @@
 - 正解：MacroDeck 验证包必须用 **`--release`** 构建（读 `android/key.properties` → `movo-release.jks`，签名 `CN=MoVo`），才能无损覆盖。
 - 命令：`JAVA_HOME=/d/jdk-17.0.20.1+1 flutter build apk --release --target-platform android-arm64 --build-number=2066`。
 - 构建副本 `D:/MoVoSrcBuild` 的 `test/` 曾落后于归档仓库（缺 5 个测试文件）导致 13 个旧测试失败；从归档 `cp -r test/.` 同步后 282 全绿。**改代码后记得同步 lib + test 两侧**。
+
+## 补充（2026-11-17 13:55）：标头改矮 chip 行 + 按键音 + 连接状态
+
+- **标头**：去掉 56dp 高 AppBar（`× 默认配置文件`），换成蓝牙页同款 ~30dp 矮 chip 行，单行可横向滑动。顺序：`× Close | ⇄ 切换 | 🎨皮肤名 | 连接状态 | ⚙ 设置 | 🔊`。
+- **皮肤 chip**：按用户要求「换肤放他自己的这个位置」——标头内一颗显示当前皮肤名 + 发光色圆点，点开复用 _SkinSheet 选 6 套预设。
+- **切换**：库内面板快速轮换（等同设当前，不进管理页）；仅 1 个面板时提示去设置导入。
+- **连接状态**：读 `PadBridge.I.connected`（主页已 attach WS 通道），chip 显示「已连接/未连接」+ 绿/橙图标。
+- **按键音**：发键成功后 `KeySound.tap()`，复用蓝牙页单例（共用开关/音色），标头 🔊 chip 切换开关。
+- 验证：analyze 0 issue / 289 测试全绿 / release 2068 包（MoVo 签名）；**真机交互由用户自行验证**（用户明确「我验证来的，不是你」，本章节未做 adb 操作）。
+
+## 补充（2026-11-17 14:08）：标头微调第二轮
+
+用户验收 r5 后反馈 5 点，本轮全部处理：
+- **标头顶到最上**：initState 加 `SystemChrome.setEnabledSystemUIMode(immersiveSticky)`（和蓝牙键盘页一致，隐藏状态栏/手势条），SafeArea 加 `top:false`；dispose 恢复 `edgeToEdge`。
+- **震动开关（可开关 + 图标）**：标头右组加 `_vibrationChip`（Icons.vibration 手机带震动线图标，开＝亮、关＝半透明+斜杠，照蓝牙页手柄震动 chip）；状态存 `MacroHaptics.vibration` 静态单例（跨重建保持）；按按钮发键后据此决定 `HapticFeedback.mediumImpact()`（明显震动一下），关则不震。
+- **皮肤弹层改单列**：`_SkinSheet` 的 Wrap 网格 → 固定高度(屏高66% clamp 220~420) `ListView.separated` 单列竖向滚动翻找；`_SkinTile` 由 96px 小方块 → 整行横向卡（左双色带预览 keyColor+glowColor + 名字 + 选中勾），照蓝牙页主题卡。
+- 纠正：用户「其它那几个有图标」= 震动 chip 要有震动图标，不是皮肤卡加图标（已撤掉误加的皮肤图标映射）。
+- 验证：analyze 0 issue / 289 测试全绿 / release 2069（MoVo 签名）。真机由用户自验。
+
+## 补充（2026-11-17 14:40）：面板库 / 专用管理页 / 换肤 / 强震 / 动画图标
+
+**面板库（持久化，原 zip 可删）**
+- `lib/macro/macro_library.dart`：app 私有目录 `macro_library/`，`index.json` 存 `LibraryEntry{id,name,dir,importedAt,skinId}` + 当前面板 id。导入即解压入库、id 稳定（uuid 短码），此后与原 zip 无关。
+- `macro_zip_loader.dart` 重写：支持「按 panelId 解压到指定目录」和「从已解压目录读回」两条路径，导入后不再碰原文件。
+
+**MacroDeck 专用管理页（不动主页/蓝牙页设置）**
+- `lib/macro/macro_panel_manage_screen.dart`：入口只挂 MacroDeck 标头 `⚙` chip；分页小卡展示库内面板，每卡用真实面板按钮渲染缩略预览（照主页四卡各不相同的做法），支持导入 / 移除 / 设为当前。
+
+**换肤**
+- `lib/macro/panel_skin.dart`：6 套预设（默认墨绿 / 冰川蓝 / 熔岩橙 / 霓虹紫 / 商务灰 / 极简无光），只作用当前面板（底色 + 按下发光色），皮肤 id 随面板存进 `index.json`。
+- 弹层样式最终为**横排滑动卡片**（名字在上、三色预览带、底部 `>_`，选中亮边+勾），非竖向列表；「已换肤」toast 已按用户要求删除。
+
+**强震**
+- 原来用 `HapticFeedback.mediumImpact()` 太轻。新增原生 `MethodChannel("movo/haptic")`（`MainActivity.kt`）走 `Vibrator` 自定义 80ms 满幅，`VIBRATE` 权限已在 manifest 中。Dart 侧 `MacroHaptics.buzz()` 封装，受标头震动 chip 开关控制。
+
+**动画图标（雨刷动效）**
+- MacroDeck 便携包里，动画图标的 `data/icons/packs/<pack>/icons/<guid>/master.webp` 才是真动画（含 `ANIM`/`ANMF` 块），`128/256/512.webp` 只是静态封面。`pack.json` 中对应项带 `isAnimated:true` + `frameCount`。
+- `macro_manifest.dart` 解析时收集 `animatedIcons`，动画图标路径改指 `master.webp`；`MacroPanel.iconIsAnimated(guid)` 供渲染层判断。
+- `lib/macro/animated_webp.dart`：`AnimatedWebpIcon` 用 `ui.instantiateImageCodec` 逐帧定时播放（`Image` widget 对动画 webp 只画第一帧，必须自建播放器）。
+- 实测：欧卡动效包的雨刷「慢/中/快」三态为 256×256 / 12 帧；切到「慢」后连拍 3 帧截图 md5 全不同、叶片位置逐帧变化，动效生效。「关」态本身是静态图（`isAnimated:false`），不动是正常的。
+
+- 版本线：r1 2064 → r2/r3 按下反馈 → r4 2067 面板库+换肤 → r5 2068 矮标头+按键音 → r6 2069 顶到最上+震动 chip → r7 2070 横排皮肤卡+强震 → r8 2071 动画图标。全部 `--release` + MoVo 签名，289 测试全绿。

@@ -20,21 +20,28 @@ class MacroZipLoader {
   static const int maxSingleFileBytes = 20 * 1024 * 1024; // 单文件 20 MB
 
   static const Set<String> _allowedExt = <String>{
-    '.json', '.webp', '.png', '.jpg', '.jpeg', '.txt',
+    '.json',
+    '.webp',
+    '.png',
+    '.jpg',
+    '.jpeg',
+    '.txt',
   };
 
-  /// 加载结果：面板 + 解压根目录（UI 层据此拼图标绝对路径）。
+  /// 导入：校验 zip → 解压到 [baseDir] 下以 panelId 命名的目录 → 解析。
   ///
-  /// [baseDir] 由调用方用 path_provider 取应用私有目录后传入（如
-  /// `getApplicationSupportDirectory()`），loader 本身保持同步纯函数便于测试。
-  MacroLoadedPanel load(String zipPath, String baseDir) {
+  /// [panelId] 指定时用它作稳定目录名（面板库用，重装后仍能对上）；
+  /// 不指定则用时间戳（临时导入场景）。
+  MacroLoadedPanel load(String zipPath, String baseDir, {String? panelId}) {
     final File f = File(zipPath);
     if (!f.existsSync()) {
       throw const MacroManifestException('zip 文件不存在');
     }
     final int size = f.lengthSync();
     if (size > maxZipBytes) {
-      throw MacroManifestException('zip 过大（${(size / 1048576).toStringAsFixed(1)} MB > 40 MB）');
+      throw MacroManifestException(
+        'zip 过大（${(size / 1048576).toStringAsFixed(1)} MB > 40 MB）',
+      );
     }
 
     final List<int> bytes = f.readAsBytesSync();
@@ -60,15 +67,10 @@ class MacroZipLoader {
       throw const MacroManifestException('解压后总量超过 200 MB，疑似压缩包炸弹');
     }
 
-    // 落到应用私有目录 macro_panels/<时间戳>/，每次导入独立目录，便于切换/回滚。
-    final Directory base = Directory('$baseDir/macro_panels');
-    if (!base.existsSync()) base.createSync(recursive: true);
-    final String panelId = DateTime.now().microsecondsSinceEpoch.toString();
-    final Directory out = Directory('${base.path}/$panelId');
+    final String id =
+        panelId ?? DateTime.now().microsecondsSinceEpoch.toString();
+    final Directory out = Directory('$baseDir/$id');
     out.createSync(recursive: true);
-
-    final List<String> profileRaws = <String>[];
-    final List<String> packRaws = <String>[];
 
     for (final ArchiveFile af in archive.files) {
       if (!af.isFile) continue;
@@ -81,22 +83,56 @@ class MacroZipLoader {
       final File target = File('${out.path}/$rel');
       target.parent.createSync(recursive: true);
       target.writeAsBytesSync(af.content as List<int>);
+    }
 
-      final String lower = rel.toLowerCase();
-      if (ext == '.json' && lower.startsWith('data/profiles/')) {
-        profileRaws.add(target.readAsStringSync());
-      } else if (ext == '.json' && lower.startsWith('data/icons/packs/') &&
-          lower.endsWith('/pack.json')) {
-        packRaws.add(target.readAsStringSync());
+    if (!_hasProfile(out.path)) {
+      throw const MacroManifestException(
+        '包内没有 data/profiles/*.json（可能不是 MacroDeck 便携包）',
+      );
+    }
+    return MacroLoadedPanel(panel: _parseDir(out.path), rootDir: out.path);
+  }
+
+  /// 从已解压目录读回面板（面板库启动时/管理页缩略图用，不重复解压）。
+  MacroLoadedPanel loadFromDir(String dirPath) {
+    final Directory dir = Directory(dirPath);
+    if (!dir.existsSync()) {
+      throw const MacroManifestException('面板目录不存在');
+    }
+    if (!_hasProfile(dirPath)) {
+      throw const MacroManifestException('面板目录缺少 data/profiles/*.json');
+    }
+    return MacroLoadedPanel(panel: _parseDir(dirPath), rootDir: dirPath);
+  }
+
+  bool _hasProfile(String dirPath) {
+    final Directory d = Directory('$dirPath/data/profiles');
+    if (!d.existsSync()) return false;
+    return d.listSync().whereType<File>().any(
+      (File f) => f.path.toLowerCase().endsWith('.json'),
+    );
+  }
+
+  MacroPanel _parseDir(String dirPath) {
+    final List<String> profileRaws = <String>[];
+    final Directory pd = Directory('$dirPath/data/profiles');
+    for (final File f in pd.listSync().whereType<File>()) {
+      if (f.path.toLowerCase().endsWith('.json')) {
+        profileRaws.add(f.readAsStringSync());
       }
     }
 
-    if (profileRaws.isEmpty) {
-      throw const MacroManifestException('包内没有 data/profiles/*.json（可能不是 MacroDeck 便携包）');
+    final List<String> packRaws = <String>[];
+    final Directory packsRoot = Directory('$dirPath/data/icons/packs');
+    if (packsRoot.existsSync()) {
+      for (final File f
+          in packsRoot.listSync(recursive: true).whereType<File>()) {
+        final String lower = f.path.toLowerCase().replaceAll(r'\', '/');
+        if (lower.endsWith('/pack.json')) packRaws.add(f.readAsStringSync());
+      }
     }
 
     const MacroManifestParser parser = MacroManifestParser();
-    // 多 profile 取第一个能解析的（真实包只有 1 个）。
     MacroPanel? panel;
     Object? firstError;
     for (final String raw in profileRaws) {
@@ -112,7 +148,7 @@ class MacroZipLoader {
           ? firstError
           : const MacroManifestException('所有 profile 解析失败');
     }
-    return MacroLoadedPanel(panel: panel, rootDir: out.path);
+    return panel;
   }
 
   /// 校验并返回安全的 zip 内相对路径（用正斜杠）。不安全就抛。
