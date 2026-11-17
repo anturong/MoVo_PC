@@ -302,4 +302,29 @@ void main() {
     expect(reopened.hiddenPagesOf(e.id), <String>{'f1'});
     expect(reopened.pageNav(), 'edge');
   });
+
+  test('每页各自的皮肤：设置一页不影响其它页，且持久化', () {
+    final Directory tmp = Directory.systemTemp.createTempSync('macro_skin_');
+    final MacroLibrary lib = MacroLibrary(tmp.path);
+    final String zip = makeZip(tmp, 'skin-pack');
+    final LibraryEntry e = lib.importZip(zip);
+
+    // 默认：没单独设过的页回退面板默认（default）。
+    expect(lib.currentEntry()!.skinIdForPage('f'), 'default');
+
+    lib.setPageSkin(e.id, 'f', 'ice');
+    expect(lib.currentEntry()!.skinIdForPage('f'), 'ice');
+    // 其它页仍是默认，互不影响。
+    expect(lib.currentEntry()!.skinIdForPage('f-ai'), 'default');
+
+    // 面板默认皮肤改动不覆盖已单独设过的那页。
+    lib.setSkin(e.id, 'lava');
+    expect(lib.currentEntry()!.skinIdForPage('f'), 'ice');
+    expect(lib.currentEntry()!.skinIdForPage('f-ai'), 'lava');
+
+    // 重开库仍保留每页皮肤。
+    final MacroLibrary reopened = MacroLibrary(tmp.path);
+    expect(reopened.currentEntry()!.skinIdForPage('f'), 'ice');
+    expect(reopened.currentEntry()!.skinIdForPage('f-ai'), 'lava');
+  });
 }

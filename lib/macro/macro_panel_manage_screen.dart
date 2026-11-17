@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'macro_library.dart';
 import 'macro_manifest.dart';
+import 'macro_page_nav.dart';
 import 'macro_zip_loader.dart';
 
 /// MacroDeck 面板管理页（从面板页顶栏「设置」进入，MacroDeck 专用）。
@@ -48,6 +49,13 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
         _page = maxPage;
       }
     });
+  }
+
+  /// 换页导航方式：常驻侧栏 / 划动翻页 / 两者都开。存 index.json 的 `pageNav`。
+  void _setPageNav(String mode) {
+    if (MacroPageNav.mode == mode) return;
+    setState(() => MacroPageNav.mode = mode);
+    widget.library.setPageNav(mode);
   }
 
   Future<void> _import() async {
@@ -158,6 +166,54 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
       body: SafeArea(
         child: Column(
           children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 10, 14, 0),
+              child: Row(
+                children: <Widget>[
+                  const Text(
+                    '页面导航',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  const SizedBox(width: 10),
+                  for (final String m in MacroPageNav.options)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: GestureDetector(
+                        onTap: () => _setPageNav(m),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                MacroPageNav.mode == m
+                                    ? _accent.withValues(alpha: 0.16)
+                                    : const Color(0xFF1A232C),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color:
+                                  MacroPageNav.mode == m
+                                      ? _accent
+                                      : Colors.white12,
+                            ),
+                          ),
+                          child: Text(
+                            MacroPageNav.labelOf(m),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color:
+                                  MacroPageNav.mode == m
+                                      ? _accent
+                                      : Colors.white70,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
             Expanded(
               child:
                   _entries.isEmpty

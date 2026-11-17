@@ -17,6 +17,9 @@ class LibraryEntry {
   /// 其它页保留，下次进面板这一页就不再出现。
   List<String> hiddenPages;
 
+  /// 每页各自一套皮肤：folderId -> skinId。没记过的页回退到 [skinId]（面板默认）。
+  final Map<String, String> pageSkins;
+
   LibraryEntry({
     required this.id,
     required this.name,
@@ -24,7 +27,9 @@ class LibraryEntry {
     required this.importedAt,
     this.skinId = 'default',
     List<String> hiddenPages = const <String>[],
-  }) : hiddenPages = List<String>.of(hiddenPages);
+    Map<String, String> pageSkins = const <String, String>{},
+  }) : hiddenPages = List<String>.of(hiddenPages),
+       pageSkins = Map<String, String>.of(pageSkins);
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'id': id,
@@ -33,6 +38,7 @@ class LibraryEntry {
     'importedAt': importedAt,
     'skinId': skinId,
     if (hiddenPages.isNotEmpty) 'hiddenPages': hiddenPages,
+    if (pageSkins.isNotEmpty) 'pageSkins': pageSkins,
   };
 
   factory LibraryEntry.fromJson(Map<String, dynamic> j) {
@@ -41,6 +47,17 @@ class LibraryEntry {
         j['hiddenPages'] is List
             ? j['hiddenPages'] as List<dynamic>
             : const <dynamic>[];
+    final Map<String, String> perPage = <String, String>{};
+    if (j['pageSkins'] is Map) {
+      (j['pageSkins'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        final String key = k.toString();
+        final String val = v.toString();
+        if (key.isNotEmpty && val.isNotEmpty) perPage[key] = val;
+      });
+    }
     return LibraryEntry(
       id: id.isEmpty ? DateTime.now().microsecondsSinceEpoch.toString() : id,
       name: (j['name'] ?? '未命名面板').toString(),
@@ -49,8 +66,18 @@ class LibraryEntry {
       skinId: (j['skinId'] ?? 'default').toString(),
       hiddenPages:
           hidden.map((dynamic e) => e.toString()).toList(growable: false),
+      pageSkins: perPage,
     );
   }
+
+  /// 某一页该用哪套皮肤：本页单独设过就用本页的，否则用面板默认。
+  String skinIdForPage(String? folderId) {
+    if (folderId == null || folderId.isEmpty) return skinId;
+    final String? own = pageSkins[folderId];
+    return (own == null || own.isEmpty) ? skinId : own;
+  }
+
+  PanelSkin skinForPage(String? folderId) => skinById(skinIdForPage(folderId));
 
   /// 展示用的导入日期（yyyy-MM-dd），解析失败回退原串。
   String get dateLabel {
@@ -296,6 +323,23 @@ class MacroLibrary {
         changed = true;
         break;
       }
+    }
+    if (changed) _save(list, currentId());
+  }
+
+  /// 设「某面板的某一页」皮肤（folderId 为空时退化成整面板默认）。
+  void setPageSkin(String id, String? folderId, String skinId) {
+    final List<LibraryEntry> list = entries();
+    bool changed = false;
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (folderId == null || folderId.isEmpty) {
+        e.skinId = skinId;
+      } else {
+        e.pageSkins[folderId] = skinId;
+      }
+      changed = true;
+      break;
     }
     if (changed) _save(list, currentId());
   }

@@ -12,6 +12,7 @@ import '../services/pad_bridge.dart';
 import 'animated_webp.dart';
 import 'macro_library.dart';
 import 'macro_manifest.dart';
+import 'macro_page_nav.dart';
 import 'macro_panel_manage_screen.dart';
 import 'panel_skin.dart';
 import 'macro_zip_loader.dart';
@@ -31,43 +32,6 @@ class MacroHaptics {
         .catchError((Object _) {
       HapticFeedback.heavyImpact();
     });
-  }
-}
-
-/// 翻页方式（多页面板怎么翻）：存 library index 的 `pageNav` 字段，跨面板共用。
-///
-/// 用户要求「划动翻页或者边框选择菜单，允许用户设置」——三种模式任选，
-/// 默认两者都开：能划、也能点屏幕左右边缘弹页面菜单。
-class MacroPageNav {
-  static const String swipe = 'swipe';
-  static const String edge = 'edge';
-  static const String both = 'both';
-
-  static String mode = both;
-
-  static bool get canSwipe => mode == swipe || mode == both;
-  static bool get canEdge => mode == edge || mode == both;
-
-  static String labelOf(String m) {
-    switch (m) {
-      case swipe:
-        return '滑动翻页';
-      case edge:
-        return '边缘菜单';
-      default:
-        return '两者都开';
-    }
-  }
-
-  static String hintOf(String m) {
-    switch (m) {
-      case swipe:
-        return '左右划动切换页面，屏幕边缘不拦手';
-      case edge:
-        return '点屏幕左/右边缘弹页面菜单';
-      default:
-        return '既能划动，也能点边缘弹菜单';
-    }
   }
 }
 
@@ -111,7 +75,17 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   static const Color _warn = Color(0xFFFFB74D);
 
   /// 当前生效皮肤（默认墨绿）。底色/按下特效从 [PanelSkin] 取。
-  PanelSkin get _skin => _entry?.skin ?? kPanelSkins.first;
+  /// 当前页的 folderId（多页按页码取；未加载为 null）。
+  String? get _currentFolderId {
+    final MacroLoadedPanel? l = _loaded;
+    if (l == null || l.allPages.isEmpty) return null;
+    final int i = _pageIndex.clamp(0, l.allPages.length - 1);
+    return l.allPages[i].folderId;
+  }
+
+  /// 皮肤按「当前这一页」取：本页单独设过用它，否则回退面板默认。
+  PanelSkin get _skin =>
+      _entry?.skinForPage(_currentFolderId) ?? kPanelSkins.first;
 
   /// WS/PC 连接状态（主页把通道 attach 到 PadBridge，这里只读）。
   bool get _connected => PadBridge.I.connected;
@@ -134,7 +108,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       final LibraryEntry? cur = lib.currentEntry();
       final MacroLoadedPanel? loaded = lib.loadCurrent();
       final String nav = lib.pageNav();
-      if (nav.isNotEmpty) MacroPageNav.mode = nav;
+      if (nav.isNotEmpty) MacroPageNav.mode = MacroPageNav.normalize(nav);
       if (!mounted) return;
       setState(() {
         _library = lib;
@@ -227,7 +201,8 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     await _reloadFromLibrary();
   }
 
-  /// 打开顶栏「皮肤」——选预设（底色 + 按下特效），存进当前面板。
+  /// 打开顶栏「皮肤」——选预设（底色 + 按下特效）。
+  /// 多页面板：只改**正在看的这一页**（每页各自一套）；单页：改整个面板。
   Future<void> _openSkinPicker() async {
     final MacroLibrary? lib = _library;
     final LibraryEntry? entry = _entry;
@@ -235,15 +210,24 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       _toast('先导入一个面板再换肤');
       return;
     }
+    final String? folderId = _currentFolderId;
+    final bool perPage = (_loaded?.pageCount ?? 1) > 1 && folderId != null;
     final PanelSkin? picked = await showModalBottomSheet<PanelSkin>(
       context: context,
       backgroundColor: const Color(0xFF151D26),
       isScrollControlled: true,
-      builder: (BuildContext ctx) => _SkinSheet(currentId: entry.skinId),
+      builder:
+          (BuildContext ctx) =>
+              _SkinSheet(currentId: entry.skinIdForPage(folderId)),
     );
     if (picked == null || !mounted) return;
-    lib.setSkin(entry.id, picked.id);
+    lib.setPageSkin(entry.id, perPage ? folderId : null, picked.id);
     setState(() => _entry = lib.currentEntry());
+    _toast(
+      perPage
+          ? '第 ${_pageIndex + 1} 页换成「${picked.name}」'
+          : '已换肤：${picked.name}',
+    );
   }
 
   /// 顶栏「切换」：弹卡片列表选面板（与皮肤弹层同款横排卡片，一张一个面板）。
@@ -382,184 +366,6 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     KeySound.tap();
   }
 
-  /// 记翻页方式：内存立即生效 + 落盘（跨面板共用）。
-  void _setPageNav(String mode) {
-    if (MacroPageNav.mode == mode) return;
-    setState(() => MacroPageNav.mode = mode);
-    _library?.setPageNav(mode);
-    KeySound.tap();
-  }
-
-  /// 页面菜单：列出所有页（点一页即跳）＋ 翻页方式三选一。
-  Future<void> _openPageSheet() async {
-    final MacroLoadedPanel? l = _loaded;
-    if (l == null || l.pageCount < 2) return;
-    final List<MacroPanel> pages = l.allPages;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF151D26),
-      isScrollControlled: true,
-      builder:
-          (BuildContext ctx) => StatefulBuilder(
-            builder:
-                (BuildContext ctx, StateSetter setSheet) => Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: Colors.white24,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      const Text(
-                        '页面',
-                        style: TextStyle(color: Colors.white, fontSize: 15),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '共 ${pages.length} 页，点一页即切换',
-                        style: const TextStyle(
-                          color: Colors.white54,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      ...List<Widget>.generate(pages.length, (int i) {
-                        final bool cur = i == _pageIndex;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: GestureDetector(
-                            onTap: () {
-                              Navigator.of(ctx).pop();
-                              _goPage(i);
-                            },
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 10,
-                              ),
-                              decoration: BoxDecoration(
-                                color:
-                                    cur
-                                        ? const Color(0xFF1E2B33)
-                                        : const Color(0xFF1A232C),
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(
-                                  color: cur ? _accent : Colors.white12,
-                                ),
-                              ),
-                              child: Row(
-                                children: <Widget>[
-                                  Text(
-                                    '${i + 1}',
-                                    style: TextStyle(
-                                      color: cur ? _accent : Colors.white38,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      pages[i].name,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color:
-                                            cur ? Colors.white : Colors.white70,
-                                        fontSize: 13.5,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    '${pages[i].widgets.length} 键',
-                                    style: const TextStyle(
-                                      color: Colors.white38,
-                                      fontSize: 11.5,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        );
-                      }),
-                      const SizedBox(height: 6),
-                      const Text(
-                        '翻页方式',
-                        style: TextStyle(color: Colors.white, fontSize: 13.5),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: <Widget>[
-                          for (final String m in <String>[
-                            MacroPageNav.swipe,
-                            MacroPageNav.edge,
-                            MacroPageNav.both,
-                          ])
-                            Padding(
-                              padding: const EdgeInsets.only(right: 8),
-                              child: GestureDetector(
-                                onTap: () {
-                                  _setPageNav(m);
-                                  setSheet(() {});
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 7,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color:
-                                        MacroPageNav.mode == m
-                                            ? _accent.withValues(alpha: 0.16)
-                                            : const Color(0xFF1A232C),
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                      color:
-                                          MacroPageNav.mode == m
-                                              ? _accent
-                                              : Colors.white12,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    MacroPageNav.labelOf(m),
-                                    style: TextStyle(
-                                      color:
-                                          MacroPageNav.mode == m
-                                              ? _accent
-                                              : Colors.white70,
-                                      fontSize: 12.5,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        MacroPageNav.hintOf(MacroPageNav.mode),
-                        style: const TextStyle(
-                          color: Colors.white38,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-          ),
-    );
-  }
-
   /// 顶栏喇叭：按键音开关（与蓝牙页共用 KeySound 单例）。
   void _toggleSound() {
     setState(() => KeySound.enabled = !KeySound.enabled);
@@ -667,7 +473,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
             children: <Widget>[
               // 矮 chip 顶栏——照蓝牙页同款排法（×Close | 切换 | 皮肤 | 连接 | 声音 | 设置）。
               SizedBox(height: 30 * s, child: _buildTopBar(s)),
-              Expanded(child: _withPageEdges(_buildBody())),
+              Expanded(child: _withPageNav(_buildBody(), s)),
             ],
           ),
         ),
@@ -704,13 +510,12 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           swatch: skin.glowC,
           onTap: _entry == null || _loading ? null : _openSkinPicker,
         ),
-        // 页码 chip：多页面板才出现，点开「页面」弹层（选页 + 设翻页方式）。
+        // 页码 chip：多页面板才出现，只是指示（选页走左侧常驻栏）。
         if ((_loaded?.pageCount ?? 1) > 1)
           _chip(
             s,
             icon: Icons.layers_outlined,
             label: '${_pageIndex + 1}/${_loaded!.pageCount} 页',
-            onTap: _loading ? null : _openPageSheet,
           ),
         _chip(
           s,
@@ -1027,50 +832,124 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     );
   }
 
-  /// 边缘热区：多页 + 边缘菜单模式时，左右各一条透明窄条，点开页面菜单。
-  /// 只占 26px 宽，面板本身有 10px padding，不会压到键上。
-  Widget _withPageEdges(Widget child) {
+  /// 多页面板：左侧常驻窄栏（列全部页，点一条直接跳）。
+  /// 显示与否由设置里的「页面导航」决定（[MacroPageNav.showRail]）。
+  Widget _withPageNav(Widget child, double s) {
     final MacroLoadedPanel? l = _loaded;
-    if (l == null || l.pageCount < 2 || !MacroPageNav.canEdge) return child;
-    return Stack(
+    if (l == null || l.pageCount < 2 || !MacroPageNav.showRail) return child;
+    return Row(
       children: <Widget>[
-        Positioned.fill(child: child),
-        _edgeTab(Alignment.centerLeft, Icons.chevron_left, -1),
-        _edgeTab(Alignment.centerRight, Icons.chevron_right, 1),
+        _PageRail(
+          pages: l.allPages,
+          current: _pageIndex,
+          entry: _entry,
+          scale: s,
+          onTap: _goPage,
+        ),
+        Expanded(child: child),
       ],
     );
   }
+}
 
-  Widget _edgeTab(Alignment align, IconData icon, int dir) {
-    return Align(
-      alignment: align,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: _openPageSheet,
-        child: Container(
-          width: 26,
-          height: 120,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: dir < 0 ? Alignment.centerLeft : Alignment.centerRight,
-              end: dir < 0 ? Alignment.centerRight : Alignment.centerLeft,
-              colors: <Color>[
-                Colors.white.withValues(alpha: 0.07),
-                Colors.transparent,
-              ],
+/// 左侧常驻页面栏：竖排页名，点一条跳页。
+///
+/// 窄栏不压缩键位到不可用的程度——宽度约 96dp，5 列键位仍留 ~780dp；
+/// 每页左侧小色块取**该页自己的皮肤发光色**（每页可单独设皮肤），
+/// 当前页整行浅底 + 左侧竖条，跟参考图（PocketNAS 侧栏）一个形态。
+class _PageRail extends StatelessWidget {
+  const _PageRail({
+    required this.pages,
+    required this.current,
+    required this.entry,
+    required this.scale,
+    required this.onTap,
+  });
+
+  final List<MacroPanel> pages;
+  final int current;
+  final LibraryEntry? entry;
+  final double scale;
+  final ValueChanged<int> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final double w = (108 * scale).clamp(92.0, 120.0);
+    final double rowH = (30 * scale).clamp(24.0, 34.0);
+    final PanelSkin cur = entry?.skinForPage(
+          pages.isEmpty ? null : pages[current.clamp(0, pages.length - 1)].folderId,
+        ) ??
+        kPanelSkins.first;
+    return Container(
+      width: w,
+      margin: const EdgeInsets.fromLTRB(6, 4, 0, 6),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.035),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: ListView.builder(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        itemCount: pages.length,
+        itemBuilder: (BuildContext _, int i) {
+          final MacroPanel p = pages[i];
+          final bool on = i == current;
+          final Color dot =
+              (entry?.skinForPage(p.folderId).glowC ?? cur.glowC);
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => onTap(i),
+            child: Container(
+              height: rowH,
+              margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+              decoration: BoxDecoration(
+                color:
+                    on
+                        ? cur.glowC.withValues(alpha: 0.16)
+                        : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 3,
+                    height: rowH * 0.55,
+                    decoration: BoxDecoration(
+                      color: on ? cur.glowC : Colors.transparent,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      color:
+                          on
+                              ? dot
+                              : dot.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      p.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: on ? Colors.white : Colors.white70,
+                        fontWeight: on ? FontWeight.w500 : FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+              ),
             ),
-            borderRadius: BorderRadius.horizontal(
-              left: Radius.circular(dir < 0 ? 8 : 0),
-              right: Radius.circular(dir > 0 ? 8 : 0),
-            ),
-          ),
-          child: Icon(
-            icon,
-            size: 18,
-            color: Colors.white.withValues(alpha: 0.16),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -1196,46 +1075,66 @@ class _MacroKeyState extends State<_MacroKey> {
                     ]
                     : null,
           ),
-          child: Stack(
-            alignment: Alignment.center,
-            children: <Widget>[
-              if (iconFile != null && iconFile.existsSync())
-                Positioned.fill(
-                  child: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child:
-                        iconAnimated
-                            // 动画 webp：逐帧播放（Image.file 只会画第一帧）。
-                            ? AnimatedWebpIcon(
-                              key: ValueKey<String>(iconFile.path),
-                              file: iconFile,
-                              fit: BoxFit.contain,
-                            )
-                            : Image.file(
-                              iconFile,
-                              fit: BoxFit.contain,
-                              errorBuilder:
-                                  (_, __, ___) => const SizedBox.shrink(),
-                            ),
-                  ),
-                ),
-              if (label.isNotEmpty)
-                Positioned(
-                  bottom: 4,
-                  left: 2,
-                  right: 2,
-                  child: Text(
-                    label,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: _hexColor(w.labelColor, Colors.white),
-                      fontSize: w.fontSize > 0 ? w.fontSize.toDouble() : 13,
+          child: LayoutBuilder(
+            builder: (BuildContext ctx, BoxConstraints c) {
+              // 图标与字号跟着键帽尺寸走：侧栏占走宽度后键变窄，图标自动缩，
+              // 文字自动缩到 9~16 之间，不会被裁或压到图标上。
+              final double hh = c.maxHeight.isFinite ? c.maxHeight : 90;
+              final double shortSide =
+                  (c.maxWidth < hh ? c.maxWidth : hh).clamp(40.0, 220.0);
+              final double iconPad = (shortSide * 0.08).clamp(3.0, 12.0);
+              final double labelSize =
+                  (w.fontSize > 0
+                          ? w.fontSize.toDouble()
+                          : shortSide * 0.14)
+                      .clamp(9.0, 14.0);
+              return Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  if (iconFile != null && iconFile.existsSync())
+                    Positioned.fill(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          iconPad,
+                          iconPad,
+                          iconPad,
+                          label.isEmpty ? iconPad : iconPad + labelSize,
+                        ),
+                        child:
+                            iconAnimated
+                                // 动画 webp：逐帧播放（Image.file 只会画第一帧）。
+                                ? AnimatedWebpIcon(
+                                  key: ValueKey<String>(iconFile.path),
+                                  file: iconFile,
+                                  fit: BoxFit.contain,
+                                )
+                                : Image.file(
+                                  iconFile,
+                                  fit: BoxFit.contain,
+                                  errorBuilder:
+                                      (_, __, ___) => const SizedBox.shrink(),
+                                ),
+                      ),
                     ),
-                  ),
-                ),
-            ],
+                  if (label.isNotEmpty)
+                    Positioned(
+                      bottom: 4,
+                      left: 2,
+                      right: 2,
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: _hexColor(w.labelColor, Colors.white),
+                          fontSize: labelSize,
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),
@@ -1275,7 +1174,7 @@ class _SkinSheet extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           const Text(
-            '只作用于当前面板，切换面板各自保留',
+            '只作用于正在看的这一页，其它页各自保留',
             style: TextStyle(color: Colors.white54, fontSize: 12),
           ),
           const SizedBox(height: 12),
