@@ -76,6 +76,7 @@ class MacroLibrary {
 
   static const String _kCurrent = 'currentId';
   static const String _kEntries = 'entries';
+  static const String _kPageNav = 'pageNav';
 
   void _ensure() {
     if (!_panels.existsSync()) _panels.createSync(recursive: true);
@@ -119,6 +120,20 @@ class MacroLibrary {
     final Object? id = _readIndexRaw()[_kCurrent];
     if (id == null || id.toString().isEmpty) return null;
     return id.toString();
+  }
+
+  /// 翻页方式（用户在面板页设，跨面板共用）：`swipe` / `edge` / `both`。
+  /// 未设置过返回空串，调用方自行给默认值。
+  String pageNav() {
+    final Object? v = _readIndexRaw()[_kPageNav];
+    return v is String ? v : '';
+  }
+
+  /// 记住翻页方式（写顶层字段，不影响 entries）。
+  void setPageNav(String mode) {
+    final Map<String, dynamic> raw = _readIndexRaw();
+    raw[_kPageNav] = mode;
+    _writeIndexRaw(raw);
   }
 
   void _save(List<LibraryEntry> list, String? current) {

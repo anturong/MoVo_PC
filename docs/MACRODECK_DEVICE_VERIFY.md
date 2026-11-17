@@ -171,3 +171,25 @@
 **6. 验证**
 - analyze 0 issue；测试 292 → **293 全绿**（新增 `parsePages` 多页用例：2 页、默认页排第一、第 2 页 9 键、`columns=3`、`parse()` 仍只取默认页）。
 - 真机：2074 装 → 面板页出现 `1/2 页`，切页后 9 键显示但图标空（定位到上面第 4 条）→ 2075 修图标 → 2076 修 3×3。最终第 2 页 3×3 九宫格，Chrome / Edge / 蝴蝶 / 回收站 / VLC / PocketNAS / 人脸 / Steam / note-gen 全部渲染。
+
+## r14（2077）：翻页改成「划动 / 边缘菜单」，去掉挡键的白提示条
+
+用户反馈：第 2 页底行被一条白色横条压住、页码只能点 chip 循环翻、"这个设计不好"，要求「划动翻页或者边框选择菜单，允许用户设置」。
+
+**1. 三种翻页方式，用户可选（`MacroPageNav`）**
+- `swipe` 滑动翻页 / `edge` 边缘菜单 / `both` 两者都开（默认）。存在 `macro_library/index.json` 顶层 `pageNav` 字段，跨面板共用，重启保留（`MacroLibrary.pageNav()/setPageNav()`）。
+- 滑动：多页且 `canSwipe` 时主体换 `PageView.builder` + `PageController`，`onPageChanged` 同步 `_pageIndex` 并 `_stateIndex.clear()`。`GridView` 设 `NeverScrollableScrollPhysics`，横划交给 PageView。
+- 边缘菜单：`canEdge` 时左右各叠一条 26px 宽、120 高的透明热区（很淡的 chevron），点一下弹「页面」弹层。
+
+**2. 顶栏页码 chip 改为入口**
+- 仍是 `1/2 页` 指示，点击改为 `_openPageSheet()`：列出所有页（序号 + 页名 + 键数，点一页即跳）+ 底部「翻页方式」三选一 + 一句说明。
+
+**3. 去掉了白色横条（根因）**
+- 那条不是组件，是 `_toast('第 N/M 页 · 页名')` 的 SnackBar：默认主题浅色、贴底铺满、压住第 3 行。翻页不再弹提示（标头页码已经能看见），`_toast` 统一改深色 floating（`#202A33` 96% + 圆角 + 12px 边距 + 1.4s），即使其它提示也不再挡满底边。
+
+**4. 其它**
+- `_resetPageView()`：换面板 / 重新导入 / 管理页返回后把 PageView 拉回第 0 页，避免停在上一份包的页码。
+- 单页面板不走 PageView，边缘热区也不出现（`pageCount < 2` 直接返回原 body）。
+
+**5. 验证**
+- analyze 0 issue；测试 **293 全绿**；真机 2077：左划到第 2 页（`2/2 页`）、三行 9 键完整可见无遮挡、点右边缘弹出「页面」弹层（Home 15 键 / 启动面板 9 键 + 翻页方式）。切面板弹层里「原图启动」2 页 · 24 键可正常选中。
