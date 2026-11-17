@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -67,8 +68,10 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       final Directory support = await getApplicationSupportDirectory();
       // 解压放后台线程？zip 最大 40 MB / 200 MB 解压，Isolate 更稳；
       // 但 loader 用同步 IO，先直接跑（真机 6 MB 包 < 1s），后续量大再切 Isolate。
-      final MacroLoadedPanel loaded =
-          const MacroZipLoader().load(path, support.path);
+      final MacroLoadedPanel loaded = const MacroZipLoader().load(
+        path,
+        support.path,
+      );
       if (!mounted) return;
       setState(() {
         _loaded = loaded;
@@ -77,8 +80,9 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           if (w.stateMode && w.states.isNotEmpty) {
             int idx = 0;
             if (w.activeStateId != null) {
-              final int found =
-                  w.states.indexWhere((MacroState s) => s.id == w.activeStateId);
+              final int found = w.states.indexWhere(
+                (MacroState s) => s.id == w.activeStateId,
+              );
               if (found >= 0) idx = found;
             }
             _stateIndex[w.id] = idx;
@@ -100,7 +104,12 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     final MacroAction? a = w.shortPressAction;
     if (a != null) {
       if (a.isPressKey && a.key.isNotEmpty) {
-        final int times = a.repeat < 1 ? 1 : a.repeat > 20 ? 20 : a.repeat;
+        final int times =
+            a.repeat < 1
+                ? 1
+                : a.repeat > 20
+                ? 20
+                : a.repeat;
         for (int i = 0; i < times; i++) {
           await widget.onKey?.call(a.pcKey, a.pcMods);
         }
@@ -156,9 +165,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
 
   Widget _buildBody() {
     if (_loading) {
-      return const Center(
-        child: CircularProgressIndicator(color: _accent),
-      );
+      return const Center(child: CircularProgressIndicator(color: _accent));
     }
     if (_error != null) {
       return Center(
@@ -268,7 +275,38 @@ class _MacroKey extends StatefulWidget {
 
 class _MacroKeyState extends State<_MacroKey> {
   bool _pressed = false;
+  bool _glow = false; // 松手后的余辉标记（约 250ms）
+  Timer? _glowTimer;
   static const Color _card = Color(0xFF16202C);
+  static const Color _accent = Color(0xFF4ECCA3);
+
+  @override
+  void dispose() {
+    _glowTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onDown() {
+    _glowTimer?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _pressed = true;
+      _glow = false;
+    });
+  }
+
+  void _onUp() {
+    if (!mounted) return;
+    setState(() {
+      _pressed = false;
+      _glow = true;
+    });
+    // 余辉：松手后高亮保留 250ms 再退去，短按也看得清"我按到了"。
+    _glowTimer?.cancel();
+    _glowTimer = Timer(const Duration(milliseconds: 250), () {
+      if (mounted) setState(() => _glow = false);
+    });
+  }
 
   Color _hexColor(String hex, Color fallback) {
     final String h = hex.replaceFirst('#', '');
@@ -282,58 +320,80 @@ class _MacroKeyState extends State<_MacroKey> {
     final MacroWidget w = widget.widget;
     final bool hasStates = w.stateMode && w.states.isNotEmpty;
     final MacroState? state =
-        hasStates ? w.states[widget.stateIndex.clamp(0, w.states.length - 1)] : null;
+        hasStates
+            ? w.states[widget.stateIndex.clamp(0, w.states.length - 1)]
+            : null;
     final String label = state?.label ?? w.label;
     final String? iconGuid = state?.iconRef ?? w.iconRef;
     final File? iconFile = widget.resolveIcon(iconGuid);
     final Color bg = _hexColor(w.backgroundColor, _card);
 
+    final bool active = _pressed || _glow;
+    // 常态边框全统一（暗灰），不按多态/瞬时区分；按下与否只靠 active 的亮绿发光表达。
+    final Color borderColor = active ? _accent : Colors.white12;
+    final double borderWidth = active ? 2.5 : 1;
+
     return GestureDetector(
-      onTapDown: (_) => setState(() => _pressed = true),
-      onTapUp: (_) => setState(() => _pressed = false),
-      onTapCancel: () => setState(() => _pressed = false),
+      onTapDown: (_) => _onDown(),
+      onTapUp: (_) => _onUp(),
+      onTapCancel: () => _onUp(),
       onTap: widget.onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 80),
-        decoration: BoxDecoration(
-          color: _pressed ? bg.withAlpha(200) : bg,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(
-            color: hasStates ? const Color(0xFF4ECCA3) : Colors.white12,
-            width: hasStates ? 1.5 : 1,
+      child: AnimatedScale(
+        scale: _pressed ? 0.92 : 1.0,
+        duration: const Duration(milliseconds: 90),
+        curve: Curves.easeOut,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 90),
+          decoration: BoxDecoration(
+            color:
+                _pressed
+                    ? _accent.withAlpha(60)
+                    : (_glow ? _accent.withAlpha(28) : bg),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: borderColor, width: borderWidth),
+            boxShadow:
+                active
+                    ? <BoxShadow>[
+                      BoxShadow(
+                        color: _accent.withAlpha(_pressed ? 150 : 90),
+                        blurRadius: _pressed ? 18 : 12,
+                        spreadRadius: 1,
+                      ),
+                    ]
+                    : null,
           ),
-        ),
-        child: Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            if (iconFile != null && iconFile.existsSync())
-              Positioned.fill(
-                child: Padding(
-                  padding: const EdgeInsets.all(6),
-                  child: Image.file(
-                    iconFile,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+          child: Stack(
+            alignment: Alignment.center,
+            children: <Widget>[
+              if (iconFile != null && iconFile.existsSync())
+                Positioned.fill(
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Image.file(
+                      iconFile,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    ),
                   ),
                 ),
-              ),
-            if (label.isNotEmpty)
-              Positioned(
-                bottom: 4,
-                left: 2,
-                right: 2,
-                child: Text(
-                  label,
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: _hexColor(w.labelColor, Colors.white),
-                    fontSize: w.fontSize > 0 ? w.fontSize.toDouble() : 13,
+              if (label.isNotEmpty)
+                Positioned(
+                  bottom: 4,
+                  left: 2,
+                  right: 2,
+                  child: Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: _hexColor(w.labelColor, Colors.white),
+                      fontSize: w.fontSize > 0 ? w.fontSize.toDouble() : 13,
+                    ),
                   ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

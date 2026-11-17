@@ -35,3 +35,20 @@
 - 验证期间按用户要求保持手机屏幕常亮（未发送任何锁屏/熄屏命令）。原 `screen_off_timeout=30000`，验证中被设为 `2147483647`（常亮）；**待用户通知后再恢复原值**。
 - 中途日志里出现过一批 `,`/`m`/`r`/`t`/`i`/`c`/`space`/`b` 按键记录（12:12–12:13），为导入后试用阶段产生，不影响上述对照结论。
 - 全程未改动 PC 端代码、未升版本号；只安装了已编译好的 2064 验证包。
+
+## 补充（2026-11-17 12:49）：按键按下视觉反馈
+
+用户要求按钮按下有明确视觉反馈，方案「缩放 + 发光 + 余辉」，最终实现：
+
+- 常态：所有 15 个按钮边框**统一暗灰**（不按多态/瞬时区分），"开/关/松"等状态文字照旧由图标自带。
+- 按下（`onTapDown`）：按钮 `AnimatedScale` 缩到 0.92 + 边框亮绿 `#4ECCA3` 加粗到 2.5 + 绿色外发光（blur 18）+ 背景泛绿。
+- 松手（`onTapUp`）：进入 250ms 余辉态（`_glow`），高亮逐步退去；`Timer` 到点清零。短按也看得清"按到了"。
+- `dart:async` 提供 Timer；`dispose()` 里 cancel 定时器防泄漏。
+- 验证：analyze 0 issue；282 测试全绿；真机 2066 包截图确认——常态全暗灰、按下仅第一个按钮亮绿缩小发光，其余 14 个不变。
+
+### 本轮出包/签名坑（重要）
+
+- 首次用 `flutter build apk --debug` 编出的是 **Android Debug 签名**（`CN=Android Debug`），无法覆盖手机上 MoVo 签名的包，报 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`。
+- 正解：MacroDeck 验证包必须用 **`--release`** 构建（读 `android/key.properties` → `movo-release.jks`，签名 `CN=MoVo`），才能无损覆盖。
+- 命令：`JAVA_HOME=/d/jdk-17.0.20.1+1 flutter build apk --release --target-platform android-arm64 --build-number=2066`。
+- 构建副本 `D:/MoVoSrcBuild` 的 `test/` 曾落后于归档仓库（缺 5 个测试文件）导致 13 个旧测试失败；从归档 `cp -r test/.` 同步后 282 全绿。**改代码后记得同步 lib + test 两侧**。
