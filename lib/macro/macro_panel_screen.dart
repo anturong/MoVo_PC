@@ -76,13 +76,17 @@ class MacroPageNav {
 /// 与软件 A（语音到 PC）/ 软件 B（电视蓝牙键盘）并列，独立页面、独立生命周期。
 /// 不占蓝牙 HID 注册、不碰 WS 单例连接——发键通过 [onKey] 回调交给主页现有通道。
 ///
-/// 职责边界：解析出的 flows 只做「短按 → press-key → key 消息」这一条翻译；
-/// 不执行 MacroDeck 插件、不解释其它 blockType（降级为灰块 + 提示）。
+/// 职责边界：解析出的 flows 只做两种翻译——
+///  `press-key` → WS `key` 消息；`launch-application` → WS `launch` 消息。
+/// 不执行 MacroDeck 插件、不解释其它 blockType（降级为提示）。
 class MacroPanelScreen extends StatefulWidget {
   /// 发键回调：(键名, 修饰键列表)。由主页注入，接到现有 WS 的 `key` 消息。
   final Future<void> Function(String key, List<String> mods)? onKey;
 
-  const MacroPanelScreen({super.key, this.onKey});
+  /// 启动程序回调：(路径, 参数, 是否管理员)。由主页注入，发 WS `launch` 消息。
+  final Future<void> Function(String path, String args, bool admin)? onLaunch;
+
+  const MacroPanelScreen({super.key, this.onKey, this.onLaunch});
 
   @override
   State<MacroPanelScreen> createState() => _MacroPanelScreenState();
@@ -513,6 +517,12 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         KeySound.tap();
         // 按键震动：受标头震动 chip 控制，开则原生强震一下（80ms 满幅）。
         if (MacroHaptics.vibration) MacroHaptics.strong();
+      } else if (a.isLaunch) {
+        // 桌面快捷启动：把 MacroDeck 里存的本机路径发给 PC，由 PC 端 Popen 拉起。
+        await widget.onLaunch?.call(a.launchPath, a.launchArgs, a.launchAdmin);
+        KeySound.tap();
+        if (MacroHaptics.vibration) MacroHaptics.strong();
+        _toast('叫 PC 启动：${_exeName(a.launchPath)}');
       } else if (a.isUnknown) {
         _toast('该按钮动作暂不支持：${a.blockType}');
       }
@@ -524,6 +534,14 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         _stateIndex[w.id] = (cur + 1) % w.states.length;
       });
     }
+  }
+
+  /// 取路径里最后一段当显示名（`...\chrome.exe` → `chrome.exe`；URI 直接回原串）。
+  String _exeName(String path) {
+    final String p = path.trim();
+    if (p.contains('://')) return p;
+    final int i = p.lastIndexOf(RegExp(r'[\\/]'));
+    return i >= 0 && i < p.length - 1 ? p.substring(i + 1) : p;
   }
 
   /// 提示条：深色浮起、贴底但不压满屏、1.4s 自动收。

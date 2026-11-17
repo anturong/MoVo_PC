@@ -1,11 +1,13 @@
 """MoVo PC 端服务：WSS 接收文字/按键，直接在本机打字。"""
 
 import asyncio
+import ctypes
 import json
 import multiprocessing as mp
 import os
 import queue
 import shutil
+import subprocess
 import time
 import socket
 import ssl
@@ -184,6 +186,43 @@ def pick_free_port(lo=30000, hi=60000):
         finally:
             s.close()
     return 8888
+
+
+def _launch_app(path, args="", admin=False):
+    """MacroDeck「启动程序」键：手机面板点一下，在 PC 上拉起对应程序。
+
+    路径来自 MacroDeck 配置里存的本机路径，必须绝对路径且真实存在；
+    也接受 `steam://rungameid/...` 这类 URI（走 ShellExecute 默认关联）。
+    admin=True 用 runas 提权（会弹 UAC）。返回 (ok, 说明)。
+    """
+    path = (path or "").strip().strip('"')
+    if not path:
+        return False, "路径为空"
+    args = (args or "").strip()
+    is_uri = "://" in path
+    try:
+        if is_uri:
+            # URI / 协议关联：交给 shell 的默认处理
+            os.startfile(path)
+            return True, "uri"
+        if not os.path.isabs(path):
+            return False, "只接受绝对路径"
+        if not os.path.isfile(path):
+            return False, "文件不存在"
+        cwd = os.path.dirname(path) or None
+        if admin:
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", path, args or None, cwd, 1)
+            return (rc > 32), "runas rc=%s" % rc
+        subprocess.Popen(
+            ('"%s" %s' % (path, args)) if args else ('"%s"' % path),
+            cwd=cwd,
+            close_fds=True,
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+        return True, "popen"
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, e)
 
 
 class TextServer:
@@ -442,6 +481,22 @@ class TextServer:
                 self._log(f"⌨️ 按键: {combo}")
             except Exception as e:
                 self._log(f"❌ 按键失败: {combo}: {e}")
+        elif t == "launch":
+            # MacroDeck launch-application：手机面板上的「启动程序」键。
+            # 手机端只把 MacroDeck 里存的本机路径发过来，能不能启动由 PC 判定；
+            # 失败原因回推 launch_ack，手机端弹提示（否则用户只能看 PC 日志）。
+            path = str(data.get("path") or "")
+            args = str(data.get("args") or "")
+            admin = bool(data.get("admin"))
+            ok, why = await loop.run_in_executor(
+                None, _launch_app, path, args, admin)
+            if ok:
+                self._log(f"🚀 启动程序: {path} {args}".rstrip())
+            else:
+                self._log(f"❌ 启动失败: {path} —— {why}")
+            if data.get("ack"):
+                self._push({"type": "launch_ack", "ok": ok,
+                            "path": path, "error": why})
         elif t == "clipmon":
             self._set_clipmon(bool(data.get("on")))
         elif t == "mic":

@@ -250,6 +250,77 @@ void main() {
       expect(p.widgets.first.shortPressAction!.isUnknown, isTrue);
     });
 
+    test('launch-application 解析出路径/参数/提权，不再算 unknown', () {
+      final Map<String, dynamic> flow = <String, dynamic>{
+        'triggerId': 'onShortPress',
+        'children': <dynamic>[
+          <String, dynamic>{
+            'type': 'action',
+            'blockType': MacroAction.kLaunchBlock,
+            'parameters': <dynamic>[
+              <String, dynamic>{
+                'name': 'path',
+                'value':
+                    r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+              },
+              <String, dynamic>{
+                'name': 'arguments',
+                'value': '--start-maximized',
+              },
+              <String, dynamic>{'name': 'StartMethod', 'value': 'start'},
+              <String, dynamic>{'name': 'RunAsAdmin', 'value': true},
+            ],
+          },
+        ],
+      };
+      final String data = jsonEncode(<String, dynamic>{
+        'label': 'Chrome',
+        'flows': jsonEncode(<dynamic>[flow]),
+        'backgroundColor': '#0D1526',
+      });
+      final MacroPanel p = parser.parse(
+        profileFixture(widgets: <Map<String, dynamic>>[
+          _widget(id: 'w', x: 0, y: 0, data: data),
+        ]),
+        const <String>[],
+      );
+      final MacroAction a = p.widgets.first.shortPressAction!;
+      expect(a.isLaunch, isTrue);
+      expect(a.isUnknown, isFalse);
+      expect(
+        a.launchPath,
+        r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+      );
+      expect(a.launchArgs, '--start-maximized');
+      expect(a.launchAdmin, isTrue);
+    });
+
+    test('launch-application 缺 path 时降级为 unknown（不误发空路径）', () {
+      final Map<String, dynamic> flow = <String, dynamic>{
+        'triggerId': 'onShortPress',
+        'children': <dynamic>[
+          <String, dynamic>{
+            'type': 'action',
+            'blockType': MacroAction.kLaunchBlock,
+            'parameters': <dynamic>[
+              <String, dynamic>{'name': 'path', 'value': '  '},
+            ],
+          },
+        ],
+      };
+      final String data = jsonEncode(<String, dynamic>{
+        'label': '',
+        'flows': jsonEncode(<dynamic>[flow]),
+      });
+      final MacroPanel p = parser.parse(
+        profileFixture(widgets: <Map<String, dynamic>>[
+          _widget(id: 'w', x: 0, y: 0, data: data),
+        ]),
+        const <String>[],
+      );
+      expect(p.widgets.first.shortPressAction!.isUnknown, isTrue);
+    });
+
     test('非 Grid 布局抛友好异常', () {
       expect(
         () => parser.parse(profileFixture(layoutType: 'List'), const <String>[]),

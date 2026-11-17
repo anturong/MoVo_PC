@@ -193,3 +193,33 @@
 
 **5. 验证**
 - analyze 0 issue；测试 **293 全绿**；真机 2077：左划到第 2 页（`2/2 页`）、三行 9 键完整可见无遮挡、点右边缘弹出「页面」弹层（Home 15 键 / 启动面板 9 键 + 翻页方式）。切面板弹层里「原图启动」2 页 · 24 键可正常选中。
+
+## r15（2078）+ PC 1.27.2：launch-application 真正落地（桌面快捷启动可用）
+
+上一版这 9 个键点了只弹「该按钮动作暂不支持」。根因不是 PC 收不到，而是**手机端压根没发**——`launch-application` 被归到 `MacroAction.unknown`；同时 PC 端 `server.py` 只有 text / key 等分支，也没有启动程序的通道。两端都补上：
+
+**1. 手机端解析（`macro_manifest.dart`）**
+- `MacroAction` 新增 `launchPath` / `launchArgs` / `launchAdmin` 与工厂 `MacroAction.launch(...)`，`blockType = app.macro-deck.keyboard.launch-application`。
+- 参数名照 MacroDeck：`path` / `arguments` / `RunAsAdmin`（`StartMethod`、`SyncButtonState` 忽略，PC 端不需要）。
+- `isLaunch` 额外要求路径非空：空路径退化成 `unknown`，**绝不发空路径给 PC**。
+- `isUnknown => !isPressKey && !isLaunch`，所以新包不再弹「不支持」。
+
+**2. 手机端发送（`macro_mode.dart` + `home_screen.dart`）**
+- `openMacroPanel` 多一个 `onLaunch` 回调；主页 `_sendLaunch` 发 WS `{"type":"launch","path":..,"args":..,"admin":..}`，复用主页已有连接（不新开 WS）。
+- 反馈：按键音 + 强震 + 深色浮条「叫 PC 启动：chrome.exe」。
+
+**3. PC 端执行（`pc/server.py`，1.27.2）**
+- 新增顶层 `_launch_app(path, args, admin)`：
+  - 含 `://` 的当 URI → `os.startfile`（`steam://rungameid/2114740` 这种键就吃这条）
+  - 否则必须绝对路径 + `os.path.isfile` 存在 → `subprocess.Popen('"exe" args', cwd=exe 所在目录)`
+  - `admin=True` → `ShellExecuteW(..., "runas", ...)`，会弹 UAC
+  - 失败返回原因（路径为空 / 非绝对路径 / 文件不存在 / 异常）
+- 新增 `elif t == "launch"` 分支：`run_in_executor` 里跑，日志打 `🚀 启动程序` 或 `❌ 启动失败: <path> —— <原因>`；`ack=true` 时回推 `launch_ack`。
+
+**4. 版本**
+- PC 端 `version.txt` 1.27.1 → 1.27.2；手机端 build-number 2078。
+- PC 是打包 exe，**必须替换 `C:/Program Files (x86)\MoVo PC\MoVo PC.exe` 并重启进程**才生效（普通权限写不进，需要管理员）。
+
+**5. 验证要点**
+- 真机：第 2 页点 Chrome 键 → PC 上 Chrome 起来 + PC 日志 `🚀 启动程序: C:/Program Files\Google\Chrome\Application\chrome.exe`。
+- 若 PC 端仍是 1.27.1，手机端点了不会有任何反应（旧 server 把未知 type 直接忽略、不报错），所以两端要一起更新。

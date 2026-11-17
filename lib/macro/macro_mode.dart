@@ -13,13 +13,20 @@ import 'macro_panel_screen.dart';
 /// 进页面全屏横屏（复用键盘页的方向接管位），退出锁回竖屏。
 typedef MacroKeySender = Future<void> Function(String key, List<String> mods);
 
+/// 启动程序发送器：(路径, 参数, 管理员)。面板页只透传，真正发 WS 的是主页。
+typedef MacroLaunchSender =
+    Future<void> Function(String path, String args, bool admin);
+
 Future<void> openMacroPanel(
   BuildContext context, {
   MacroKeySender? onKey,
+  MacroLaunchSender? onLaunch,
 }) async {
   final NavigatorState navigator = Navigator.of(context);
   await navigator.push<void>(
-    MaterialPageRoute<void>(builder: (_) => MacroPanelScreen(onKey: onKey)),
+    MaterialPageRoute<void>(
+      builder: (_) => MacroPanelScreen(onKey: onKey, onLaunch: onLaunch),
+    ),
   );
   await lockPortraitOnly();
 }

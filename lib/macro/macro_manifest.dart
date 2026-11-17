@@ -21,18 +21,30 @@ import 'dart:convert';
 ///   图标：{type:'icon-pack', reference:'GUID'}，GUID 经 pack.json 的 icons[].id
 ///         映射到 `icons/GUID/256.webp`（真实文件名就是 GUID，不是 name）。
 
-/// 一个按钮的语义动作。当前真实包 15 个按钮全是 press-key。
+/// 一个按钮的语义动作。目前支持两类：
+///  * `press-key` —— 发一组按键到 PC（欧卡面板那套）；
+///  * `launch-application` —— 让 PC 启动一个程序（桌面快捷启动那套）。
+/// 其它 blockType 仍降级为 [MacroAction.unknown]，只弹提示不执行。
 class MacroAction {
   final String blockType;
   final String key;
   final List<String> modifiers;
   final int repeat;
+  /// launch-application 的目标路径（可执行文件绝对路径，或 `steam://` 之类的 URI）。
+  final String launchPath;
+  /// launch-application 的附加参数（原样交给 PC 端）。
+  final String launchArgs;
+  /// 是否要求 PC 端提权启动（会弹 UAC）。
+  final bool launchAdmin;
 
   const MacroAction._({
     required this.blockType,
     required this.key,
     required this.modifiers,
     required this.repeat,
+    this.launchPath = '',
+    this.launchArgs = '',
+    this.launchAdmin = false,
   });
 
   factory MacroAction.pressKey({
@@ -48,6 +60,22 @@ class MacroAction {
     );
   }
 
+  factory MacroAction.launch({
+    required String path,
+    String args = '',
+    bool admin = false,
+  }) {
+    return MacroAction._(
+      blockType: kLaunchBlock,
+      key: '',
+      modifiers: const <String>[],
+      repeat: 1,
+      launchPath: path,
+      launchArgs: args,
+      launchAdmin: admin,
+    );
+  }
+
   factory MacroAction.unknown(String blockType) => MacroAction._(
     blockType: blockType,
     key: '',
@@ -56,9 +84,14 @@ class MacroAction {
   );
 
   bool get isPressKey => blockType == kPressKeyBlock;
-  bool get isUnknown => !isPressKey;
+  /// 路径为空时不算可执行动作（会退化成 unknown，避免给 PC 发空路径）。
+  bool get isLaunch =>
+      blockType == kLaunchBlock && launchPath.trim().isNotEmpty;
+  bool get isUnknown => !isPressKey && !isLaunch;
 
   static const String kPressKeyBlock = 'app.macro-deck.keyboard.press-key';
+  static const String kLaunchBlock =
+      'app.macro-deck.keyboard.launch-application';
 
   /// 翻译成 PC 端 `key` 消息可接受的键名（对应 pc/input_ops.py 的 combo_for）。
   ///
@@ -405,16 +438,41 @@ class MacroManifestParser {
       if (a is! Map<String, dynamic>) continue;
       final String blockType = (a['blockType'] ?? '').toString();
       if (blockType.isEmpty) continue;
+      final List<dynamic> params =
+          a['parameters'] is List
+              ? a['parameters'] as List<dynamic>
+              : const <dynamic>[];
+      if (blockType == MacroAction.kLaunchBlock) {
+        // MacroDeck 的 launch-application 参数：path / arguments / StartMethod /
+        // RunAsAdmin / SyncButtonState。手机只透传 path/args/admin，其余交给 PC。
+        String path = '';
+        String args = '';
+        bool admin = false;
+        for (final dynamic p in params) {
+          if (p is! Map<String, dynamic>) continue;
+          final String name = (p['name'] ?? '').toString();
+          final Object? value = p['value'];
+          if (name == 'path') path = (value ?? '').toString();
+          if (name == 'arguments' || name == 'args') {
+            args = (value ?? '').toString();
+          }
+          if (name == 'RunAsAdmin') {
+            admin = value == true || value.toString() == 'true';
+          }
+        }
+        if (path.trim().isEmpty) {
+          result.add(MacroAction.unknown(blockType));
+        } else {
+          result.add(MacroAction.launch(path: path, args: args, admin: admin));
+        }
+        continue;
+      }
       if (blockType != MacroAction.kPressKeyBlock) {
         result.add(MacroAction.unknown(blockType));
         continue;
       }
       Object? comboValue;
       Object? repeatValue;
-      final List<dynamic> params =
-          a['parameters'] is List
-              ? a['parameters'] as List<dynamic>
-              : const <dynamic>[];
       for (final dynamic p in params) {
         if (p is! Map<String, dynamic>) continue;
         final String name = (p['name'] ?? '').toString();

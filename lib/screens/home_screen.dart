@@ -626,6 +626,27 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
   }
 
+  /// 让 PC 启动一个程序（MacroDeck 桌面快捷启动键复用这条链路）。
+  /// PC 端 server.py 的 `launch` 分支：只认绝对路径 / URI，失败写 PC 日志。
+  Future<void> _sendLaunch(String path, String args, bool admin) async {
+    if (!_connected || _channel == null) {
+      _setError('ERR 未连接：请先连接 PC');
+      return;
+    }
+    if (path.trim().isEmpty) return;
+    _sendDebugLog('Launch: $path $args'.trimRight());
+    try {
+      _channel!.sink.add(
+        jsonEncode(<String, dynamic>{
+          'type': 'launch',
+          'path': path,
+          'args': args,
+          'admin': admin,
+        }),
+      );
+    } catch (_) {}
+  }
+
   void _sendDraft({bool fromAutoSend = false}) {
     _autoSendTimer?.cancel();
     _autoSendTimer = null;
@@ -870,7 +891,11 @@ class _HomeScreenState extends State<HomeScreen> {
               _MacroDeckEntryCard(
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  openMacroPanel(context, onKey: _sendKey);
+                  openMacroPanel(
+                    context,
+                    onKey: _sendKey,
+                    onLaunch: _sendLaunch,
+                  );
                 },
               ),
             ],
