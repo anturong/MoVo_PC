@@ -146,6 +146,7 @@ pyinstaller --name "MoVo PC" --icon app_new.ico --windowed \
 | [`HANDOFF_2026-11-17.md`](HANDOFF_2026-11-17.md) | **最新交班**：MacroDeck 面板多页 / 常驻左侧窄栏 / 每页独立皮肤 / 删页二次确认、PC 启动通道与连接日志（PC 1.27.3）、本批定位的 6 个故障与根因、298 测试全绿 |
 | [`docs/SESSION_LOG_2026-11-17.md`](docs/SESSION_LOG_2026-11-17.md) | 11-17 会话结论存档：讨论时间线（含每次纠偏）、六条规格级结论、换机器照敲的操作手册（出包/装机/坐标偏移/进程拉起）、版本提交矩阵、遗留项 |
 | [`docs/TRANSCRIPT_2026-11-17.md`](docs/TRANSCRIPT_2026-11-17.md) | 11-17 会话原文（用户 ↔ 助手逐条，91 条提问），已省略工具输出与压缩摘要；完整原始 jsonl 只在本机 |
+| [`docs/skills/movo-tv-keycode-probe/`](docs/skills/movo-tv-keycode-probe/SKILL.md) | **技能快照：电视端蓝牙按键码取证（三码合一）**——先判 HID 通道、再用 `getevent -i` 位图 + `Generic.kl` + 内核映射反推 usage→KEY→Android、用前后帧像素差判「半通」、最后落机型适配档案；附两个探针脚本与坑清单 |
 | [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) | 11-15 交班（十节）：四集合 PC 验收、三个真 bug 与故障记录、B1–B5 设备级记忆、触控板三键修复、v1.29.1 / v1.29.2 出包与真机验收 |
 | [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 11-13 收工交班（**历史快照**，环境路径与待办均已过期）：r1 修订说明与取证记录 |
 | [`pc/BUILD_NOTES.md`](pc/BUILD_NOTES.md) | 打包部署踩坑：PyInstaller / Inno Setup / 远程部署 / 发布流程速查 |
