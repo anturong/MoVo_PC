@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart';
@@ -90,7 +91,52 @@ class MacroZipLoader {
         '包内没有 data/profiles/*.json（可能不是 MacroDeck 便携包）',
       );
     }
+    // 图标路径是按 pack.json 里的 id 拼的，但手工制作的包里目录名可能与 id 不一致
+    // （例如目录叫 pack_b、id 是 GUID），此处把目录名规范成 id，否则图标全部找不到。
+    _normalizePackDirs(out.path);
     return MacroLoadedPanel(panel: _parseDir(out.path), rootDir: out.path);
+  }
+
+  /// 把 `data/icons/packs/<目录>` 里 pack.json 的 `id` 与目录名对齐（目录改名为 id）。
+  ///
+  /// MacroDeck 自己导出的包两者本来就一致，这里是兜底：用户手工改包/换图标时常把
+  /// 目录名写成 pack_b 之类，而解析层是纯函数、只能按 id 拼路径。已有同 id 目录时跳过
+  /// （不覆盖），失败也不影响后续解析（最多图标缺失，不会崩）。
+  void _normalizePackDirs(String rootPath) {
+    final Directory packs = Directory('$rootPath/data/icons/packs');
+    if (!packs.existsSync()) return;
+    final List<File> packFiles = packs
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where(
+          (File f) =>
+              f.path.toLowerCase().replaceAll(r'\', '/').endsWith('/pack.json'),
+        )
+        .toList();
+    for (final File f in packFiles) {
+      final Object? decoded = _tryJsonText(f.readAsStringSync());
+      if (decoded is! Map<String, dynamic>) continue;
+      final String id = (decoded['id'] ?? '').toString().trim();
+      if (id.isEmpty || id.contains('/') || id.contains(r'\')) continue;
+      final Directory dir = f.parent;
+      final String dirName = dir.path.split(RegExp(r'[/\\]')).last;
+      if (dirName == id) continue;
+      final Directory target = Directory('${packs.path}/$id');
+      if (target.existsSync()) continue;
+      try {
+        dir.renameSync(target.path);
+      } catch (_) {
+        // 改名失败保持原样，图标会缺，但不影响面板其余部分可用。
+      }
+    }
+  }
+
+  Object? _tryJsonText(String raw) {
+    try {
+      return jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 从已解压目录读回面板（面板库启动时/管理页缩略图用，不重复解压）。

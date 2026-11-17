@@ -128,6 +128,38 @@ class MacroLibrary {
     });
   }
 
+  /// 从 zip 文件名推展示名：去扩展名 → 去尾部日期/时间戳 → 去 `MacroDeck` 前缀。
+  ///
+  /// `MacroDeck-桌面重绘启动-20261117.zip` → `桌面重绘启动`
+  /// `MacroDeck-欧卡面板-动效版-20261117-1339.zip` → `欧卡面板-动效版`
+  static String panelNameFromZip(String zipPath) {
+    String base = zipPath.split(RegExp(r'[/\\]')).last;
+    base = base.replaceAll(RegExp(r'\.zip$', caseSensitive: false), '');
+    base = base.replaceAll(RegExp(r'[-_ ]?\d{8}([-_ ]?\d{4,6})?$'), '');
+    base = base.replaceAll(
+      RegExp(r'^MacroDeck[-_ ]?', caseSensitive: false),
+      '',
+    );
+    return base.trim();
+  }
+
+  /// MacroDeck 导出时 profile 名恒为「默认配置文件」，这类无区分度的名字一律换成
+  /// zip 文件名；profile 名本身有意义时以 profile 为准。
+  static String displayName(String zipPath, String profileName) {
+    final String fromZip = panelNameFromZip(zipPath);
+    if (fromZip.isEmpty) return profileName;
+    if (_genericNames.contains(profileName.trim())) return fromZip;
+    return profileName;
+  }
+
+  static const Set<String> _genericNames = <String>{
+    '',
+    '默认',
+    '默认配置文件',
+    '面板',
+    '未命名面板',
+  };
+
   /// 导入 zip：解压进库、登记索引；第一个面板自动设为当前。返回新条目。
   ///
   /// 原 zip 不复制——解压内容已落私有目录，调用方可删原文件。
@@ -142,7 +174,7 @@ class MacroLibrary {
     );
     final LibraryEntry entry = LibraryEntry(
       id: id,
-      name: loaded.panel.name,
+      name: displayName(zipPath, loaded.panel.name),
       keyCount: loaded.panel.widgets.length,
       importedAt: DateTime.now().toIso8601String(),
     );

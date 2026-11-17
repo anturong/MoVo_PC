@@ -153,4 +153,94 @@ void main() {
     expect(skinById('ice').name, '冰川蓝');
     expect(skinById('nope').id, kPanelSkins.first.id);
   });
+
+  test('展示名：去日期/时间戳与 MacroDeck 前缀', () {
+    expect(
+      MacroLibrary.panelNameFromZip('/sdcard/Download/MacroDeck-桌面重绘启动-20261117.zip'),
+      '桌面重绘启动',
+    );
+    expect(
+      MacroLibrary.panelNameFromZip(
+        r'C:\Users\x\Desktop\MacroDeck-欧卡面板-动效版-20261117-1339.zip',
+      ),
+      '欧卡面板-动效版',
+    );
+    expect(MacroLibrary.panelNameFromZip('MacroDeck.zip'), '');
+  });
+
+  test('展示名：profile 名是「默认配置文件」时用 zip 名，有意义时保留 profile 名', () {
+    expect(
+      MacroLibrary.displayName('MacroDeck-桌面原图启动-20261117.zip', '默认配置文件'),
+      '桌面原图启动',
+    );
+    expect(MacroLibrary.displayName('MacroDeck-a-20260101.zip', '我的卡车面板'), '我的卡车面板');
+    expect(MacroLibrary.displayName('MacroDeck.zip', '默认配置文件'), '默认配置文件');
+  });
+
+  test('图标目录名与 pack id 不一致时，导入后仍能解析到图标文件', () {
+    const String packId = 'GUID-1';
+    const String iconGuid = 'icon-a';
+    final String profile = jsonEncode(<String, dynamic>{
+      'id': 'p-mismatch',
+      'name': '默认配置文件',
+      'layoutType': 'Grid',
+      'defaultRows': 1,
+      'defaultColumns': 1,
+      'folders': <dynamic>[
+        <String, dynamic>{
+          'id': 'f',
+          'isDefault': true,
+          'widgets': <dynamic>[
+            <String, dynamic>{
+              'id': 'w-0',
+              'type': 'ActionButton',
+              'positionX': 0,
+              'positionY': 0,
+              'data': jsonEncode(<String, dynamic>{
+                'label': 'A',
+                'icon': <String, dynamic>{
+                  'type': 'icon-pack',
+                  'reference': iconGuid,
+                },
+              }),
+            },
+          ],
+        },
+      ],
+    });
+    final String pack = jsonEncode(<String, dynamic>{
+      'id': packId,
+      'name': 'Imported Icons',
+      'icons': <dynamic>[
+        <String, dynamic>{
+          'id': iconGuid,
+          'availableSizes': <int>[256],
+          'isAnimated': false,
+        },
+      ],
+    });
+    // 关键：目录名故意叫 pack_b，与 pack.json 里的 id 不一致。
+    final Archive archive = Archive();
+    archive.addFile(ArchiveFile.string('data/profiles/p.json', profile));
+    archive.addFile(
+      ArchiveFile.string('data/icons/packs/pack_b/pack.json', pack),
+    );
+    archive.addFile(
+      ArchiveFile.bytes(
+        'data/icons/packs/pack_b/icons/$iconGuid/256.webp',
+        <int>[1, 2, 3, 4],
+      ),
+    );
+    final String zipPath = '${tmp.path}/MacroDeck-错目录名-20260101.zip';
+    File(zipPath).writeAsBytesSync(ZipEncoder().encode(archive));
+
+    final LibraryEntry e = lib.importZip(zipPath);
+    // 展示名取 zip 名（profile 名是「默认配置文件」）
+    expect(e.name, '错目录名');
+    final MacroLoadedPanel loaded = lib.load(e.id)!;
+    final String? abs = loaded.iconAbsolutePath(iconGuid);
+    expect(abs, isNotNull);
+    expect(File(abs!).existsSync(), isTrue, reason: '目录应已规范成 pack id');
+    expect(abs, contains('/$packId/icons/$iconGuid/'));
+  });
 }
