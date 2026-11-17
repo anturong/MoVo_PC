@@ -1,0 +1,284 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:movo_input/macro/macro_manifest.dart';
+
+/// 按真实便携包 schema 造的最小夹具：
+/// profile → folders[0].widgets[0].data(字符串) → flows(字符串) → children[].parameters.combo.value
+String profileFixture({
+  String layoutType = 'Grid',
+  int rows = 3,
+  int cols = 5,
+  List<Map<String, dynamic>>? widgets,
+}) {
+  final List<Map<String, dynamic>> ws = widgets ?? <Map<String, dynamic>>[
+    _widget(
+      id: 'w-e',
+      x: 0,
+      y: 0,
+      data: _data(label: 'E', comboKey: 'E'),
+    ),
+  ];
+  return jsonEncode(<String, dynamic>{
+    'id': '268b8ec7',
+    'name': '默认配置文件',
+    'layoutType': layoutType,
+    'defaultRows': rows,
+    'defaultColumns': cols,
+    'folders': <dynamic>[
+      <String, dynamic>{
+        'id': 'folder-1',
+        'isDefault': true,
+        'widgets': ws,
+      },
+    ],
+  });
+}
+
+Map<String, dynamic> _widget({
+  required String id,
+  required int x,
+  required int y,
+  required String data,
+  String type = 'ActionButton',
+  int width = 1,
+  int height = 1,
+}) {
+  return <String, dynamic>{
+    'id': id,
+    'type': type,
+    'positionX': x,
+    'positionY': y,
+    'width': width,
+    'height': height,
+    'data': data,
+    'isPinned': false,
+  };
+}
+
+/// data 是二次 JSON 字符串；flows 又是三次 JSON 字符串。
+String _data({
+  required String label,
+  required String comboKey,
+  List<String> modifiers = const <String>[],
+  String trigger = 'onShortPress',
+  String blockType = MacroAction.kPressKeyBlock,
+  Map<String, dynamic>? extra,
+}) {
+  final Map<String, dynamic> flow = <String, dynamic>{
+    'triggerId': trigger,
+    'children': <dynamic>[
+      <String, dynamic>{
+        'type': 'action',
+        'blockType': blockType,
+        'parameters': <dynamic>[
+          <String, dynamic>{
+            'name': 'combo',
+            'value': <String, dynamic>{'modifiers': modifiers, 'key': comboKey},
+          },
+          <String, dynamic>{'name': 'repeat', 'value': 1},
+        ],
+      },
+    ],
+  };
+  final Map<String, dynamic> data = <String, dynamic>{
+    'label': label,
+    'flows': jsonEncode(<dynamic>[flow]),
+    'fontSize': 13,
+    'textAlign': 'center',
+    'labelPosition': 'bottom',
+    'backgroundColor': '#0D1526',
+    'labelColor': '#DCE8F7',
+  };
+  if (extra != null) data.addAll(extra);
+  return jsonEncode(data);
+}
+
+String packFixture() => jsonEncode(<String, dynamic>{
+      'id': '01a1e680',
+      'icons': <dynamic>[
+        <String, dynamic>{
+          'id': '01a1e724-458b',
+          'name': 'ets2-cruise-off',
+          'availableSizes': <dynamic>[128, 256, 512],
+        },
+      ],
+    });
+
+void main() {
+  const MacroManifestParser parser = MacroManifestParser();
+
+  group('MacroDeck 便携包解析（真实 schema）', () {
+    test('3×5 网格与按钮基本字段', () {
+      final MacroPanel p = parser.parse(profileFixture(), <String>[packFixture()]);
+      expect(p.rows, 3);
+      expect(p.columns, 5);
+      expect(p.widgets.length, 1);
+      final MacroWidget w = p.widgets.first;
+      expect(w.isActionButton, isTrue);
+      expect(w.positionX, 0);
+      expect(w.positionY, 0);
+      expect(w.width, 1);
+      expect(w.label, 'E');
+    });
+
+    test('三层 JSON 解包：press-key 的 combo 取到 E', () {
+      final MacroPanel p = parser.parse(profileFixture(), const <String>[]);
+      final MacroAction? a = p.widgets.first.shortPressAction;
+      expect(a, isNotNull);
+      expect(a!.isPressKey, isTrue);
+      expect(a.key, 'E');
+      expect(a.repeat, 1);
+    });
+
+    test('大写字母键翻译成 PC 小写（避免 combo_for 误加 shift）', () {
+      final MacroPanel p = parser.parse(profileFixture(), const <String>[]);
+      expect(p.widgets.first.shortPressAction!.pcKey, 'e');
+    });
+
+    test('MacroDeck 键名映射到 keyboard 库命名', () {
+      const Map<String, String> cases = <String, String>{
+        'Comma': ',',
+        'Period': '.',
+        'Space': 'space',
+        'Escape': 'esc',
+        'Enter': 'enter',
+        'PageUp': 'pgup',
+        'F1': 'f1',
+        'A': 'a',
+      };
+      cases.forEach((String macro, String pc) {
+        final String data = _data(label: macro, comboKey: macro);
+        final MacroPanel p = parser.parse(
+          profileFixture(widgets: <Map<String, dynamic>>[
+            _widget(id: 'w', x: 0, y: 0, data: data),
+          ]),
+          const <String>[],
+        );
+        expect(p.widgets.first.shortPressAction!.pcKey, pc, reason: macro);
+      });
+    });
+
+    test('修饰键映射（Ctrl/Shift）', () {
+      final String data = _data(
+        label: 'Ctrl+Shift+E',
+        comboKey: 'E',
+        modifiers: <String>['Ctrl', 'Shift'],
+      );
+      final MacroPanel p = parser.parse(
+        profileFixture(widgets: <Map<String, dynamic>>[
+          _widget(id: 'w', x: 0, y: 0, data: data),
+        ]),
+        const <String>[],
+      );
+      expect(p.widgets.first.shortPressAction!.pcMods, <String>['ctrl', 'shift']);
+    });
+
+    test('多态按钮：4 个状态与图标引用解析', () {
+      final Map<String, dynamic> extra = <String, dynamic>{
+        'stateMode': true,
+        'activeStateId': 'off',
+        'cycleStatesOnPress': true,
+        'states': <dynamic>[
+          <String, dynamic>{
+            'id': 'off',
+            'label': '关',
+            'appearance': <String, dynamic>{
+              'icon': <String, dynamic>{
+                'type': 'icon-pack',
+                'reference': 'icon-off',
+              },
+            },
+          },
+          <String, dynamic>{
+            'id': 'slow',
+            'label': '慢',
+            'appearance': <String, dynamic>{
+              'icon': <String, dynamic>{
+                'type': 'icon-pack',
+                'reference': 'icon-slow',
+              },
+            },
+          },
+        ],
+      };
+      final MacroPanel p = parser.parse(
+        profileFixture(widgets: <Map<String, dynamic>>[
+          _widget(id: 'w', x: 2, y: 1, data: _data(label: '', comboKey: 'P', extra: extra)),
+        ]),
+        const <String>[],
+      );
+      final MacroWidget w = p.widgets.first;
+      expect(w.stateMode, isTrue);
+      expect(w.cycleStatesOnPress, isTrue);
+      expect(w.activeStateId, 'off');
+      expect(w.states.length, 2);
+      expect(w.states.first.label, '关');
+      expect(w.states.first.iconRef, 'icon-off');
+    });
+
+    test('图标 guid 经 pack.json 映射到 256.webp', () {
+      final String data = jsonEncode(<String, dynamic>{
+        'label': 'H',
+        'flows': '[]',
+        'icon': <String, dynamic>{'type': 'icon-pack', 'reference': '01a1e724-458b'},
+      });
+      final MacroPanel p = parser.parse(
+        profileFixture(widgets: <Map<String, dynamic>>[
+          _widget(id: 'w', x: 4, y: 0, data: data),
+        ]),
+        <String>[packFixture()],
+      );
+      expect(
+        p.iconPath(p.widgets.first.iconRef),
+        'data/icons/packs/01a1e680/icons/01a1e724-458b/256.webp',
+      );
+    });
+
+    test('未知 blockType 降级为 unknown，不抛异常', () {
+      final String data = _data(
+        label: '未知',
+        comboKey: '',
+        blockType: 'app.macro-deck.some.other-action',
+      );
+      final MacroPanel p = parser.parse(
+        profileFixture(widgets: <Map<String, dynamic>>[
+          _widget(id: 'w', x: 0, y: 0, data: data),
+        ]),
+        const <String>[],
+      );
+      expect(p.widgets.first.shortPressAction!.isUnknown, isTrue);
+    });
+
+    test('非 Grid 布局抛友好异常', () {
+      expect(
+        () => parser.parse(profileFixture(layoutType: 'List'), const <String>[]),
+        throwsA(isA<MacroManifestException>()),
+      );
+    });
+
+    test('损坏 JSON 抛异常，字段缺失走默认值不崩', () {
+      expect(
+        () => parser.parse('not json', const <String>[]),
+        throwsA(isA<MacroManifestException>()),
+      );
+      final MacroPanel p = parser.parse(
+        jsonEncode(<String, dynamic>{
+          'layoutType': 'Grid',
+          'folders': <dynamic>[
+            <String, dynamic>{
+              'widgets': <dynamic>[
+                <String, dynamic>{'type': 'ActionButton', 'data': '{}'},
+              ],
+            },
+          ],
+        }),
+        const <String>[],
+      );
+      expect(p.rows, 3); // defaultRows 缺失 → 3
+      expect(p.columns, 5);
+      expect(p.widgets.first.positionX, 0);
+      expect(p.widgets.first.shortPressAction, isNull);
+    });
+  });
+}

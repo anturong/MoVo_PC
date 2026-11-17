@@ -141,6 +141,7 @@ pyinstaller --name "MoVo PC" --icon app_new.ico --windowed \
 | [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | **使用指南（面向使用者）**：四个通道分别是什么、三个面板怎么切、Android TV / Windows 两条连接路径、Windows 必须手动勾选 HID 服务、顶栏控件对照、三颗灯的语义、`Std`/`Compat` 差异、常见问题速查 |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | **当前进度与后续计划**（最新）：进度总览、计划 2 已闭环结论、计划 3 下一步 N1–N5、XInput 桥接设计、真机待补测统一清单、待评估项 |
 | [`docs/BT_HID_TROUBLESHOOTING.md`](docs/BT_HID_TROUBLESHOOTING.md) | **蓝牙 HID 排障手册**：症状对照表、三层取证法、描述符缓存（111B/65B/90B/144B/229B）的成因、修法与「缓存为空自动重走 SDP」正向补充（3.2.3）、Windows 服务未启用与 SDP 缓存两个不同的坑、UI 与 adb 的坑、验收脚本、调试痕迹还原清单 |
+| [`docs/MACRODECK_INTEGRATION.md`](docs/MACRODECK_INTEGRATION.md) | **MacroDeck 自定义面板（软件 C）**：两类导出包区别（加密全量备份 vs 便携包）、真实 schema 逐字段（三层 JSON / press-key / GUID 图标）、zip→解析→触控→WS key 数据流、PC 零改动原因、文件落点与验收 |
 | [`BUILD_REPRODUCE.md`](BUILD_REPRODUCE.md) | 打包复现指南（**基准为 11-13 的 1.28.0 r1**，当前出包方式见文首横幅）：版本锁定 / 命令 / 验收 / 可复现边界 |
 | [`HANDOFF_2026-11-15.md`](HANDOFF_2026-11-15.md) | **最新交班（十节）**：四集合 PC 验收、三个真 bug 与踩坑记录、B1–B5 设备级记忆、触控板三键修复、v1.29.1 / v1.29.2 出包与真机验收、投影缓存闭环、当日优先级落地对照表与环境速查 |
 | [`HANDOFF_2026-11-13.md`](HANDOFF_2026-11-13.md) | 11-13 收工交班（**历史快照**，环境路径与待办均已过期）：r1 修订说明与取证记录 |
