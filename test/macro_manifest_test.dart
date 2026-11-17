@@ -280,5 +280,50 @@ void main() {
       expect(p.widgets.first.positionX, 0);
       expect(p.widgets.first.shortPressAction, isNull);
     });
+
+    test('多页 profile：parsePages 返回全部文件夹，默认页排第一，parse 仍只取默认页', () {
+      final Map<String, dynamic> home = <String, dynamic>{
+        'id': 'folder-home',
+        'isDefault': true,
+        'widgets': <dynamic>[
+          _widget(id: 'w-e', x: 0, y: 0, data: _data(label: 'E', comboKey: 'E')),
+        ],
+      };
+      final Map<String, dynamic> launcher = <String, dynamic>{
+        'id': 'folder-launch',
+        'name': '启动面板',
+        'isDefault': false,
+        'widgets': <dynamic>[
+          for (int i = 0; i < 9; i++)
+            _widget(
+              id: 'w$i',
+              x: i % 3,
+              y: i ~/ 3,
+              data: _data(label: 'K$i', comboKey: 'A'),
+            ),
+        ],
+      };
+      // 故意把非默认页放在前面，验证默认页会被提到第 0 页。
+      final String raw = jsonEncode(<String, dynamic>{
+        'id': 'p1',
+        'name': '默认配置文件',
+        'layoutType': 'Grid',
+        'defaultRows': 3,
+        'defaultColumns': 3,
+        'folders': <dynamic>[launcher, home],
+      });
+
+      const MacroManifestParser parser = MacroManifestParser();
+      final List<MacroPanel> pages = parser.parsePages(raw, const <String>[]);
+      expect(pages.length, 2);
+      expect(pages.first.widgets.length, 1); // 默认页在前
+      expect(pages[1].name, '启动面板');
+      expect(pages[1].widgets.length, 9);
+      expect(pages[1].columns, 3); // 按坐标推断成 3×3，而不是全局 defaultColumns
+      expect(pages[1].rows, 3);
+
+      // 旧接口语义不变：只返回默认页。
+      expect(parser.parse(raw, const <String>[]).widgets.length, 1);
+    });
   });
 }

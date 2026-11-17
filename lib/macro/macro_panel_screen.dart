@@ -58,6 +58,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   String? _error;
   bool _loading = false;
   final Map<String, int> _stateIndex = <String, int>{}; // widgetId -> 当前态序号
+  int _pageIndex = 0; // 多页面板（profile 多个 folders）当前页，0 起
 
   static const Color _bg = Color(0xFF0B1017);
   static const Color _accent = Color(0xFF4ECCA3);
@@ -95,6 +96,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         _library = lib;
         _entry = cur;
         _loaded = loaded;
+        _pageIndex = 0;
       });
     } catch (_) {
       // 库初始化失败不阻塞页面，仍可手动导入。
@@ -138,6 +140,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         _entry = entry;
         _loaded = loaded;
         _stateIndex.clear();
+        _pageIndex = 0;
         _loading = false;
       });
     } catch (e) {
@@ -160,6 +163,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       _entry = cur;
       _loaded = loaded;
       _stateIndex.clear();
+      _pageIndex = 0;
     });
   }
 
@@ -208,8 +212,11 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       context: context,
       backgroundColor: const Color(0xFF151D26),
       isScrollControlled: true,
-      builder: (BuildContext ctx) =>
-          _PanelSheet(entries: all, currentId: curId),
+      builder: (BuildContext ctx) => _PanelSheet(
+        entries: all,
+        currentId: curId,
+        library: lib,
+      ),
     );
     if (picked == null || !mounted || picked.id == curId) return;
     lib.setCurrent(picked.id);
@@ -219,8 +226,21 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       _entry = lib.currentEntry();
       _loaded = loaded;
       _stateIndex.clear();
+      _pageIndex = 0;
     });
     _toast('已切换：${picked.name}');
+  }
+
+  /// 顶栏页码：多页面板（profile 多个 folders）切到下一页，循环。
+  void _nextPage() {
+    final MacroLoadedPanel? l = _loaded;
+    if (l == null || l.pageCount < 2) return;
+    setState(() {
+      _pageIndex = (_pageIndex + 1) % l.pageCount;
+      _stateIndex.clear(); // 换页后多态键状态按新页重建
+    });
+    KeySound.tap();
+    _toast('第 ${_pageIndex + 1}/${l.pageCount} 页 · ${l.allPages[_pageIndex].name}');
   }
 
   /// 顶栏喇叭：按键音开关（与蓝牙页共用 KeySound 单例）。
@@ -326,6 +346,14 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           swatch: skin.glowC,
           onTap: _entry == null || _loading ? null : _openSkinPicker,
         ),
+        // 页码 chip：只在多页面板（profile 含多个 folders）出现，点一下切下一页。
+        if ((_loaded?.pageCount ?? 1) > 1)
+          _chip(
+            s,
+            icon: Icons.layers_outlined,
+            label: '${_pageIndex + 1}/${_loaded!.pageCount} 页',
+            onTap: _loading ? null : _nextPage,
+          ),
         _chip(
           s,
           icon: conn ? Icons.cloud_done : Icons.cloud_off,
@@ -562,7 +590,9 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       );
     }
 
-    final MacroPanel p = loaded.panel;
+    // 多页面板：渲染当前页（默认页在第 0 页），页码 chip 切换。
+    final List<MacroPanel> pages = loaded.allPages;
+    final MacroPanel p = pages[pages.isEmpty ? 0 : _pageIndex % pages.length];
     // 首次进页/换面板后初始化多态键的起始态（幂等：已有索引不重置）。
     for (final MacroWidget w in p.widgets) {
       if (w.stateMode &&
@@ -675,12 +705,15 @@ class _MacroKeyState extends State<_MacroKey> {
   @override
   Widget build(BuildContext context) {
     final MacroWidget w = widget.widget;
-    final bool hasStates = w.stateMode && w.states.isNotEmpty;
+    // 只要带 states 就取用：单态键（stateMode=false）的图标/文字也存在 states[0] 里，
+    // 例如「桌面启动」包的 launch-application 键——data.icon 为空，图标只在 states 中。
+    final bool hasStates = w.states.isNotEmpty;
     final MacroState? state =
         hasStates
             ? w.states[widget.stateIndex.clamp(0, w.states.length - 1)]
             : null;
-    final String label = state?.label ?? w.label;
+    final String label =
+        (state?.label.isNotEmpty ?? false) ? state!.label : w.label;
     final String? iconGuid = state?.iconRef ?? w.iconRef;
     final File? iconFile = widget.resolveIcon(iconGuid);
     final bool iconAnimated = widget.isAnimatedIcon(iconGuid);
@@ -913,14 +946,36 @@ class _SkinTile extends StatelessWidget {
 ///
 /// 卡片配色取该面板自己的皮肤（底色 / 键色 / 发光色），中间画键位缩略网格，
 /// 底部 `>_` + 键数；当前面板显示亮边 + 勾。
-class _PanelSheet extends StatelessWidget {
-  const _PanelSheet({required this.entries, required this.currentId});
+class _PanelSheet extends StatefulWidget {
+  const _PanelSheet({
+    required this.entries,
+    required this.currentId,
+    required this.library,
+  });
 
   final List<LibraryEntry> entries;
   final String? currentId;
+  final MacroLibrary library;
+
+  @override
+  State<_PanelSheet> createState() => _PanelSheetState();
+}
+
+class _PanelSheetState extends State<_PanelSheet> {
+  /// 打开弹层时一次性把每个面板读出来，供卡片做真实图标缩略（避免每帧重读）。
+  final Map<String, MacroLoadedPanel?> _loaded = <String, MacroLoadedPanel?>{};
+
+  @override
+  void initState() {
+    super.initState();
+    for (final LibraryEntry e in widget.entries) {
+      _loaded[e.id] = widget.library.load(e.id);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final List<LibraryEntry> entries = widget.entries;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
       child: Column(
@@ -949,7 +1004,7 @@ class _PanelSheet extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           SizedBox(
-            height: 112,
+            height: 176,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               itemCount: entries.length,
@@ -957,10 +1012,11 @@ class _PanelSheet extends StatelessWidget {
               itemBuilder: (BuildContext _, int i) {
                 final LibraryEntry e = entries[i];
                 return SizedBox(
-                  width: 118,
+                  width: 152,
                   child: _PanelTile(
                     entry: e,
-                    selected: e.id == currentId,
+                    loaded: _loaded[e.id],
+                    selected: e.id == widget.currentId,
                     onTap: () => Navigator.of(context).pop(e),
                   ),
                 );
@@ -976,13 +1032,87 @@ class _PanelSheet extends StatelessWidget {
 class _PanelTile extends StatelessWidget {
   const _PanelTile({
     required this.entry,
+    required this.loaded,
     required this.selected,
     required this.onTap,
   });
 
   final LibraryEntry entry;
+
+  /// 该面板已解析的内容，用来画真实图标缩略（缩放打开弹层时批量读好）。
+  final MacroLoadedPanel? loaded;
   final bool selected;
   final VoidCallback onTap;
+
+  /// 缩略预览：优先用面板真实按钮图标（与管理页小卡一致）；读不到才退化成色块网格。
+  Widget _thumb(PanelSkin skin) {
+    final MacroLoadedPanel? l = loaded;
+    if (l == null) return _miniGrid(skin);
+    final MacroPanel p = l.panel;
+    final List<MacroWidget> ws = p.widgets;
+    if (ws.isEmpty) return _miniGrid(skin);
+    final int cols = p.columns.clamp(1, 6);
+    final int rows = (ws.length / cols).ceil().clamp(1, 3);
+    return SizedBox(
+      height: 34.0 * rows,
+      child: Column(
+        children: List<Widget>.generate(rows, (int r) {
+          return Expanded(
+            child: Row(
+              children: List<Widget>.generate(cols, (int c) {
+                final int idx = r * cols + c;
+                if (idx >= ws.length) {
+                  return const Expanded(child: SizedBox.shrink());
+                }
+                return Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(1),
+                    child: _cell(ws[idx], skin),
+                  ),
+                );
+              }),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  Widget _cell(MacroWidget w, PanelSkin skin) {
+    final String? guid =
+        w.iconRef ?? (w.states.isNotEmpty ? w.states.first.iconRef : null);
+    final String? abs = loaded?.iconAbsolutePath(guid);
+    if (abs != null) {
+      final File f = File(abs);
+      if (f.existsSync()) {
+        return Image.file(
+          f,
+          fit: BoxFit.contain,
+          errorBuilder: (_, __, ___) => _blankCell(skin),
+        );
+      }
+    }
+    return _blankCell(skin);
+  }
+
+  Widget _blankCell(PanelSkin skin) => Container(
+    decoration: BoxDecoration(
+      color: Colors.white.withValues(alpha: 0.06),
+      borderRadius: BorderRadius.circular(3),
+      border: Border.all(color: skin.glowC.withValues(alpha: 0.28)),
+    ),
+  );
+
+  /// 底行计数：多页面板显示「N 页 · 总键数」，单页仍是「N 键」。
+  String _countLabel() {
+    final MacroLoadedPanel? l = loaded;
+    if (l == null || l.pageCount < 2) return '${entry.keyCount} 键';
+    final int total = l.allPages.fold(
+      0,
+      (int n, MacroPanel p) => n + p.widgets.length,
+    );
+    return '${l.pageCount} 页 · $total 键';
+  }
 
   /// 键位缩略网格：固定 5 列（不足 5 键按实际数），最多 3 行，超出部分忽略。
   Widget _miniGrid(PanelSkin skin) {
@@ -1066,7 +1196,7 @@ class _PanelTile extends StatelessWidget {
                 ],
               ),
               const Spacer(),
-              _miniGrid(skin),
+              _thumb(skin),
               const SizedBox(height: 8),
               Row(
                 children: <Widget>[
@@ -1080,7 +1210,7 @@ class _PanelTile extends StatelessWidget {
                   ),
                   const Spacer(),
                   Text(
-                    '${entry.keyCount} 键',
+                    _countLabel(),
                     style: const TextStyle(color: Colors.white38, fontSize: 11),
                   ),
                 ],

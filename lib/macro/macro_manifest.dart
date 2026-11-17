@@ -252,7 +252,16 @@ class MacroManifestParser {
 
   /// [profileRaw] 是 `data/profiles/<id>.json` 的原文。
   /// [packRaws] 是所有 `data/icons/packs/*/pack.json` 的原文（用于建 guid→路径映射）。
-  MacroPanel parse(String profileRaw, Iterable<String> packRaws) {
+  ///
+  /// 只返回默认页，等价于 `parsePages(...).first`（保留旧调用方语义）。
+  MacroPanel parse(String profileRaw, Iterable<String> packRaws) =>
+      parsePages(profileRaw, packRaws).first;
+
+  /// 解析 profile 里的**全部文件夹**，每个文件夹一页。
+  ///
+  /// MacroDeck 的 profile 可以有多页（folders[]），此前只取默认页会丢掉其余页
+  /// （例如「桌面启动」包第 2 页的 9 个启动键）。默认页排在最前，其余保持原顺序。
+  List<MacroPanel> parsePages(String profileRaw, Iterable<String> packRaws) {
     final Object? decoded = _tryJson(profileRaw);
     if (decoded is! Map<String, dynamic>) {
       throw const MacroManifestException('profile 不是合法 JSON 对象');
@@ -264,45 +273,85 @@ class MacroManifestParser {
     }
     final int rows = _asInt(profile['defaultRows'], fallback: 3);
     final int cols = _asInt(profile['defaultColumns'], fallback: 5);
+    final String profileName = (profile['name'] ?? '面板').toString();
 
     final List<dynamic> folders =
         profile['folders'] is List
             ? profile['folders'] as List<dynamic>
             : const <dynamic>[];
-    // 取名下是默认文件夹，没有就取第一个；再没有就空面板。
-    Map<String, dynamic>? folder;
-    for (final dynamic f in folders) {
-      if (f is Map<String, dynamic> && f['isDefault'] == true) {
-        folder = f;
-        break;
-      }
-    }
-    folder ??=
-        folders.isNotEmpty && folders.first is Map<String, dynamic>
-            ? folders.first as Map<String, dynamic>
-            : null;
-
-    final List<dynamic> widgetsRaw =
-        folder != null && folder['widgets'] is List
-            ? folder['widgets'] as List<dynamic>
-            : const <dynamic>[];
-    final List<MacroWidget> widgets = <MacroWidget>[];
-    for (final dynamic w in widgetsRaw) {
-      if (w is! Map<String, dynamic>) continue;
-      final MacroWidget? parsed = _parseWidget(w);
-      if (parsed != null) widgets.add(parsed);
-    }
+    final List<Map<String, dynamic>> maps =
+        folders.whereType<Map<String, dynamic>>().toList();
+    // 默认页提到最前，其余保持原顺序（稳定：只调整一次）。
+    final int defIdx = maps.indexWhere(
+      (Map<String, dynamic> m) => m['isDefault'] == true,
+    );
+    final List<Map<String, dynamic>> ordered =
+        defIdx > 0
+            ? <Map<String, dynamic>>[
+              maps[defIdx],
+              ...maps.where((Map<String, dynamic> m) => !identical(m, maps[defIdx])),
+            ]
+            : maps;
 
     final _IconIndex icons = _buildIconIndex(packRaws);
-    return MacroPanel(
-      id: (profile['id'] ?? '').toString(),
-      name: (profile['name'] ?? '面板').toString(),
-      rows: rows < 1 ? 3 : rows,
-      columns: cols < 1 ? 5 : cols,
-      widgets: List<MacroWidget>.unmodifiable(widgets),
-      iconPaths: icons.paths,
-      animatedIcons: icons.animated,
-    );
+    final List<MacroPanel> pages = <MacroPanel>[];
+    for (final Map<String, dynamic> folder in ordered) {
+      final List<dynamic> widgetsRaw =
+          folder['widgets'] is List
+              ? folder['widgets'] as List<dynamic>
+              : const <dynamic>[];
+      final List<MacroWidget> widgets = <MacroWidget>[];
+      for (final dynamic w in widgetsRaw) {
+        if (w is! Map<String, dynamic>) continue;
+        final MacroWidget? parsed = _parseWidget(w);
+        if (parsed != null) widgets.add(parsed);
+      }
+      final String folderName = (folder['name'] ?? '').toString().trim();
+
+      // 每页的行列按按键实际坐标推断：MacroDeck 的 profile 只有全局 defaultColumns，
+      // 但不同页可以排成不同形状（例如「启动面板」是 3×3，而首页是 5×3）。
+      // 位置异常（全挤在 x=0 或越界）时回退全局值，避免排成 1 列或溢出。
+      int pageRows = rows;
+      int pageCols = cols;
+      if (widgets.isNotEmpty) {
+        int maxX = 0;
+        int maxY = 0;
+        for (final MacroWidget w in widgets) {
+          if (w.positionX > maxX) maxX = w.positionX;
+          if (w.positionY > maxY) maxY = w.positionY;
+        }
+        if (maxX >= 1 && maxX + 1 <= 12) pageCols = maxX + 1;
+        if (maxY >= 1 && maxY + 1 <= 12) pageRows = maxY + 1;
+      }
+
+      pages.add(
+        MacroPanel(
+          id: (profile['id'] ?? '').toString(),
+          name: folderName.isEmpty ? profileName : folderName,
+          rows: pageRows < 1 ? 3 : pageRows,
+          columns: pageCols < 1 ? 5 : pageCols,
+          widgets: List<MacroWidget>.unmodifiable(widgets),
+          iconPaths: icons.paths,
+          animatedIcons: icons.animated,
+        ),
+      );
+    }
+
+    // 没有任何文件夹时给一个空页，保持旧行为（不抛，UI 显示空面板）。
+    if (pages.isEmpty) {
+      pages.add(
+        MacroPanel(
+          id: (profile['id'] ?? '').toString(),
+          name: profileName,
+          rows: rows < 1 ? 3 : rows,
+          columns: cols < 1 ? 5 : cols,
+          widgets: const <MacroWidget>[],
+          iconPaths: icons.paths,
+          animatedIcons: icons.animated,
+        ),
+      );
+    }
+    return List<MacroPanel>.unmodifiable(pages);
   }
 
   MacroWidget? _parseWidget(Map<String, dynamic> w) {

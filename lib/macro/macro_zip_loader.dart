@@ -94,7 +94,12 @@ class MacroZipLoader {
     // 图标路径是按 pack.json 里的 id 拼的，但手工制作的包里目录名可能与 id 不一致
     // （例如目录叫 pack_b、id 是 GUID），此处把目录名规范成 id，否则图标全部找不到。
     _normalizePackDirs(out.path);
-    return MacroLoadedPanel(panel: _parseDir(out.path), rootDir: out.path);
+    final List<MacroPanel> pages = _parseDir(out.path);
+    return MacroLoadedPanel(
+      panel: pages.first,
+      pages: pages,
+      rootDir: out.path,
+    );
   }
 
   /// 把 `data/icons/packs/<目录>` 里 pack.json 的 `id` 与目录名对齐（目录改名为 id）。
@@ -148,7 +153,12 @@ class MacroZipLoader {
     if (!_hasProfile(dirPath)) {
       throw const MacroManifestException('面板目录缺少 data/profiles/*.json');
     }
-    return MacroLoadedPanel(panel: _parseDir(dirPath), rootDir: dirPath);
+    final List<MacroPanel> pages = _parseDir(dirPath);
+    return MacroLoadedPanel(
+      panel: pages.first,
+      pages: pages,
+      rootDir: dirPath,
+    );
   }
 
   bool _hasProfile(String dirPath) {
@@ -159,7 +169,7 @@ class MacroZipLoader {
     );
   }
 
-  MacroPanel _parseDir(String dirPath) {
+  List<MacroPanel> _parseDir(String dirPath) {
     final List<String> profileRaws = <String>[];
     final Directory pd = Directory('$dirPath/data/profiles');
     for (final File f in pd.listSync().whereType<File>()) {
@@ -179,22 +189,22 @@ class MacroZipLoader {
     }
 
     const MacroManifestParser parser = MacroManifestParser();
-    MacroPanel? panel;
+    List<MacroPanel>? pages;
     Object? firstError;
     for (final String raw in profileRaws) {
       try {
-        panel = parser.parse(raw, packRaws);
+        pages = parser.parsePages(raw, packRaws);
         break;
       } catch (e) {
         firstError ??= e;
       }
     }
-    if (panel == null) {
+    if (pages == null || pages.isEmpty) {
       throw firstError is Exception
           ? firstError
           : const MacroManifestException('所有 profile 解析失败');
     }
-    return panel;
+    return pages;
   }
 
   /// 校验并返回安全的 zip 内相对路径（用正斜杠）。不安全就抛。
@@ -219,10 +229,24 @@ class MacroZipLoader {
 
 /// 加载结果。
 class MacroLoadedPanel {
+  /// 默认页（兼容旧调用方：渲染、缩略图都以此为入口）。
   final MacroPanel panel;
+
+  /// 全部页（默认页在最前）。单页包时长度为 1，与 [panel] 同一对象。
+  final List<MacroPanel> pages;
   final String rootDir;
 
-  const MacroLoadedPanel({required this.panel, required this.rootDir});
+  const MacroLoadedPanel({
+    required this.panel,
+    required this.rootDir,
+    this.pages = const <MacroPanel>[],
+  });
+
+  /// 全部页；旧构造（未传 pages）时退化为单页。
+  List<MacroPanel> get allPages =>
+      pages.isEmpty ? <MacroPanel>[panel] : pages;
+
+  int get pageCount => allPages.length;
 
   /// 把面板里的图标相对路径拼成绝对路径。
   String? iconAbsolutePath(String? guid) {

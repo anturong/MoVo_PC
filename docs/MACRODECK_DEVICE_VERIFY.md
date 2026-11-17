@@ -126,8 +126,8 @@
 - 所以旧包**内容上已包含**这两个包，重复导入只会多出两条同内容条目。
 
 **2. 为什么手机上从没看到这 9 键**
-- `MacroManifestParser.parse()` 只取 `isDefault == true` 的 folder（没有则取第一个），其余 folder 直接丢弃。所以 2 文件夹的 profile 在 app 里只显示 `Home` 那一页。
-- 如需支持多页，要做「folder 选择/翻页」的 UI 与解析层多文件夹输出——目前是**已知缺口**，不是解析失败。
+- 当时 `MacroManifestParser.parse()` 只取 `isDefault == true` 的 folder，其余 folder 直接丢弃，所以 2 文件夹的 profile 只显示 `Home` 那一页。
+- **已修（r13 / 2076，见文末「多页支持」章节）**：解析层输出全部文件夹，面板页标头出现 `1/2 页` chip，点一下切到「启动面板」页。
 
 **3. 这 9 键的动作类型 app 不支持**
 - 它们的 `blockType` 是 `app.macro-deck.keyboard.launch-application`（在 PC 上启动程序），参数 `path` 为 `chrome.exe` / `msedge.exe` / `GameViewer.exe` / `HiBitUninstaller.exe` / `vlc.exe` / `PocketNAS-PC.exe` / `steam://rungameid/2114740` / `Steam.exe` / `note-gen.exe`。
@@ -142,3 +142,32 @@
 - 库为空时提示先去「设置」导入。
 - 真机验证：弹层显示 4 张卡（默认配置文件 ×2 / 原图启动 / 重绘启动），点「重绘启动」后关闭弹层、面板切到重绘版、15 键正常渲染。
 - 顺带清理：此前几次导入重试造成的重复条目（原图启动 ×2、重绘启动 ×2）已在管理页删除，库内恢复 4 条。
+
+## 补充（2026-11-17 15:52）：多页支持 + 切换卡片真实图标缩略（r13 / 2076）
+
+用户导入「桌面原图启动 / 重绘启动」后反馈「图没变」「小样和界面中全没有」——这 9 个启动键藏在 profile 第 2 个 folder 里，整条链路只读第 1 页。
+
+**1. 解析层输出全部文件夹**
+- 新增 `MacroManifestParser.parsePages(profileRaw, packRaws) -> List<MacroPanel>`，每个 `folders[]` 一页，**默认页提到第 0 页**，其余保持原顺序；`parse()` 保留为 `parsePages(...).first`（旧语义不变，既有测试无需改）。
+- `MacroLoadedPanel` 新增 `pages` / `allPages` / `pageCount`；`panel` 仍是默认页，旧调用（渲染入口、缩略图）不必改。
+- `MacroZipLoader._parseDir` 改为返回 `List<MacroPanel>`，两处 `MacroLoadedPanel` 构造同时传 `panel: pages.first, pages: pages`。
+
+**2. 每页行列按坐标推断**
+- profile 只有全局 `defaultColumns`（5），但「启动面板」是 3×3。解析时取该页 `max(positionX)+1` / `max(positionY)+1` 作为列/行；`max >= 1` 且 `<= 12` 才采用，否则回退全局值（防止全挤在 x=0 时排成 1 列或溢出）。
+
+**3. 标头页码 chip**
+- `_loaded.pageCount > 1` 时在皮肤 chip 后出现 `1/2 页`，点一下 `_nextPage()`：循环切页 + `_stateIndex.clear()`（换页后多态键状态按新页重建）+ `KeySound.tap()` + toast「第 2/2 页 · 启动面板」。
+- 切面板 / 导入 / 管理页返回时 `_pageIndex` 归零。
+
+**4. 单态键的图标回退（关键坑）**
+- 这 9 个 `launch-application` 键 `stateMode=false`、`data.icon` 为空，图标全在 `states[0].appearance.icon` 里。原 `_MacroKey` 用 `w.stateMode && w.states.isNotEmpty` 判定是否取 state，导致整页 9 键**图标全空**。
+- 改为 `w.states.isNotEmpty` 即取（`stateIndex` 仍按多态推进），label 用 `state.label` 非空才覆盖 `w.label`。教训：**只要有 states 就要读 states[0]，与 stateMode 无关**。
+
+**5. 切换弹层卡片改真实图标缩略**
+- `_PanelTile` 原来画的是纯色小胶囊网格（`_miniGrid`），与面板真实外观无关，用户看不出区别。
+- 改为 `_thumb()`：按该页 `columns` 排真实按钮图标（`loaded.iconAbsolutePath` → `Image.file`），读不到才退化成色块；底行计数多页时显示 `2 页 · 24 键`。
+- `_PanelSheet` 改 `StatefulWidget`，`initState` 一次性 `library.load(entry.id)` 预读，避免每帧重读磁盘。
+
+**6. 验证**
+- analyze 0 issue；测试 292 → **293 全绿**（新增 `parsePages` 多页用例：2 页、默认页排第一、第 2 页 9 键、`columns=3`、`parse()` 仍只取默认页）。
+- 真机：2074 装 → 面板页出现 `1/2 页`，切页后 9 键显示但图标空（定位到上面第 4 条）→ 2075 修图标 → 2076 修 3×3。最终第 2 页 3×3 九宫格，Chrome / Edge / 蝴蝶 / 回收站 / VLC / PocketNAS / 人脸 / Steam / note-gen 全部渲染。
