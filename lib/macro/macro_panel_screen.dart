@@ -194,27 +194,33 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     setState(() => _entry = lib.currentEntry());
   }
 
-  /// 顶栏「切换」：在库里的面板之间轮换（等同管理页「设当前」，不进管理页）。
-  Future<void> _cyclePanel() async {
+  /// 顶栏「切换」：弹卡片列表选面板（与皮肤弹层同款横排卡片，一张一个面板）。
+  Future<void> _openPanelPicker() async {
     final MacroLibrary? lib = _library;
     if (lib == null) return;
     final List<LibraryEntry> all = lib.entries();
-    if (all.length < 2) {
-      _toast('只有一个面板，先去「设置」导入更多');
+    if (all.isEmpty) {
+      _toast('还没有面板，先去「设置」导入 zip');
       return;
     }
     final String? curId = _entry?.id;
-    final int idx = all.indexWhere((LibraryEntry e) => e.id == curId);
-    final LibraryEntry next = all[(idx + 1) % all.length];
-    lib.setCurrent(next.id);
-    final MacroLoadedPanel? loaded = lib.load(next.id);
+    final LibraryEntry? picked = await showModalBottomSheet<LibraryEntry>(
+      context: context,
+      backgroundColor: const Color(0xFF151D26),
+      isScrollControlled: true,
+      builder: (BuildContext ctx) =>
+          _PanelSheet(entries: all, currentId: curId),
+    );
+    if (picked == null || !mounted || picked.id == curId) return;
+    lib.setCurrent(picked.id);
+    final MacroLoadedPanel? loaded = lib.load(picked.id);
     if (!mounted) return;
     setState(() {
       _entry = lib.currentEntry();
       _loaded = loaded;
       _stateIndex.clear();
     });
-    _toast('已切换：${next.name}');
+    _toast('已切换：${picked.name}');
   }
 
   /// 顶栏喇叭：按键音开关（与蓝牙页共用 KeySound 单例）。
@@ -309,7 +315,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           s,
           icon: Icons.swap_horiz,
           label: '切换',
-          onTap: _loading ? null : _cyclePanel,
+          onTap: _loading ? null : _openPanelPicker,
         ),
         // 皮肤 chip 放在 MacroDeck 自己标头这一行（用户指定「他自己的这个位置」）。
         // 平时显示当前皮肤名 + 发光色圆点，点开选 6 套预设。
@@ -894,6 +900,190 @@ class _SkinTile extends StatelessWidget {
                   fontSize: 13,
                   fontFamily: 'monospace',
                 ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 面板选择弹层：与皮肤弹层同款横排卡片，一张卡片 = 一个已导入面板。
+///
+/// 卡片配色取该面板自己的皮肤（底色 / 键色 / 发光色），中间画键位缩略网格，
+/// 底部 `>_` + 键数；当前面板显示亮边 + 勾。
+class _PanelSheet extends StatelessWidget {
+  const _PanelSheet({required this.entries, required this.currentId});
+
+  final List<LibraryEntry> entries;
+  final String? currentId;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Center(
+            child: Container(
+              width: 40,
+              height: 4,
+              decoration: BoxDecoration(
+                color: Colors.white24,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text(
+            '切换面板',
+            style: TextStyle(color: Colors.white, fontSize: 15),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            '共 ${entries.length} 个，点一张即切换（皮肤随面板各自保留）',
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: entries.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 10),
+              itemBuilder: (BuildContext _, int i) {
+                final LibraryEntry e = entries[i];
+                return SizedBox(
+                  width: 118,
+                  child: _PanelTile(
+                    entry: e,
+                    selected: e.id == currentId,
+                    onTap: () => Navigator.of(context).pop(e),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PanelTile extends StatelessWidget {
+  const _PanelTile({
+    required this.entry,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final LibraryEntry entry;
+  final bool selected;
+  final VoidCallback onTap;
+
+  /// 键位缩略网格：固定 5 列（不足 5 键按实际数），最多 3 行，超出部分忽略。
+  Widget _miniGrid(PanelSkin skin) {
+    final int count = entry.keyCount;
+    final int cols = count >= 5 ? 5 : (count < 1 ? 1 : count);
+    final int rows = ((count < 1 ? 1 : count) / cols).ceil().clamp(1, 3);
+    return SizedBox(
+      height: 20,
+      child: Column(
+        children: List<Widget>.generate(
+          rows,
+          (int r) => Expanded(
+            child: Row(
+              children: List<Widget>.generate(
+                cols,
+                (int c) {
+                  final int idx = r * cols + c;
+                  final bool filled = idx < count;
+                  return Expanded(
+                    child: Container(
+                      margin: const EdgeInsets.all(1),
+                      decoration: BoxDecoration(
+                        color: filled
+                            ? skin.key
+                            : Colors.white.withValues(alpha: 0.04),
+                        borderRadius: BorderRadius.circular(2),
+                        border: Border.all(
+                          color: filled
+                              ? skin.glowC.withValues(alpha: 0.55)
+                              : Colors.white.withValues(alpha: 0.08),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PanelSkin skin = entry.skin;
+    return Material(
+      color: skin.background,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: selected ? skin.glowC : Colors.white12,
+              width: selected ? 2 : 1,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      entry.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: selected ? skin.glowC : Colors.white,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (selected)
+                    Icon(Icons.check, size: 14, color: skin.glowC),
+                ],
+              ),
+              const Spacer(),
+              _miniGrid(skin),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  Text(
+                    '>_',
+                    style: TextStyle(
+                      color: selected ? skin.glowC : Colors.white38,
+                      fontSize: 13,
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  const Spacer(),
+                  Text(
+                    '${entry.keyCount} 键',
+                    style: const TextStyle(color: Colors.white38, fontSize: 11),
+                  ),
+                ],
               ),
             ],
           ),

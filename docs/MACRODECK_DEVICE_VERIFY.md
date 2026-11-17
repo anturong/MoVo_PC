@@ -133,3 +133,12 @@
 - 它们的 `blockType` 是 `app.macro-deck.keyboard.launch-application`（在 PC 上启动程序），参数 `path` 为 `chrome.exe` / `msedge.exe` / `GameViewer.exe` / `HiBitUninstaller.exe` / `vlc.exe` / `PocketNAS-PC.exe` / `steam://rungameid/2114740` / `Steam.exe` / `note-gen.exe`。
 - 当前只实现 `press-key`；`MacroAction.unknown` 会在点击时弹「该按钮动作暂不支持：…」，不会发任何报文。
 - 要真正可用需两条改动之一：① PC 侧 MoVo 服务新增「启动程序」指令（新增可执行命令面，需重新划安全边界）；② 在 MacroDeck 里把这些键改成发组合键。
+
+## 补充（2026-11-17 15:40）：顶栏「切换」改卡片弹层（r10 / 2073）
+
+- 原实现是「点一下轮换到下一个面板」，用户要求改成与皮肤弹层同款的横排卡片，便于挑选。
+- `_PanelSheet` + `_PanelTile`：横向滑动卡片，一张 = 一个面板；卡片配色取该面板**自己的皮肤**（底色 / 键色 / 发光色），中间是键位缩略网格（固定 5 列、最多 3 行、按 `keyCount` 填充），底部 `>_` + `键数`；当前面板亮边 + 勾。
+- 点卡片 → `Navigator.pop(entry)` → `lib.setCurrent` + 重新 `load` + 清空多态按钮状态，toast「已切换：名称」；点当前卡片不动作。
+- 库为空时提示先去「设置」导入。
+- 真机验证：弹层显示 4 张卡（默认配置文件 ×2 / 原图启动 / 重绘启动），点「重绘启动」后关闭弹层、面板切到重绘版、15 键正常渲染。
+- 顺带清理：此前几次导入重试造成的重复条目（原图启动 ×2、重绘启动 ×2）已在管理页删除，库内恢复 4 条。
