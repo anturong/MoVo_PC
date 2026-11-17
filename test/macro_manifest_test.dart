@@ -396,5 +396,80 @@ void main() {
       // 旧接口语义不变：只返回默认页。
       expect(parser.parse(raw, const <String>[]).widgets.length, 1);
     });
+
+    test('change-folder 解析成跳页动作，页上带 folderId', () {
+      // iTab 这类分组包：第 1 页是菜单，8 个键各指向一个 folder id。
+      Map<String, dynamic> jumpWidget(String id, int x, String target) {
+        final String flows = jsonEncode(<dynamic>[
+          <String, dynamic>{
+            'triggerId': 'onShortPress',
+            'children': <dynamic>[
+              <String, dynamic>{
+                'blockType': 'app.macro-deck.deck.change-folder',
+                'parameters': <dynamic>[
+                  <String, dynamic>{'name': 'folderId', 'value': target},
+                ],
+              },
+            ],
+          },
+        ]);
+        return _widget(
+          id: id,
+          x: x,
+          y: 0,
+          data: jsonEncode(<String, dynamic>{'label': '去$target', 'flows': flows}),
+        );
+      }
+
+      final String raw = jsonEncode(<String, dynamic>{
+        'id': 'profile-itab',
+        'name': 'iTab 分组',
+        'layoutType': 'Grid',
+        'defaultRows': 2,
+        'defaultColumns': 2,
+        'folders': <dynamic>[
+          <String, dynamic>{
+            'id': 'menu',
+            'name': '分组菜单',
+            'isDefault': true,
+            'widgets': <dynamic>[
+              jumpWidget('w1', 0, 'ai'),
+              jumpWidget('w2', 1, 'tools'),
+            ],
+          },
+          <String, dynamic>{
+            'id': 'ai',
+            'name': 'AI',
+            'widgets': <dynamic>[
+              _widget(id: 'w3', x: 0, y: 0, data: _data(label: 'DeepSeek', comboKey: 'D')),
+            ],
+          },
+          <String, dynamic>{
+            'id': 'tools',
+            'name': '工具',
+            'widgets': <dynamic>[
+              _widget(id: 'w4', x: 0, y: 0, data: _data(label: 'Ventoy', comboKey: 'V')),
+            ],
+          },
+        ],
+      });
+
+      const MacroManifestParser parser = MacroManifestParser();
+      final List<MacroPanel> pages = parser.parsePages(raw, const <String>[]);
+      expect(pages.length, 3);
+      expect(pages[0].name, '分组菜单'); // 默认页在前
+      expect(pages[0].folderId, 'menu');
+      expect(pages[1].folderId, 'ai');
+      expect(pages[2].folderId, 'tools');
+
+      final MacroAction a = pages[0].widgets.first.shortPressAction!;
+      expect(a.isFolderJump, isTrue);
+      expect(a.isUnknown, isFalse); // 不能再报「暂不支持」
+      expect(a.folderId, 'ai');
+      // 跳页是面板内行为，绝不能当成键盘按键发给 PC。
+      expect(a.isPressKey, isFalse);
+      expect(a.isLaunch, isFalse);
+      expect(pages[0].widgets[1].shortPressAction!.folderId, 'tools');
+    });
   });
 }

@@ -36,6 +36,8 @@ class MacroAction {
   final String launchArgs;
   /// 是否要求 PC 端提权启动（会弹 UAC）。
   final bool launchAdmin;
+  /// change-folder 的目标文件夹 id（= 目标页的 folder id）。
+  final String folderId;
 
   const MacroAction._({
     required this.blockType,
@@ -45,7 +47,18 @@ class MacroAction {
     this.launchPath = '',
     this.launchArgs = '',
     this.launchAdmin = false,
+    this.folderId = '',
   });
+
+  /// 跳页：MacroDeck 的「切换文件夹」块。**不发给 PC**，只在面板内换页 ——
+  /// iTab 这类分组包的第 1 页就是一整页跳页键。
+  factory MacroAction.folderJump(String folderId) => MacroAction._(
+    blockType: kChangeFolderBlock,
+    key: '',
+    modifiers: const <String>[],
+    repeat: 1,
+    folderId: folderId,
+  );
 
   factory MacroAction.pressKey({
     required String key,
@@ -87,11 +100,16 @@ class MacroAction {
   /// 路径为空时不算可执行动作（会退化成 unknown，避免给 PC 发空路径）。
   bool get isLaunch =>
       blockType == kLaunchBlock && launchPath.trim().isNotEmpty;
-  bool get isUnknown => !isPressKey && !isLaunch;
+  /// 面板内跳页（folder id 非空才算数）。
+  bool get isFolderJump =>
+      blockType == kChangeFolderBlock && folderId.trim().isNotEmpty;
+  bool get isUnknown => !isPressKey && !isLaunch && !isFolderJump;
 
   static const String kPressKeyBlock = 'app.macro-deck.keyboard.press-key';
   static const String kLaunchBlock =
       'app.macro-deck.keyboard.launch-application';
+  static const String kChangeFolderBlock =
+      'app.macro-deck.deck.change-folder';
 
   /// 翻译成 PC 端 `key` 消息可接受的键名（对应 pc/input_ops.py 的 combo_for）。
   ///
@@ -238,6 +256,9 @@ class MacroPanel {
   final List<MacroWidget> widgets;
   final Map<String, String> iconPaths; // icon guid -> zip 内相对路径
 
+  /// 该页对应的 MacroDeck 文件夹 id —— `change-folder` 跳页键靠它找到目标页。
+  final String folderId;
+
   /// 动画图标 guid（pack.json 里 isAnimated=true）。这些取的是 `master.webp`，
   /// 内含 ANIM/ANMF 多帧，UI 需要逐帧播放而不是当作静态图。
   final Set<String> animatedIcons;
@@ -249,6 +270,7 @@ class MacroPanel {
     required this.columns,
     required this.widgets,
     required this.iconPaths,
+    this.folderId = '',
     this.animatedIcons = const <String>{},
   });
 
@@ -365,6 +387,7 @@ class MacroManifestParser {
           columns: pageCols < 1 ? 5 : pageCols,
           widgets: List<MacroWidget>.unmodifiable(widgets),
           iconPaths: icons.paths,
+          folderId: (folder['id'] ?? '').toString(),
           animatedIcons: icons.animated,
         ),
       );
@@ -465,6 +488,23 @@ class MacroManifestParser {
         } else {
           result.add(MacroAction.launch(path: path, args: args, admin: admin));
         }
+        continue;
+      }
+      if (blockType == MacroAction.kChangeFolderBlock) {
+        // 分组包（iTab 那类）：第 1 页是菜单，键里存目标 folder 的 id。
+        String folderId = '';
+        for (final dynamic p in params) {
+          if (p is! Map<String, dynamic>) continue;
+          final String name = (p['name'] ?? '').toString();
+          if (name == 'folderId') {
+            folderId = (p['value'] ?? '').toString().trim();
+          }
+        }
+        result.add(
+          folderId.isEmpty
+              ? MacroAction.unknown(blockType)
+              : MacroAction.folderJump(folderId),
+        );
         continue;
       }
       if (blockType != MacroAction.kPressKeyBlock) {

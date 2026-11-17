@@ -223,3 +223,34 @@
 **5. 验证要点**
 - 真机：第 2 页点 Chrome 键 → PC 上 Chrome 起来 + PC 日志 `🚀 启动程序: C:/Program Files\Google\Chrome\Application\chrome.exe`。
 - 若 PC 端仍是 1.27.1，手机端点了不会有任何反应（旧 server 把未知 type 直接忽略、不报错），所以两端要一起更新。
+
+## r16/r17（2079/2080）+ PC 1.27.3：分组包跳页、删页、连接日志
+
+### 1. iTab 分组包（9 folder）真正可用
+- `app.macro-deck.deck.change-folder`（「切换文件夹」）以前落到 unknown，点菜单键只弹「暂不支持」。
+- 新增 `MacroAction.folderJump(folderId)`：不发给 PC，只在面板内 `_goPage(index)` 跳页；
+  `MacroPanel` 增加 `folderId`（= profile.folders[].id），跳页键据此在 `allPages` 里定位。
+- 实测 iTab 包：`1/9 页` 分组菜单（8 键）→ 点「主页」跳到 `2/9 页`（15 键），图标与文字都正常。
+
+### 2. launch-application 实测
+- 点「搜狗翻译」→ PC 日志 `🚀 启动程序: ...msedge.exe https://fanyi.sogou.com/text`，Edge 打开目标站。
+- 「豆包」「夸克网盘」同样走通（带 `?channel=` / `#/list/share` 这类参数与锚点）。
+
+### 3. 删页（顶栏「删页」chip，二次确认）
+- 多页：弹窗「删除这一页？] → 记到 `index.json` 的 `entries[].hiddenPages`（folderId 列表），
+  `MacroLibrary.load()` 过滤被隐藏的页；zip 与原包不动，其它页保留。
+- **只有一页时**：标题改成「删除这个面板？」，正文写明「唯一一页，删除后整个面板从库移除」，
+  确认后 `remove(id)`，自动切到剩下第一个面板（没有就回空态）。
+- 顺带修掉 `_save()` 只写 currentId+entries 导致 `pageNav` 被冲掉的 bug（改为合并写）。
+
+### 4. 连接断开的真实原因（用户问「又断开了吧」）
+- **不是手机断**，是 PC 端进程被杀：从工具命令里 `Start-Process` 拉起的进程会挂在该命令的作业对象下，
+  命令结束后被一起回收，日志里既没有「手机已断开」也没有崩溃事件。
+- 可靠办法：`Start-Process explorer.exe -ArgumentList '"...\MoVo PC.exe"'`，父进程是 explorer，脱离作业对象；
+  实测稳定（17:33 起连续在线 30 分钟以上）。
+- 日志补齐（1.27.3）：连接记 `（<peer IP>）`；断开记 `close_code + 在线秒数 + 异常类型 + 心跳间隔`，
+  一眼能分辨「手机主动断」「心跳超时（1006 且时长≈20s 整数倍）」「PC 侧异常」。
+
+### 5. 已知小问题
+- 面板管理页在横屏下是 2×2 卡片，第二行会被屏幕裁掉，只能看到第一行；
+  测试删除单页面板时产生了一份重复的「分组菜单（8 页 · 102 键）」条目，需在管理页手动 × 掉。

@@ -243,4 +243,63 @@ void main() {
     expect(File(abs!).existsSync(), isTrue, reason: '目录应已规范成 pack id');
     expect(abs, contains('/$packId/icons/$iconGuid/'));
   });
+
+  test('删页：隐藏后加载变少、其余页保留；pageNav 不会被冲掉', () {
+    // 造一个 3 页（3 个 folder）的包。
+    Map<String, dynamic> folder(String id, String name) => <String, dynamic>{
+      'id': id,
+      'name': name,
+      'isDefault': id == 'f0',
+      'widgets': <dynamic>[
+        <String, dynamic>{
+          'id': 'w-$id',
+          'type': 'ActionButton',
+          'positionX': 0,
+          'positionY': 0,
+          'data': jsonEncode(<String, dynamic>{'label': name}),
+        },
+      ],
+    };
+    final String profile = jsonEncode(<String, dynamic>{
+      'id': 'p-multi',
+      'name': '多页包',
+      'layoutType': 'Grid',
+      'defaultRows': 1,
+      'defaultColumns': 1,
+      'folders': <dynamic>[
+        folder('f1', '第二页'),
+        folder('f0', '默认页'),
+        folder('f2', '第三页'),
+      ],
+    });
+    final Archive archive = Archive();
+    archive.addFile(ArchiveFile.string('data/profiles/p.json', profile));
+    final String zipPath = '${tmp.path}/macrodeck-多页-20260101.zip';
+    File(zipPath).writeAsBytesSync(ZipEncoder().encode(archive));
+    final LibraryEntry e = lib.importZip(zipPath);
+
+    expect(lib.load(e.id)!.pageCount, 3);
+    // 默认页排第一（f0），其余保持原顺序。
+    expect(lib.load(e.id)!.allPages.map((dynamic p) => p.folderId).toList(),
+        <String>['f0', 'f1', 'f2']);
+
+    // 设过翻页方式后，任何 _save 都不能把它冲掉。
+    lib.setPageNav('edge');
+    lib.setCurrent(e.id);
+    expect(lib.pageNav(), 'edge');
+
+    final int remain = lib.hidePage(e.id, 'f1');
+    expect(remain, 2);
+    final MacroLoadedPanel after = lib.load(e.id)!;
+    expect(after.pageCount, 2);
+    expect(after.allPages.map((dynamic p) => p.folderId).toList(),
+        <String>['f0', 'f2']);
+    expect(after.allPages.map((dynamic p) => p.name).toList(),
+        <String>['默认页', '第三页']);
+    // 隐藏记录持久化到 index，重开库仍在。
+    final MacroLibrary reopened = MacroLibrary(tmp.path);
+    expect(reopened.load(e.id)!.pageCount, 2);
+    expect(reopened.hiddenPagesOf(e.id), <String>{'f1'});
+    expect(reopened.pageNav(), 'edge');
+  });
 }

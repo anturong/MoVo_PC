@@ -5,4 +5,4 @@
 ;      _MEIPASS 里随包带的那份，见 pc/MoVo PC.spec 的 datas）。
 ; 升版只改这里的 Number 一行，改完重新出 PyInstaller 包与安装器即可。
 [Version]
-Number=1.27.2
+Number=1.27.3

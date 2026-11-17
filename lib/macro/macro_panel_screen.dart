@@ -286,6 +286,81 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     _pageCtrl.jumpToPage(0);
   }
 
+  /// 删页（二次确认）：只删当前这一页，其余页保留；单页面板整个移除。
+  Future<void> _confirmDeletePage() async {
+    final MacroLoadedPanel? l = _loaded;
+    final LibraryEntry? entry = _entry;
+    final MacroLibrary? lib = _library;
+    if (l == null || entry == null || lib == null) return;
+    final List<MacroPanel> pages = l.allPages;
+    if (pages.isEmpty) return;
+    final int idx = _pageIndex.clamp(0, pages.length - 1);
+    final MacroPanel page = pages[idx];
+    final bool only = pages.length <= 1;
+
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (BuildContext ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A232C),
+        title: Text(
+          only ? '删除这个面板？' : '删除这一页？',
+          style: const TextStyle(color: Colors.white, fontSize: 17),
+        ),
+        content: Text(
+          only
+              ? '「${page.name}」是这个面板唯一的一页（${page.widgets.length} 键）。\n'
+                    '删除后整个面板会从面板库移除，需要重新导入 zip 才能恢复。'
+              : '将删除第 ${idx + 1} 页「${page.name}」（${page.widgets.length} 键）。\n'
+                    '其余 ${pages.length - 1} 页保留；只在本机隐藏，原 zip 不会被改动。',
+          style: const TextStyle(color: Colors.white70, fontSize: 13.5, height: 1.5),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消', style: TextStyle(color: Colors.white60)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFB3261E),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(only ? '删除面板' : '删除本页'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    if (only) {
+      // 唯一一页：整个面板出库，然后加载剩下的面板（没有就回空态）。
+      lib.remove(entry.id);
+      final MacroLoadedPanel? next = lib.loadCurrent();
+      setState(() {
+        _entry = lib.currentEntry();
+        _loaded = next;
+        _stateIndex.clear();
+        _pageIndex = 0;
+      });
+      _resetPageView();
+      _toast('已删除面板：${entry.name}');
+    } else {
+      final int remain = lib.hidePage(entry.id, page.folderId);
+      final MacroLoadedPanel? next = lib.loadCurrent();
+      setState(() {
+        _loaded = next;
+        _stateIndex.clear();
+        _pageIndex = idx.clamp(0, remain <= 0 ? 0 : remain - 1);
+      });
+      if (_pageCtrl.hasClients && remain > 1) {
+        _pageCtrl.jumpToPage(_pageIndex);
+      }
+      _toast('已删除第 ${idx + 1} 页「${page.name}」');
+    }
+    KeySound.tap();
+    if (MacroHaptics.vibration) MacroHaptics.strong();
+  }
+
   /// 跳到指定页（划动 / 边缘菜单 / 页面弹层共用）。
   /// 不弹提示条——页码在标头已经看得到，提示条会压住最下一行键。
   void _goPage(int index) {
@@ -523,6 +598,19 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         KeySound.tap();
         if (MacroHaptics.vibration) MacroHaptics.strong();
         _toast('叫 PC 启动：${_exeName(a.launchPath)}');
+      } else if (a.isFolderJump) {
+        // 「切换文件夹」：分组包的第 1 页就是这种菜单键，只在面板内跳页，不发给 PC。
+        final List<MacroPanel> pages = _loaded?.allPages ?? const <MacroPanel>[];
+        final int idx = pages.indexWhere(
+          (MacroPanel p) => p.folderId == a.folderId,
+        );
+        if (idx >= 0) {
+          KeySound.tap();
+          if (MacroHaptics.vibration) MacroHaptics.strong();
+          _goPage(idx);
+        } else {
+          _toast('这一页不在当前面板里');
+        }
       } else if (a.isUnknown) {
         _toast('该按钮动作暂不支持：${a.blockType}');
       }
@@ -635,6 +723,15 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     final Widget right = Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
+        // 删页：删掉正在看的这一页（二次确认）。单页面板=唯一一页，
+        // 删掉等于把整个面板移出库，弹窗里会写明这一点。
+        _chip(
+          s,
+          icon: Icons.delete_outline,
+          label: '删页',
+          tintOverride: const Color(0xFFFF7B72),
+          onTap: _loading || _loaded == null ? null : _confirmDeletePage,
+        ),
         _chip(
           s,
           icon: Icons.tune,

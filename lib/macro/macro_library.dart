@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'macro_manifest.dart';
 import 'macro_zip_loader.dart';
 import 'panel_skin.dart';
 
@@ -12,13 +13,18 @@ class LibraryEntry {
   final String importedAt; // ISO8601 字符串
   String skinId;
 
+  /// 本机隐藏的页（folderId 列表）。用户删掉某页后记在这里：zip 不动、
+  /// 其它页保留，下次进面板这一页就不再出现。
+  List<String> hiddenPages;
+
   LibraryEntry({
     required this.id,
     required this.name,
     required this.keyCount,
     required this.importedAt,
     this.skinId = 'default',
-  });
+    List<String> hiddenPages = const <String>[],
+  }) : hiddenPages = List<String>.of(hiddenPages);
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'id': id,
@@ -26,16 +32,23 @@ class LibraryEntry {
     'keyCount': keyCount,
     'importedAt': importedAt,
     'skinId': skinId,
+    if (hiddenPages.isNotEmpty) 'hiddenPages': hiddenPages,
   };
 
   factory LibraryEntry.fromJson(Map<String, dynamic> j) {
     final String id = (j['id'] ?? '').toString();
+    final List<dynamic> hidden =
+        j['hiddenPages'] is List
+            ? j['hiddenPages'] as List<dynamic>
+            : const <dynamic>[];
     return LibraryEntry(
       id: id.isEmpty ? DateTime.now().microsecondsSinceEpoch.toString() : id,
       name: (j['name'] ?? '未命名面板').toString(),
       keyCount: j['keyCount'] is int ? j['keyCount'] as int : 0,
       importedAt: (j['importedAt'] ?? '').toString(),
       skinId: (j['skinId'] ?? 'default').toString(),
+      hiddenPages:
+          hidden.map((dynamic e) => e.toString()).toList(growable: false),
     );
   }
 
@@ -137,10 +150,12 @@ class MacroLibrary {
   }
 
   void _save(List<LibraryEntry> list, String? current) {
-    _writeIndexRaw(<String, dynamic>{
-      _kCurrent: current,
-      _kEntries: list.map((LibraryEntry e) => e.toJson()).toList(),
-    });
+    // 合并写：保留 index 里的其它字段（pageNav 等），否则设过翻页方式后
+    // 任何一次 setCurrent/setSkin 都会把它冲掉。
+    final Map<String, dynamic> raw = _readIndexRaw();
+    raw[_kCurrent] = current;
+    raw[_kEntries] = list.map((LibraryEntry e) => e.toJson()).toList();
+    _writeIndexRaw(raw);
   }
 
   /// 从 zip 文件名推展示名：去扩展名 → 去尾部日期/时间戳 → 去 `MacroDeck` 前缀。
@@ -201,14 +216,53 @@ class MacroLibrary {
   }
 
   /// 从库里加载某面板（不重复解压）。目录缺失返回 null。
+  ///
+  /// 已删（隐藏）的页在这里过滤掉：zip 原样保留，只是加载时不出现。
   MacroLoadedPanel? load(String id) {
     final Directory d = Directory('${_panels.path}/$id');
     if (!d.existsSync()) return null;
     try {
-      return const MacroZipLoader().loadFromDir(d.path);
+      final MacroLoadedPanel loaded = const MacroZipLoader().loadFromDir(d.path);
+      final Set<String> hidden = hiddenPagesOf(id);
+      if (hidden.isEmpty) return loaded;
+      final List<MacroPanel> visible =
+          loaded.allPages
+              .where((MacroPanel p) => !hidden.contains(p.folderId))
+              .toList(growable: false);
+      // 兜底：万一全被隐藏（异常数据），别让面板整块消失。
+      if (visible.isEmpty) return loaded;
+      return MacroLoadedPanel(
+        panel: visible.first,
+        rootDir: loaded.rootDir,
+        pages: visible,
+      );
     } catch (_) {
       return null;
     }
+  }
+
+  /// 某面板被隐藏的页（folderId 集合）。
+  Set<String> hiddenPagesOf(String id) {
+    for (final LibraryEntry e in entries()) {
+      if (e.id == id) return e.hiddenPages.toSet();
+    }
+    return const <String>{};
+  }
+
+  /// 隐藏一页（本地行为，不改 zip）。返回隐藏后剩下的页数。
+  int hidePage(String id, String folderId) {
+    int remain = 0;
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (folderId.isNotEmpty && !e.hiddenPages.contains(folderId)) {
+        e.hiddenPages.add(folderId);
+      }
+      _save(list, currentId());
+      remain = load(id)?.pageCount ?? 0;
+      break;
+    }
+    return remain;
   }
 
   /// 加载当前面板；没有或失效返回 null。

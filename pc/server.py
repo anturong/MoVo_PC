@@ -421,10 +421,12 @@ class TextServer:
 
     async def _handle_ws(self, request):
         ws = web.WebSocketResponse(heartbeat=20)
+        peer = request.remote or "?"
+        t_conn = time.monotonic()
         await ws.prepare(request)
         with self._ws_lock:
             self._ws = ws
-        self._log("📱 手机已连接")
+        self._log(f"📱 手机已连接（{peer}）")
         try:
             await ws.send_str(json.dumps({"type": "connected"}))
             async for msg in ws:
@@ -441,7 +443,7 @@ class TextServer:
                 elif msg.type == web.WSMsgType.ERROR:
                     break
         except Exception as e:
-            self._log(f"❌ 连接异常: {e}")
+            self._log(f"❌ 连接异常: {type(e).__name__}: {e}")
         finally:
             with self._ws_lock:
                 self._ws = None
@@ -451,7 +453,18 @@ class TextServer:
                 code = ws.close_code
             except Exception:
                 code = None
-            self._log(f"📱 手机已断开（close_code={code}）")
+            # 断开诊断：时长 + 异常对象 + heartbeat(20s) 记录，用来分辨
+            # 「手机主动断」「心跳超时(1006 且时长≈20s 整数倍)」「PC 侧异常」。
+            dur = time.monotonic() - t_conn
+            try:
+                exc = ws.exception()
+            except Exception:
+                exc = None
+            why = f"{type(exc).__name__}: {exc}" if exc else "无异常"
+            self._log(
+                f"📱 手机已断开（close_code={code}，在线 {dur:.1f}s，{why}，"
+                f"心跳={ws.heartbeat}s）"
+            )
         return ws
 
     async def _on_message(self, data):
@@ -483,7 +496,7 @@ class TextServer:
                 self._log(f"❌ 按键失败: {combo}: {e}")
         elif t == "launch":
             # MacroDeck launch-application：手机面板上的「启动程序」键。
-            # 手机端只把 MacroDeck 里存的本机路径发过来，能不能启动由 PC 判定；
+            # 手机端只负责把 MacroDeck 里存的本机路径发过来，能不能启动由 PC 判定；
             # 失败原因回推 launch_ack，手机端弹提示（否则用户只能看 PC 日志）。
             path = str(data.get("path") or "")
             args = str(data.get("args") or "")
@@ -515,11 +528,7 @@ class TextServer:
             # 异常 → aiohttp 关连接 → 手机秒级重连 → 再发 → 再炸）。异常进日志，
             # 连接保持，桥接侧下次报文自愈。
             try:
-                # form：手柄形态（1.30.0-③）。旧手机端没有该字段 → gamepad，
-                # 行为与旧版完全一致；flight = 飞行手柄预设（油门走第 5 轴槽）。
-                ok = loop.run_in_executor(
-                    None, virtual_pad.backend.update, b,
-                    str(data.get("form") or "gamepad"))
+                ok = loop.run_in_executor(None, virtual_pad.backend.update, b)
                 await ok
             except Exception as e:
                 self._log(f"❌ pad_state 处理异常: {type(e).__name__}: {e}")
