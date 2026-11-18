@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -52,6 +53,26 @@ class MainActivity : FlutterActivity() {
                     "strong" -> {
                         val ms = call.argument<Int>("ms") ?: 80
                         vibrateStrong(ms)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // 持屏通道：面板/键盘当遥控器用时不能自动熄屏——熄屏会把 WSS 挂起，
+        // 回到面板时看着「已连接」其实按键全丢（用户 2026-11-18 实测）。
+        // FLAG_KEEP_SCREEN_ON 不需要 WAKE_LOCK 权限，窗口不可见即自动失效。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "movo/screen")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "keepAwake" -> {
+                        val on = call.argument<Boolean>("on") ?: false
+                        runOnUiThread {
+                            if (on) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
+                        }
                         result.success(null)
                     }
                     else -> result.notImplemented()

@@ -43,6 +43,19 @@ class LibraryEntry {
   int shadowOpacity;
   final Map<String, String> pageShadowStyles;
 
+  /// 图标统一放缩百分比（100 = 按格子适配的原始尺寸）。上限由屏幕格子算出
+  /// （见 macro_visual.iconScaleCapPct），不是随便填的。
+  int iconScale;
+
+  /// 统一字号（0 = 自动跟随键帽尺寸；9..20）。
+  int labelSize;
+
+  /// 统一文字颜色（'' = 保留各键原包配色），#RRGGBB。
+  String labelColor;
+
+  /// 每页覆盖：folderId -> 'scale,size,color'。
+  final Map<String, String> pageLookStyles;
+
   /// 导入时记录的 zip 原始文件名（不含 .zip 扩展名）。
   /// 管理卡标题用它——manifest 里的面板名无区分度时，一眼可知导的是哪个包。
   final String zipName;
@@ -66,13 +79,27 @@ class LibraryEntry {
     this.shadowBlur = 7,
     this.shadowOpacity = 35,
     Map<String, String> pageShadowStyles = const <String, String>{},
+    this.iconScale = 100,
+    this.labelSize = 0,
+    this.labelColor = '',
+    Map<String, String> pageLookStyles = const <String, String>{},
     this.zipName = '',
   }) : hiddenPages = List<String>.of(hiddenPages),
        pageSkins = Map<String, String>.of(pageSkins),
        pageFloatStyles = Map<String, String>.of(pageFloatStyles),
        pageGlassFrames = Map<String, String>.of(pageGlassFrames),
        pageBgVideos = Map<String, String>.of(pageBgVideos),
-       pageShadowStyles = Map<String, String>.of(pageShadowStyles);
+       pageShadowStyles = Map<String, String>.of(pageShadowStyles),
+       pageLookStyles = Map<String, String>.of(pageLookStyles);
+
+  /// 某页的图标/文字规格：'scale,size,color'。本页没设过回退面板默认。
+  String lookForPage(String? folderId) {
+    final String own = (folderId == null || folderId.isEmpty)
+        ? ''
+        : (pageLookStyles[folderId] ?? '');
+    if (own.isEmpty) return '$iconScale,$labelSize,$labelColor';
+    return own;
+  }
 
   /// 某页阴影参数：'on,dist,blur,opacity'。本页没设过回退面板默认。
   String shadowForPage(String? folderId) {
@@ -107,6 +134,10 @@ class LibraryEntry {
     'shadowBlur': shadowBlur,
     'shadowOpacity': shadowOpacity,
     if (pageShadowStyles.isNotEmpty) 'pageShadowStyles': pageShadowStyles,
+    'iconScale': iconScale,
+    'labelSize': labelSize,
+    if (labelColor.isNotEmpty) 'labelColor': labelColor,
+    if (pageLookStyles.isNotEmpty) 'pageLookStyles': pageLookStyles,
     if (zipName.isNotEmpty) 'zipName': zipName,
   };
 
@@ -174,6 +205,15 @@ class LibraryEntry {
         if (k.toString().isNotEmpty) perShadow[k.toString()] = v.toString();
       });
     }
+    final Map<String, String> perLook = <String, String>{};
+    if (j['pageLookStyles'] is Map) {
+      (j['pageLookStyles'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        if (k.toString().isNotEmpty) perLook[k.toString()] = v.toString();
+      });
+    }
     return LibraryEntry(
       id: id.isEmpty ? DateTime.now().microsecondsSinceEpoch.toString() : id,
       name: (j['name'] ?? '未命名面板').toString(),
@@ -194,6 +234,10 @@ class LibraryEntry {
       shadowBlur: j['shadowBlur'] is int ? j['shadowBlur'] as int : 7,
       shadowOpacity: j['shadowOpacity'] is int ? j['shadowOpacity'] as int : 35,
       pageShadowStyles: perShadow,
+      iconScale: j['iconScale'] is int ? j['iconScale'] as int : 100,
+      labelSize: j['labelSize'] is int ? j['labelSize'] as int : 0,
+      labelColor: (j['labelColor'] ?? '').toString(),
+      pageLookStyles: perLook,
       zipName: (j['zipName'] ?? '').toString(),
     );
   }
@@ -486,9 +530,6 @@ class MacroLibrary {
     '未命名面板',
   };
 
-  /// 导入 zip：解压进库、登记索引；第一个面板自动设为当前。返回新条目。
-  ///
-  /// 原 zip 不复制——解压内容已落私有目录，调用方可删原文件。
   /// 设置阴影浮空参数（面板级或页面级）。
   void setShadow(String id, String? folderId, bool on, int dist, int blur, int opacity) {
     final List<LibraryEntry> list = entries();
@@ -509,6 +550,35 @@ class MacroLibrary {
     }
   }
 
+  /// 设置图标放缩 / 字号 / 文字颜色（面板级或页面级）。
+  void setLook(
+    String id,
+    String? folderId,
+    int scale,
+    int size,
+    String color,
+  ) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      final int s = scale.clamp(40, 150);
+      final int sz = size.clamp(0, 20);
+      if (folderId == null || folderId.isEmpty) {
+        e.iconScale = s;
+        e.labelSize = sz;
+        e.labelColor = color;
+        e.pageLookStyles.removeWhere((String _, String __) => true);
+      } else {
+        e.pageLookStyles[folderId] = '$s,$sz,$color';
+      }
+      _save(list, currentId());
+      return;
+    }
+  }
+
+  /// 导入 zip：解压进库、登记索引；第一个面板自动设为当前。返回新条目。
+  ///
+  /// 原 zip 不复制——解压内容已落私有目录，调用方可删原文件。
   LibraryEntry importZip(String zipPath) {
     _ensure();
     final String id = DateTime.now().microsecondsSinceEpoch.toString();

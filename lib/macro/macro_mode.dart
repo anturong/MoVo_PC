@@ -23,6 +23,9 @@ Future<void> openMacroPanel(
   MacroLaunchSender? onLaunch,
 }) async {
   final NavigatorState navigator = Navigator.of(context);
+  // 先把横屏请求发出去再 push：面板页 initState 里那次是「进页面后」才发，
+  // 若首帧已按竖屏完成布局，页面会先以竖屏网格渲染一帧（键位被拉成长条）。
+  await lockLandscapeKeyboard();
   await navigator.push<void>(
     MaterialPageRoute<void>(
       builder: (_) => MacroPanelScreen(onKey: onKey, onLaunch: onLaunch),

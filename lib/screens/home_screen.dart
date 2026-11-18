@@ -33,6 +33,11 @@ import 'settings_screen.dart';
 /// 由 _HomeScreenState 在 initState 注册、dispose 注销。
 ValueChanged<BuildContext>? hostCategorySheetOpener;
 
+/// 「直连默认主机」的全局入口钩子（2026-11-18 用户纠正：连接 chip 点一下
+/// 就该连上默认选中的那台，而不是弹类别卡或进机器管理）。
+/// WS 通道只有主页持有，面板页通过它复用主页的 `_connect()`。
+Future<void> Function()? hostConnectOpener;
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -91,6 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     hostCategorySheetOpener = (BuildContext c) => _openHostCategorySheet(c);
+    hostConnectOpener = _connect;
     // 首页固定竖屏（用户要求）：横过来只剩半个面板且会弹系统输入法。
     lockPortraitOnly();
     _draftCtrl.addListener(_onDraftChanged);
@@ -201,6 +207,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
 
     hostCategorySheetOpener = null;    // 退出时仍锁竖屏（不是放开方向）：避免从键盘页等横屏页面回来时残留横屏。
+    hostConnectOpener = null;
     lockPortraitOnly();
     _reconnectTimer?.cancel();
     _autoSendTimer?.cancel();

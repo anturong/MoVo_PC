@@ -10,8 +10,9 @@ import 'package:uuid/uuid.dart';
 
 import '../bt/key_sound.dart';
 import '../services/orientation.dart';
-import '../screens/home_screen.dart' show hostCategorySheetOpener;
+import '../screens/home_screen.dart' show hostCategorySheetOpener, hostConnectOpener;
 import '../services/pad_bridge.dart';
+import '../services/screen_awake.dart';
 import 'animated_webp.dart';
 import 'glass_surface.dart';
 import 'icon_alpha.dart';
@@ -62,7 +63,8 @@ class MacroPanelScreen extends StatefulWidget {
   State<MacroPanelScreen> createState() => _MacroPanelScreenState();
 }
 
-class _MacroPanelScreenState extends State<MacroPanelScreen> {
+class _MacroPanelScreenState extends State<MacroPanelScreen>
+    with WidgetsBindingObserver {
   MacroLoadedPanel? _loaded;
   LibraryEntry? _entry;
   MacroLibrary? _library;
@@ -128,6 +130,13 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     return <double>[on ? 1 : 0, dist, blur, opacity.clamp(0.0, 1.0)];
   }
 
+  /// 当前页的图标放缩 / 字号 / 文字颜色（每页独立，未设过回退面板默认）。
+  _Look get _look => _Look.parse(_entry?.lookForPage(_currentFolderId) ?? '');
+
+  /// 当前页图标放缩上限（%，按格子尺寸算出，见 iconScaleCapPct）。
+  /// 在网格 build 里刷新，设置抽屉打开时读它给滑杆封顶。
+  int _iconCapPct = 150;
+
   /// 当前页视频壁纸文件（每页独立）。
   File? get _wallpaperFile {
     final MacroLibrary? lib = _library;
@@ -142,11 +151,35 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 复用键盘页的方向接管位：面板页同样全屏横屏，防止主页竖屏请求抢方向。
-    lockLandscapeKeyboard();
+    // 必须和键盘页一样「同步一次 + 首帧后再补一次」：只发一次时，晚到的竖屏
+    // 请求会把横屏抢走，视口停在 1080×2412（竖屏）却渲染横屏网格——键位被
+    // 拉成长条、图标挤到左下，正是 2026-11-18 反馈的「屏幕转动了」。
+    _lockLandscape();
     // 沉浸式全屏：隐藏状态栏/手势条，让矮标头顶到屏幕最上（和蓝牙键盘页一致）。
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    // 面板当前台遥控器用，不能熄屏：熄屏会把 WSS 连接挂起（用户实测断连）。
+    ScreenAwake.keepOn(true);
     _initLibrary();
+  }
+
+  /// 横屏双层兜底（照 bt_keyboard_screen._lockLandscape）：
+  /// 1. 同步置「键盘页接管方向」位，置位期间所有 [lockPortraitOnly] 被忽略；
+  /// 2. 首帧后（此时被 push 覆盖页的 dispose 一定已跑完）再补发一次横屏请求，
+  ///    把可能已经按竖屏完成的第一次 relayout 硬掰回来。
+  void _lockLandscape() {
+    lockLandscapeKeyboard();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      lockLandscapeKeyboard();
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 从后台/最近任务回来时，系统可能已把方向交还成竖屏；回前台补一次横屏。
+    if (state == AppLifecycleState.resumed && mounted) _lockLandscape();
   }
 
   /// 建库并自动加载当前面板——解决"每次重装/重进都要重新选 zip"。
@@ -173,6 +206,9 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    // 退出面板即放开持屏，别影响其它页面/耗电。
+    ScreenAwake.keepOn(false);
     _pageCtrl.dispose();
     // 退出恢复系统栏，别影响主页/其它页。
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
@@ -242,9 +278,14 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       barrierLabel: '设置',
       barrierColor: Colors.black54,
       // 左侧滑出抽屉（用户指定「左边，侧边弹出」）：垂直全高，右侧圆角。
+      // 必须包一层 Material：showGeneralDialog 的 pageBuilder 不会自动给 Material，
+      // 缺少它时 Text 会落到 MaterialApp 的兜底样式 _errorTextStyle
+      // （红字 + 双下划线 + 纯黄 decorationColor），InkWell 也没有水波宿主。
       pageBuilder: (BuildContext ctx, _, __) => Align(
         alignment: Alignment.centerLeft,
-        child: _SettingsSheet(
+        child: Material(
+          type: MaterialType.transparency,
+          child: _SettingsSheet(
         entries: all,
         currentPanelId: entry.id,
         currentSkinId: entry.skinIdForPage(folderId),
@@ -278,6 +319,14 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           lib.setShadow(entry.id, perPage ? folderId : null, on, dist, blur, opacity);
           setState(() => _entry = lib.currentEntry());
         },
+        iconScale: _look.scale,
+        labelSizePx: _look.size,
+        labelColor: _look.color,
+        iconScaleMax: _iconCapPct,
+        onLook: (int scale, int size, String color) {
+          lib.setLook(entry.id, perPage ? folderId : null, scale, size, color);
+          setState(() => _entry = lib.currentEntry());
+        },
         onSwitchPanel: (LibraryEntry e) {
           lib.setCurrent(e.id);
           final MacroLoadedPanel? loaded = lib.load(e.id);
@@ -294,12 +343,13 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           _toast('已移除：${e.displayTitle}');
         },
         onImportZip: () => _importZipFlow(),
-        onPageNav: (String m) {
-          lib.setPageNav(m);
-          setState(() {}); // _withPageNav 读 MacroPageNav.mode，随本页重建生效
-          _toast('页面导航：${MacroPageNav.labelOf(m)}');
-        },
-      ),
+          onPageNav: (String m) {
+            lib.setPageNav(m);
+            setState(() {}); // _withPageNav 读 MacroPageNav.mode，随本页重建生效
+            _toast('页面导航：${MacroPageNav.labelOf(m)}');
+          },
+        ),
+        ),
       ),
       transitionBuilder: (_, Animation<double> anim, __, Widget child) =>
           SlideTransition(
@@ -383,6 +433,9 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       final String path = res.files.single.path ?? '';
       if (path.isEmpty) return;
       final LibraryEntry entry = lib.importZip(path);
+      // 导入即设为当前（否则 importZip 只登记、current 仍是旧包：抽屉里点完
+      // 面板变了，一重启又退回上一个包——2026-11-18 真机实测）。
+      lib.setCurrent(entry.id);
       final MacroLoadedPanel? loaded = lib.load(entry.id);
       if (!mounted) return;
       setState(() {
@@ -393,6 +446,9 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       });
       _resetPageView();
       _toast('已导入：${entry.displayTitle}');
+      // 抽屉里的卡片列表是打开时拍的快照，导入后不会自己长出新卡；
+      // 关掉抽屉让用户直接看到刚导入的面板（本方法仅由抽屉的导入按钮调用）。
+      if (mounted) Navigator.of(context).maybePop();
     } catch (e) {
       _toast('导入失败：$e');
     }
@@ -572,6 +628,26 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     return i >= 0 && i < p.length - 1 ? p.substring(i + 1) : p;
   }
 
+  /// 顶栏连接 chip 的点击行为：直接连默认选中的主机（不弹类别卡、不进机器管理）。
+  /// WS 通道由主页持有，这里走全局钩子调主页 `_connect()`——
+  /// 面板自己再开一条会挤掉主页那条（PC 端 server 只保留一个 _ws）。
+  Future<void> _connectFromPanel() async {
+    if (_connected) {
+      _toast('已连接，键位直发 PC');
+      return;
+    }
+    final Future<void> Function()? hook = hostConnectOpener;
+    if (hook == null) {
+      _toast('请回主页选择主机');
+      return;
+    }
+    _toast('正在连接默认主机…');
+    await hook();
+    if (!mounted) return;
+    setState(() {}); // 连接状态变了，刷新 chip 图标/文字/配色
+    _toast(_connected ? '已连接' : '连接失败：PC 端服务没开或 IP 不对');
+  }
+
   /// 提示条：深色浮起、贴底但不压满屏、1.4s 自动收。
   /// 面板页每行键都排到屏幕边缘，提示条铺满底部会挡住最下一行。
   void _toast(String msg) {
@@ -670,20 +746,18 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
             icon: Icons.layers_outlined,
             label: '${_pageIndex + 1}/${_loaded!.pageCount} 页',
           ),
-        // 连接 chip 即连接入口（用户 2026-11-18「叫他有蓝色连接的功能」）：
-        // 点开 = 主页同款「连接主机」类别卡（TV/PC/手柄/飞行手柄）。
+        // 连接 chip = 直接连「默认选中的主机」（用户 2026-11-18 两次纠正：
+        // 「连接主机不是连的机器管理，默认选中的吗」——点它就该连上那台，
+        // 不是弹类别卡、也不是进机器管理）。WS 通道归主页所有，这里只通过
+        // 全局钩子调主页的 _connect()，不自己建第二条连接。
+        // 长按才进「连接主机」类别卡（TV/PC/手柄/飞行），留一条换模式的通道。
         _chip(
           s,
           icon: conn ? Icons.cloud_done : Icons.cloud_off,
           label: conn ? '已连接' : '未连接',
           tintOverride: connTint,
-          onTap: () {
-            if (hostCategorySheetOpener != null) {
-              hostCategorySheetOpener!(context);
-            } else {
-              _toast('请先回主页连接主机');
-            }
-          },
+          onTap: _connectFromPanel,
+          onLongPress: () => hostCategorySheetOpener?.call(context),
         ),
       ],
     );
@@ -807,6 +881,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     Color? swatch,
     bool active = false,
     VoidCallback? onTap,
+    VoidCallback? onLongPress,
     Color? tintOverride,
   }) {
     final Color tint = tintOverride ?? (active ? _accent : _ink);
@@ -814,6 +889,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       padding: EdgeInsets.only(right: 6 * s),
       child: GestureDetector(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Container(
           padding: EdgeInsets.symmetric(horizontal: 9 * s),
           decoration: BoxDecoration(
@@ -965,11 +1041,30 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
       }
     }
     final PanelSkin skin = _skin;
+    // 本页只要有一个键带文字，就把「文字带」高度对全页键统一预留，
+    // 否则带文字的键图标矮一截、纯图标键撑满格，同一页出现两种大小。
+    final bool pageHasLabel = p.widgets.any(_hasAnyLabel);
+    final _Look look = _look;
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints c) {
         const double pad = 10;
         final double cellW = (c.maxWidth - pad * (p.columns + 1)) / p.columns;
         final double cellH = (c.maxHeight - pad * (p.rows + 1)) / p.rows;
+        // 图标放缩上限：按格子实际尺寸算，供设置抽屉给滑杆封顶（不越屏）。
+        final double cellShort =
+            (cellW < cellH ? cellW : cellH).clamp(40.0, 400.0);
+        final double padForCap = _floatStyle == FloatStyle.soft
+            ? (cellShort * 0.08).clamp(3.0, 12.0) * 2.4
+            : (cellShort * 0.08).clamp(3.0, 12.0);
+        final double labelForCap =
+            look.size > 0 ? look.size.toDouble() : (cellShort * 0.14).clamp(9.0, 14.0);
+        _iconCapPct =
+            iconScaleCapPct(
+              cellW: cellW,
+              cellH: cellH,
+              sidePad: padForCap,
+              labelBand: pageHasLabel ? labelForCap + 2 : 0,
+            ).round();
         return GridView.count(
           crossAxisCount: p.columns,
           physics: const NeverScrollableScrollPhysics(), // 交给 PageView 横划
@@ -993,11 +1088,25 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
                 iconMasked: _maskForPage(p.folderId),
                 glassFrame: _glassFrame,
                 shadow: _shadowForPage(p.folderId),
+                reserveLabelBand: pageHasLabel,
+                iconScale: look.scaleFactor,
+                labelSizeOverride: look.size,
+                labelColorOverride: look.color,
               ),
           ],
         );
       },
     );
+  }
+
+  /// 该键是否存在任何会显示的文字（顶层 label 或任一状态的 label）。
+  /// 逐状态检查而不是只看当前态：多态键切态时文字有无变化，不应让图标跟着跳大小。
+  static bool _hasAnyLabel(MacroWidget w) {
+    if (w.label.isNotEmpty) return true;
+    for (final MacroState s in w.states) {
+      if (s.label.isNotEmpty) return true;
+    }
+    return false;
   }
 
   /// 多页面板：左侧常驻窄栏（列全部页，点一条直接跳）。
@@ -1234,6 +1343,21 @@ class _MacroKey extends StatefulWidget {
   /// 阴影浮空参数 [on, dist, blur, opacity]（0..1 归一）。
   final List<double> shadow;
 
+  /// 本页是否统一预留「文字带」高度。
+  /// 有文字的键要给下方文字让位，没文字的键若不让位，图标就会撑大到
+  /// 满格 —— 同一页里出现大小不一的键帽（用户 2026-11-19 指出）。
+  /// 因此只要本页存在文字键，全部键都按同一份文字带预留，图标尺寸严格一致。
+  final bool reserveLabelBand;
+
+  /// 图标统一放缩倍数（1.0 = 适配尺寸），全页同值。
+  final double iconScale;
+
+  /// 统一字号（0 = 自动跟随键帽），全页同值。
+  final int labelSizeOverride;
+
+  /// 统一文字颜色（'' = 保留各键原包配色），全页同值。
+  final String labelColorOverride;
+
   const _MacroKey({
     required this.widget,
     required this.stateIndex,
@@ -1245,6 +1369,10 @@ class _MacroKey extends StatefulWidget {
     this.iconMasked = true,
     this.glassFrame = false,
     this.shadow = const <double>[1, 3, 7, 0.35],
+    this.reserveLabelBand = false,
+    this.iconScale = 1.0,
+    this.labelSizeOverride = 0,
+    this.labelColorOverride = '',
   });
 
   @override
@@ -1337,30 +1465,9 @@ class _MacroKeyState extends State<_MacroKey> {
             borderRadius: BorderRadius.circular(12),
           );
     } else if (style == FloatStyle.soft) {
-      // 软拟态：不透明同色系 + 亮影/暗影双阴影；按下凸起转内凹渐变。
-      final Color key = softKeyColor(skin.background, bg);
-      final bool inset = _pressed;
-      decoration = BoxDecoration(
-        // 内凹用反向 LinearGradient 模拟（顶暗底亮），零额外合成层。
-        gradient: inset
-            ? const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: <Color>[Color(0x55000000), Color(0x22FFFFFF)],
-            )
-            : null,
-        color: inset ? key : key,
-        borderRadius: BorderRadius.circular(14),
-        // 起伏感随键帽尺寸缩放（参照 PS 软拟态样张：凸起明显、立体可感）。
-        boxShadow:
-            inset
-                ? null
-                : neumorphicShadows(
-                  skin.background,
-                  d: 6,
-                  blur: 18,
-                ),
-      );
+      // 软拟态：凸起=同族底色提亮一档 + 45° 微渐变 + 亮/暗双阴影；
+      // 按下=内凹反向渐变。算法收敛在 softKeyDecoration 里，和设置页同一套。
+      decoration = softKeyDecoration(skin.background, bg, inset: _pressed);
     } else {
       // off：键帽不再自绘底板/外框线（用户 2026-11-18 指定移除 App 自加外围，
       // 玻璃图标要直接透出页面底色）。只保留按下/余辉的发光反馈。
@@ -1414,11 +1521,48 @@ class _MacroKeyState extends State<_MacroKey> {
               final double shortSide =
                   (c.maxWidth < hh ? c.maxWidth : hh).clamp(40.0, 220.0);
               final double iconPad = (shortSide * 0.08).clamp(3.0, 12.0);
-              final double labelSize =
+              // 字号：设置里指定了就按指定的（全页统一），否则跟随键帽自动缩。
+              final double autoLabel =
                   (w.fontSize > 0
                           ? w.fontSize.toDouble()
                           : shortSide * 0.14)
                       .clamp(9.0, 14.0);
+              final double labelSize =
+                  widget.labelSizeOverride > 0
+                      ? widget.labelSizeOverride.toDouble().clamp(9.0, 20.0)
+                      : autoLabel;
+              // 底部文字带：本页只要存在文字键，全部键（含纯图标键）都留同一份，
+              // 否则纯图标键会吃掉这段高度把图标撑大，同页出现两种尺寸。
+              final double labelBand = keyLabelBand(
+                hasLabel: label.isNotEmpty,
+                pageReserve: widget.reserveLabelBand,
+                labelSize: labelSize,
+              );
+              // 图标统一放缩：以「适配格子后的尺寸」为 100%，全页同倍数；
+              // 上限按格子算（见 iconScaleCapPct），超出的部分由格子裁掉，
+              // 不会压到隔壁键或盖住文字。
+              final double sidePad =
+                  style == FloatStyle.soft ? iconPad * 2.4 : iconPad;
+              final double fitW = (c.maxWidth - sidePad * 2).clamp(1.0, 4000.0);
+              final double fitH =
+                  (c.maxHeight - sidePad * 2 - labelBand).clamp(1.0, 4000.0);
+              final double fitSide = fitW < fitH ? fitW : fitH;
+              final double capScale =
+                  iconScaleCapPct(
+                    cellW: c.maxWidth,
+                    cellH: c.maxHeight,
+                    sidePad: sidePad,
+                    labelBand: labelBand,
+                  ) /
+                  100;
+              final double effScale =
+                  widget.iconScale.clamp(0.4, capScale < 0.4 ? 0.4 : capScale);
+              final double iconSide = fitSide * effScale;
+              // 统一文字颜色：设置里有值就覆盖各键原包配色。
+              final Color labelColor =
+                  widget.labelColorOverride.isNotEmpty
+                      ? _hexColor(widget.labelColorOverride, Colors.white)
+                      : _hexColor(w.labelColor, Colors.white);
               return Stack(
                 alignment: Alignment.center,
                 children: <Widget>[
@@ -1445,31 +1589,34 @@ class _MacroKeyState extends State<_MacroKey> {
                       widget.shadow.isNotEmpty &&
                       widget.shadow[0] > 0)
                     Positioned.fill(
+                      // 剪影必须与图标同尺寸同位置，否则阴影会「飘」。
+                      // 图标现在按统一倍数缩放，剪影跟着缩放倍数走。
                       child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          iconPad,
-                          iconPad,
-                          iconPad,
-                          label.isEmpty ? iconPad : iconPad + labelSize,
-                        ),
-                        child: Transform.translate(
-                          offset: Offset(0, widget.shadow[1]),
-                          child: Opacity(
-                            opacity: widget.shadow[3].clamp(0.0, 1.0),
-                            child: ImageFiltered(
-                              imageFilter: ImageFilter.blur(
-                                sigmaX: (widget.shadow[2] / 2).clamp(0.0, 20.0),
-                                sigmaY: (widget.shadow[2] / 2).clamp(0.0, 20.0),
-                              ),
-                              child: ColorFiltered(
-                                colorFilter: const ColorFilter.mode(
-                                  Colors.black,
-                                  BlendMode.srcIn,
-                                ),
-                                child: _MacroIcon(
-                                  file: iconFile,
-                                  animated: iconAnimated,
-                                  masked: widget.iconMasked,
+                        padding: EdgeInsets.only(bottom: labelBand),
+                        child: Center(
+                          child: SizedBox(
+                            width: iconSide,
+                            height: iconSide,
+                            child: Transform.translate(
+                              offset: Offset(0, widget.shadow[1]),
+                              child: Opacity(
+                                opacity: widget.shadow[3].clamp(0.0, 1.0),
+                                child: ImageFiltered(
+                                  imageFilter: ImageFilter.blur(
+                                    sigmaX: (widget.shadow[2] / 2).clamp(0.0, 20.0),
+                                    sigmaY: (widget.shadow[2] / 2).clamp(0.0, 20.0),
+                                  ),
+                                  child: ColorFiltered(
+                                    colorFilter: const ColorFilter.mode(
+                                      Colors.black,
+                                      BlendMode.srcIn,
+                                    ),
+                                    child: _MacroIcon(
+                                      file: iconFile,
+                                      animated: iconAnimated,
+                                      masked: widget.iconMasked,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -1479,21 +1626,24 @@ class _MacroKeyState extends State<_MacroKey> {
                     ),
                   if (iconFile != null && iconFile.existsSync())
                     Positioned.fill(
+                      // 图标统一尺寸：居中一个 iconSide 见方的盒子，放缩超出格子
+                      // 的部分被裁掉（格子之间不会互相压住）。
+                      // 底边让出文字带：图标放得再大也不能盖住下方文字
+                      // （放大到 139% 时文字被压到键帽边缘看不清——用户实测）。
                       child: Padding(
-                        // 软拟态：图标内缩，露出软板边缘（图标自带玻璃否则
-                        // 会整面盖住软板，两种形态分不清——用户 2026-11-18）。
-                        padding: EdgeInsets.fromLTRB(
-                          style == FloatStyle.soft ? iconPad * 2.4 : iconPad,
-                          style == FloatStyle.soft ? iconPad * 2.4 : iconPad,
-                          style == FloatStyle.soft ? iconPad * 2.4 : iconPad,
-                          label.isEmpty
-                              ? (style == FloatStyle.soft ? iconPad * 2.4 : iconPad)
-                              : iconPad + labelSize,
-                        ),
-                        child: _MacroIcon(
-                          file: iconFile,
-                          animated: iconAnimated,
-                          masked: widget.iconMasked,
+                        padding: EdgeInsets.only(bottom: labelBand),
+                        child: ClipRect(
+                          child: Center(
+                            child: SizedBox(
+                              width: iconSide,
+                              height: iconSide,
+                              child: _MacroIcon(
+                                file: iconFile,
+                                animated: iconAnimated,
+                                masked: widget.iconMasked,
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -1508,7 +1658,7 @@ class _MacroKeyState extends State<_MacroKey> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          color: _hexColor(w.labelColor, Colors.white),
+                          color: labelColor,
                           fontSize: labelSize,
                         ),
                       ),
@@ -1551,7 +1701,21 @@ class _SettingsSheet extends StatefulWidget {
     required this.onDeletePanel,
     required this.onImportZip,
     required this.onPageNav,
+    required this.iconScale,
+    required this.labelSizePx,
+    required this.labelColor,
+    required this.iconScaleMax,
+    required this.onLook,
   });
+
+  /// 图标统一放缩（%）、统一字号（0=自动）、统一文字颜色（''=原包配色）。
+  final int iconScale;
+  final int labelSizePx;
+  final String labelColor;
+
+  /// 放缩上限（%），面板按当前格子尺寸算出来，保证不越出屏幕格子。
+  final int iconScaleMax;
+  final void Function(int scale, int size, String color) onLook;
 
   /// 当前阴影参数 [on, dist, blur, opacity%]（opacity 0..100）。
   final List<double> shadow;
@@ -1598,6 +1762,78 @@ class _SettingsSheetState extends State<_SettingsSheet>
   late double _shadowDist = widget.shadow[1];
   late double _shadowBlur = widget.shadow[2];
   late double _shadowOpacity = widget.shadow[3];
+  late int _iconScale = widget.iconScale;
+  late int _labelSizePx = widget.labelSizePx;
+  late String _labelColor = widget.labelColor;
+
+  void _pushLook() =>
+      widget.onLook(_iconScale, _labelSizePx, _labelColor);
+
+  /// 放缩滑杆上限：面板按格子算出的值，再夹进 60..150 的可用区间。
+  int get _sliderMax => widget.iconScaleMax.clamp(60, 150);
+  String get _iconScaleMaxLabel => '$_sliderMax%';
+
+  static String _hexOf(Color c) {
+    int ch(double v) => (v * 255).round().clamp(0, 255);
+    return '#${ch(c.r).toRadixString(16).padLeft(2, '0')}'
+            '${ch(c.g).toRadixString(16).padLeft(2, '0')}'
+            '${ch(c.b).toRadixString(16).padLeft(2, '0')}'
+        .toUpperCase();
+  }
+
+  /// 文字颜色块：44 高、8px 栅格，选中时描边+底色变强调色。
+  Widget _colorTile({
+    required bool selected,
+    required String label,
+    Color? color,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? _accent.withValues(alpha: 0.16) : _cardBg,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: selected ? _accent : Colors.white12),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Container(
+              width: 16,
+              height: 16,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: color,
+                gradient: color == null
+                    ? const LinearGradient(
+                      colors: <Color>[Colors.white, Colors.black54],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    )
+                    : null,
+                border: Border.all(color: Colors.white24),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? _accent : Colors.white70,
+                  fontSize: 11,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   /// 面板页卡片缩略：进抽屉时一次性读出各面板内容。
   final Map<String, MacroLoadedPanel?> _loadedPanels =
@@ -1613,6 +1849,17 @@ class _SettingsSheetState extends State<_SettingsSheet>
   }
   int _group = 0;
   int get _groupCount => kPanelSkins.length ~/ _shadesPerGroup;
+
+  /// 抽屉当前皮肤（含自定义）：抽屉自身的底色/卡底色/强调色都从它派生。
+  PanelSkin get _skin =>
+      skinByIdWithCustom(_skinId, widget.library.customSkins());
+
+  /// 抽屉配色（用户 2026-11-18：「这几个应当和皮肤色彩一样」）：
+  /// 同一个色相压暗到深色档 —— 既保证白字可读，又不会出现
+  /// "抽屉是深藏青、面板是莫兰迪灰蓝" 的撞色。
+  Color get _sheetBg => Color.lerp(_skin.background, Colors.black, 0.82)!;
+  Color get _cardBg => Color.lerp(_skin.background, Colors.black, 0.70)!;
+  Color get _accent => _skin.glowC;
 
   @override
   void initState() {
@@ -1705,8 +1952,9 @@ class _SettingsSheetState extends State<_SettingsSheet>
       width: w,
       height: double.infinity,
       margin: const EdgeInsets.only(top: 6, bottom: 6),
-      decoration: const BoxDecoration(
-        color: Color(0xFF151D26),
+      decoration: BoxDecoration(
+        // 抽屉底色随皮肤走（同色相压暗），不再写死深藏青。
+        color: _sheetBg,
         borderRadius: BorderRadius.horizontal(right: Radius.circular(18)),
       ),
       child: Column(
@@ -1744,9 +1992,9 @@ class _SettingsSheetState extends State<_SettingsSheet>
           // 三分页 Tab（高 48）。
           TabBar(
             controller: _tabCtrl,
-            indicatorColor: const Color(0xFF4ECCA3),
+            indicatorColor: _accent,
             indicatorSize: TabBarIndicatorSize.label,
-            labelColor: const Color(0xFF4ECCA3),
+            labelColor: _accent,
             unselectedLabelColor: const Color(0xFF8FA0B3),
             labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
             tabs: const <Widget>[
@@ -1922,18 +2170,10 @@ class _SettingsSheetState extends State<_SettingsSheet>
                     Text(widget.perPage ? '只作用于正在看的这一页' : '作用于整个面板',
                         style: const TextStyle(color: Colors.white54, fontSize: 12)),
                     const SizedBox(height: 8),
-                    // 实时效果预览：按当前浮起/阴影/圆角参数渲染示例键。
-                    _KeyPreview(
-                      float: _float,
-                      frame: _frame,
-                      mask: _mask,
-                      shadowOn: _shadowOn,
-                      shadowDist: _shadowDist,
-                      shadowBlur: _shadowBlur,
-                      shadowOpacity: _shadowOpacity / 100,
-                      skin: skinByIdWithCustom(widget.currentSkinId, widget.library.customSkins()),
-                    ),
-                    const SizedBox(height: 4),
+                    // 实时效果预览条已删除（2026-11-18 用户：「这个区为什么这个色彩，
+                    // 有多余的控件吗？一直没去掉」）——它只是把面板自身的底色再画一遍，
+                    // 跟抽屉的深色底撞色，看着像一块多余的空控件；抽屉又是半透明叠加，
+                    // 背后的面板本来就在实时反映参数，不需要再来一条预览。
                     _sectionSub('页面导航', hint: '多页面板怎么翻页（跨面板共用）'),
                     Row(
                       children: <Widget>[
@@ -2005,6 +2245,104 @@ class _SettingsSheetState extends State<_SettingsSheet>
                           Expanded(child: _maskLegendTile(rounded: true, selected: _mask)),
                           const SizedBox(width: 8),
                           Expanded(child: _maskLegendTile(rounded: false, selected: !_mask)),
+                        ],
+                      ),
+                    ),
+                    // ===== 图标统一放缩（用户 2026-11-19：统一规格按百分比缩放） =====
+                    // 上限不是拍脑袋定的：面板按当前格子尺寸算出还能放大多少
+                    // （iconScaleCapPct），这里直接用那个数给滑杆封顶。
+                    _sectionSub(
+                      '图标大小',
+                      hint: '统一按百分比缩放，100% 为原始尺寸；上限 $_iconScaleMaxLabel 由屏幕格子算出',
+                    ),
+                    _sliderRow(
+                      '缩放',
+                      _iconScale.toDouble().clamp(60, _sliderMax.toDouble()),
+                      60,
+                      _sliderMax.toDouble(),
+                      '%',
+                      (double v) {
+                        setState(() => _iconScale = v.round());
+                        _pushLook();
+                      },
+                    ),
+                    // ===== 文字：统一字号 + 颜色 =====
+                    _sectionSub('文字', hint: '字号与颜色统一作用于本页所有按钮'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: _accent,
+                      title: const Text('自动字号', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      subtitle: const Text('跟随键帽尺寸自动缩放；关掉可手动指定', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                      value: _labelSizePx == 0,
+                      onChanged: (bool auto) {
+                        setState(() => _labelSizePx = auto ? 0 : 14);
+                        _pushLook();
+                      },
+                    ),
+                    if (_labelSizePx > 0)
+                      _sliderRow(
+                        '字号',
+                        _labelSizePx.toDouble(),
+                        9,
+                        20,
+                        'px',
+                        (double v) {
+                          setState(() => _labelSizePx = v.round());
+                          _pushLook();
+                        },
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4, bottom: 2),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: _colorTile(
+                              selected: _labelColor.isEmpty,
+                              label: '原包配色',
+                              onTap: () {
+                                setState(() => _labelColor = '');
+                                _pushLook();
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _colorTile(
+                              selected: _labelColor.toUpperCase() == '#FFFFFF',
+                              label: '白',
+                              color: Colors.white,
+                              onTap: () {
+                                setState(() => _labelColor = '#FFFFFF');
+                                _pushLook();
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _colorTile(
+                              selected: _labelColor.toUpperCase() == '#1B2226',
+                              label: '深墨',
+                              color: const Color(0xFF1B2226),
+                              onTap: () {
+                                setState(() => _labelColor = '#1B2226');
+                                _pushLook();
+                              },
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: _colorTile(
+                              selected:
+                                  _labelColor.toUpperCase() ==
+                                  _hexOf(_accent).toUpperCase(),
+                              label: '强调色',
+                              color: _accent,
+                              onTap: () {
+                                setState(() => _labelColor = _hexOf(_accent));
+                                _pushLook();
+                              },
+                            ),
+                          ),
                         ],
                       ),
                     ),
@@ -2165,11 +2503,12 @@ class _SettingsSheetState extends State<_SettingsSheet>
       height: 44,
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: selected ? const Color(0xFF4ECCA3).withValues(alpha: 0.16) : const Color(0xFF1A232C),
+        // 选中＝皮肤强调色；未选中＝皮肤卡片底色（不再用写死的藏青）。
+        color: selected ? _accent.withValues(alpha: 0.18) : _cardBg,
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: selected ? const Color(0xFF4ECCA3) : Colors.white12),
+        border: Border.all(color: selected ? _accent : Colors.white12),
       ),
-      child: Text(label, style: TextStyle(color: selected ? const Color(0xFF4ECCA3) : Colors.white70, fontSize: 13)),
+      child: Text(label, style: TextStyle(color: selected ? _accent : Colors.white70, fontSize: 13)),
     ),
   );
 }
@@ -2235,109 +2574,6 @@ class _PanelCard extends StatelessWidget {
                 ),
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-/// 显示页实时效果预览：按当前参数渲染一颗示例键
-/// （浮起形态 + 阴影剪影 + 外框/蒙板示意），改参数立即看到变化。
-class _KeyPreview extends StatelessWidget {
-  const _KeyPreview({
-    required this.float,
-    required this.frame,
-    required this.mask,
-    required this.shadowOn,
-    required this.shadowDist,
-    required this.shadowBlur,
-    required this.shadowOpacity,
-    required this.skin,
-  });
-
-  final FloatStyle float;
-  final bool frame;
-  final bool mask;
-  final bool shadowOn;
-  final double shadowDist;
-  final double shadowBlur;
-  final double shadowOpacity;
-  final PanelSkin skin;
-
-  @override
-  Widget build(BuildContext context) {
-    const double size = 88;
-    final Widget keyFace = Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: float == FloatStyle.glass
-            ? Colors.white.withValues(alpha: 0.38)
-            : (float == FloatStyle.soft
-                ? Color(0xFF2A3644)
-                : Colors.transparent),
-        borderRadius: BorderRadius.circular(12),
-        border: float == FloatStyle.glass && frame
-            ? Border(
-                top: BorderSide(color: Colors.white.withValues(alpha: 0.9), width: 1.6),
-                left: BorderSide(color: Colors.white.withValues(alpha: 0.7), width: 1.4),
-                right: BorderSide(color: Colors.black.withValues(alpha: 0.18), width: 1.2),
-                bottom: BorderSide(color: Colors.black.withValues(alpha: 0.24), width: 1.6),
-              )
-            : Border.all(color: Colors.white24, width: 1),
-      ),
-      alignment: Alignment.center,
-      child: Container(
-        width: size * (float == FloatStyle.soft ? 0.40 : 0.52),
-        height: size * (float == FloatStyle.soft ? 0.40 : 0.52),
-        decoration: BoxDecoration(
-          color: const Color(0xFF9FB8AC),
-          borderRadius: mask
-              ? BorderRadius.circular(size * 0.52 * 0.21)
-              : BorderRadius.zero,
-        ),
-        alignment: Alignment.center,
-        child: const Text('A', style: TextStyle(color: Color(0xFF1a232c), fontSize: 22, fontWeight: FontWeight.w500)),
-      ),
-    );
-    return Container(
-      height: 132,
-      decoration: BoxDecoration(
-        color: skin.background,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.white12),
-      ),
-      alignment: Alignment.center,
-      child: Stack(
-        alignment: Alignment.center,
-        children: <Widget>[
-          if (shadowOn && float != FloatStyle.soft)
-            Transform.translate(
-              offset: Offset(0, shadowDist),
-              child: Opacity(
-                opacity: shadowOpacity.clamp(0.0, 1.0),
-                child: ImageFiltered(
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: (shadowBlur / 2).clamp(0.0, 20.0),
-                    sigmaY: (shadowBlur / 2).clamp(0.0, 20.0),
-                  ),
-                  child: Container(
-                    width: size,
-                    height: size,
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          keyFace,
-          const Positioned(
-            left: 12,
-            top: 10,
-            child: Text('效果预览', style: TextStyle(color: Colors.white38, fontSize: 11)),
-          ),
         ],
       ),
     );
@@ -2989,5 +3225,30 @@ class _PanelTile extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 一页的图标/文字规格：放缩百分比、字号、文字颜色。
+/// 编码成一行 'scale,size,color' 存在 LibraryEntry 里（每页可各设一套）。
+class _Look {
+  /// 放缩百分比（100 = 按格子适配的原始尺寸）。
+  final int scale;
+
+  /// 字号（0 = 自动跟随键帽）。
+  final int size;
+
+  /// 文字颜色 '#RRGGBB'；空串 = 保留各键原包配色。
+  final String color;
+
+  const _Look(this.scale, this.size, this.color);
+
+  double get scaleFactor => scale / 100.0;
+
+  static _Look parse(String raw) {
+    final List<String> p = raw.split(',');
+    final int s = (int.tryParse(p.isNotEmpty ? p[0] : '') ?? 100).clamp(40, 150);
+    final int z = (p.length > 1 ? (int.tryParse(p[1]) ?? 0) : 0).clamp(0, 20);
+    final String c = p.length > 2 ? p[2].trim() : '';
+    return _Look(s, z, c);
   }
 }
