@@ -83,8 +83,76 @@ hasUsableAlpha =
    - 翻页 / 切包后判定不串（缓存 key 生效）；
    - 导入耗时与内存峰值在 548 张量级下可接受。
 
+## 追加需求：设置里加「允许阴影」，让按钮浮起来（2026-11-18 09:14）
+
+用户给了两张参考图，均已归档：
+
+- `screenshots/reference_material_elevation.png` —— Material 高度示意四色板：Primary（薄荷绿）/ Surface（近白）/ Border（浅灰）/ Focus ring（薄荷色空心环）。四个圆角方块都是**柔和下沉阴影、无硬边框、圆角约占边长四分之一**，对应「常态低高度、轻微浮起」。
+- `screenshots/reference_glass_buttons.png` —— 3×3 玻璃按钮，三行不同底色（薄荷绿 / 蓝 / 紫）。每个按钮：外圈厚玻璃边（顶部与左侧亮高光、底部与右侧暗边）、中心内屏**半透明填充并透出底色**、内圈四角一条细的青色发光角标、整体柔和外阴影。
+
+### 「透底色」是硬要求，且与透明通道方案强耦合
+
+玻璃按钮的填充必须是半透明（`alpha < 1`），页面底色要能从按钮里透出来；换页面底色时按钮颜色应随之变化，而不是一块实色贴片。**图标四角若仍是不透明方块，会直接盖住透底效果**，所以混合通道方案（逐图判定 + 三路分流）要先落地，玻璃浮起才有意义。带透明通道的图标直接原样渲染时，玻璃层在它下面，透底链完整；无通道图标走蒙板或背景去除后才不挡底色。
+
+### 设置项口径（已拍板，直接按此实现）
+
+- 位置：面板管理页「设置」，与「页面导航」并列一行；标题「允许阴影」，副标题「按钮浮起来（玻璃透底）」。
+- 默认 **关**：保持现有观感，开启才出现浮起效果。
+- 作用域 **每页独立**，与皮肤、图标蒙板一致：`LibraryEntry.shadow`（面板默认）+ `pageShadows: {folderId: bool}`，存 `index.json`，与 `pageSkins` 同构；`MacroLibrary.setShadow(id, folderId, value)`。
+- 与 `PanelSkin.glow` 的关系：`glow` 管按下/余辉的交互发光，新开关管常态浮起高度，两者独立，不互相覆盖。
+
+### 图层顺序（自下而上，实现时不能颠倒）
+
+1. 页面底色（`_skin.background`）
+2. 外阴影（`BoxShadow`，画在外层 `BoxDecoration`）
+3. 半透明玻璃外框：顶/左亮高光 + 底/右暗边（渐变描边）
+4. 背景模糊（可选，见性能约束）
+5. 半透明内屏填充（透出底色）
+6. 四角发光角标（细线，取皮肤 `glowC`）
+7. 图标（带通道原样 / 无通道走蒙板或背景去除）
+8. 文字标签
+
+**阴影必须画在外层 decoration**，不能放进内层 `ClipRRect`，否则圆角外的阴影会被裁掉；`BoxShadow` 的轮廓天然跟随 `BoxDecoration.borderRadius`。键帽圆角与图标蒙板半径同源取值，避免阴影轮廓与图标轮廓错位。
+
+### 与现有代码的衔接
+
+`macro_panel_screen.dart` 当前 `boxShadow` 只在 `active && skin.glow` 时生成（`_MacroKeyState.build`，约 1067 行），常态没有阴影。实现时改为列表合并，不要覆盖原逻辑：
+
+```
+boxShadow: <BoxShadow>[
+  if (shadowOn) 常态浮起阴影,
+  if (active && skin.glow) 原有按下发光阴影,
+]
+```
+
+交互：常态低高度 → 按下时 `AnimatedScale` 缩小且**高度降低**（下沉，不是两个强阴影叠加）→ 松手 250 ms 回弹，复用现有 `_glow` 余辉机制。
+
+### 默认视觉参数（默认假设，实现时以归档截图取色校准）
+
+- 内屏填充：皮肤 `keyColor` 叠加透明度 0.55–0.70。
+- 外框高光：白色 0.16–0.22（顶/左）；暗边：黑色 0.20–0.28（底/右）。
+- 外阴影：blur 10–14、offset y 4、alpha 0.28；按下时各项约减半。
+- 四角角标：1 px、长度约边长 12%、取皮肤 `glowC`，透明度约 0.6。
+- 不写死 hex：三行底色由皮肤决定，参考图只用来定「透底 + 高光 + 柔影」的层次关系。
+
+### 性能约束（百键页）
+
+一页可有上百个键，**禁止每键一个 `BackdropFilter`**。默认用静态渐变模拟玻璃高光（零额外合成层）；`ImageFilter.blur` 仅在开关开启且只对按下/焦点单键可选启用。每个键用 `RepaintBoundary` 隔离重绘，阴影只用单层 `BoxShadow`，不叠加多层模糊。
+
+### 双阴影风险
+
+带透明通道的图标可能自带投影，与键帽外阴影叠加成重影：此时把键帽阴影强度减半；无通道图标经圆角蒙板裁切后，阴影轮廓跟随圆角，不允许出现矩形黑边。
+
+### 验收清单追加
+
+- 开关开/关对比截图：关时与当前界面一致，开时按钮明显浮起。
+- 换页面底色后按钮内颜色随之变化（证明透底生效）。
+- 混合图标页（带通道 + 无通道）阴影不重影、四角无矩形黑边。
+- 按下/松手动画与现有发光余辉不冲突。
+- 上百键页面帧率无明显下降。
+
 ## 当前工程状态
 
-- `lib/`：本轮未改动。上一轮被中断的蒙板草稿已全部撤回（`macro_panel_screen.dart`、`macro_panel_manage_screen.dart`、`macro_library.dart` 从归档恢复，新建 `icon_mask.dart` 已删除），与归档 md5 一致。
-- 手机 `/sdcard/Download/MacroDeck-ETS2-locked.zip`：已推送，用户已导入。
-- 归档仓库：此文档为唯一新增文件。
+- `lib/`：本轮及上一轮均未改动。更早被中断的蒙板草稿已全部撤回（`macro_panel_screen.dart`、`macro_panel_manage_screen.dart`、`macro_library.dart` 从归档恢复，新建 `icon_mask.dart` 已删除），与归档 md5 一致。
+- 手机 `/sdcard/Download/MacroDeck-ETS2-locked.zip`：已推送，用户已导入；手机仍是旧 APK。
+- 归档仓库新增：本文件 + 两张参考截图（`screenshots/reference_material_elevation.png`、`screenshots/reference_glass_buttons.png`）。
