@@ -1,4 +1,6 @@
-# MacroDeck 图标透明通道：混合图标包处理方案（2026-11-18 记录，未落地代码）
+# MacroDeck 软件 C 显示层需求记录（2026-11-18，未落地代码）
+
+内容：① 图标透明通道混合包处理方案；② 「允许阴影 / 按钮浮起来」玻璃透底；③ 皮肤自定义色彩。三块强耦合，实现顺序为 ① → ② → ③。
 
 ## 状态
 
@@ -150,6 +152,44 @@ boxShadow: <BoxShadow>[
 - 混合图标页（带通道 + 无通道）阴影不重影、四角无矩形黑边。
 - 按下/松手动画与现有发光余辉不冲突。
 - 上百键页面帧率无明显下降。
+
+## 追加需求：皮肤要能自定义色彩（2026-11-18 09:17）
+
+现状取证（不是只缺 UI 入口，序列化层也会把自定义皮肤丢掉）：
+
+- `panel_skin.dart`：`kPanelSkins` 是 6 套写死的预设；`PanelSkin.fromJson` 只按 id 回找预设，找不到就 `return kPanelSkins.first`；`skinById()` 同样只遍历预设。也就是说 index 里就算存了自定义 id，重载后也会静默回退到「默认墨绿」。
+- `macro_panel_screen.dart` 的 `_SkinSheet` 是 `StatelessWidget`，横排 `ListView` 固定 `itemCount: kPanelSkins.length`，没有新增/编辑入口。
+- `pubspec.yaml` 现有依赖里**没有颜色选择器**（只有 flutter / cupertino_icons / web_socket_channel / mobile_scanner / shared_preferences / uuid / record / file_picker / archive / path_provider）。
+
+### 数据模型与持久化（已拍板）
+
+- 自定义皮肤 id 用 `custom-<uuid>`（`uuid` 依赖已有）；`PanelSkin.toJson()` 已经写全 `bgColor/keyColor/glowColor/pressedScale/glow`，无需加字段。
+- `PanelSkin.fromJson()`：id 以 `custom-` 开头且字段齐全时，用构造函数还原并对数值做范围校验；否则保持现有「按预设 id 找回」逻辑，兼容旧 `index.json`。
+- 新增 `skinByIdWithCustom(id, customs)`，`LibraryEntry.skinForPage()` 走它；`skinById()` 保留给不关心自定义的调用点。
+- 库 `index.json` 顶层新增 `customSkins: [<PanelSkin.toJson()>, ...]`；`MacroLibrary` 加 `customSkins()` / `saveCustomSkin()` / `deleteCustomSkin()`。写入必须走现有合并写 `_save()`（历史上 `pageNav` 被冲掉过一次），不能整份覆盖。
+- 作用域仍是**每页独立**：`pageSkins{folderId: skinId}` 只存 id，多页可复用同一套自定义皮肤，也可各页不同；面板默认 `skinId` 同样可选自定义 id。删除某套自定义皮肤时，引用它的页回退默认预设而不是报错。
+
+### 编辑器（不加第三方依赖）
+
+- `_SkinSheet` 改为 `StatefulWidget`，横排列表末尾加「＋ 自定义」卡片；已有 6 套预设保持不动。
+- 自定义编辑页提供：三个颜色项（页面底色 / 键帽底色 / 按下发光色），每项 = 12 色预设色板 + 8 位 ARGB 十六进制输入 + R/G/B/A 四条滑杆；另有 `pressedScale` 滑杆、`glow` 开关、名称输入、「保存为我的皮肤」「删除」「重置为预设」。
+- 实时预览用一格真实键帽缩略（含图标与玻璃浮起开关状态），所见即所得。自己实现取色控件而不引包，理由是避免新增依赖与联网构建风险；十六进制输入保证能填精确色值。
+- 非法 hex 输入做校验与钳制，不允许把非法值写进 index。
+
+### 与前两块的联动（关键）
+
+- 自定义颜色是 **ARGB**，A 滑杆直接决定「玻璃透底色」的强度：alpha 越低，页面底色透出越多。
+- 玻璃浮起开启时：用户显式设了 `keyColor.a < 255` 就以用户值为准；若给的是完全不透明值，则按本文默认 0.55–0.70 钳制填充透明度、保留色相，保证「透底」这条硬要求不被自定义颜色破坏。
+- 自定义 `bgColor` 是验收「换底色按钮颜色随之变化」最直接的验证手段。
+- 图标背景去除算法取的是**图标文件自身四角颜色**，与页面底色、键帽色无关，实现时不要混用这两套颜色。
+
+### 验收清单追加
+
+- 自定义皮肤保存后重启 App 仍在（验证 `fromJson` 回退逻辑已修），切页各自保留。
+- 多页引用同一自定义 id 时改一处全部生效；删除后引用页回退默认预设，不崩。
+- 玻璃浮起开启时，改自定义底色能透过按钮看到变化。
+- 十六进制输入非法值被拦住，`index.json` 不出现坏数据。
+- 6 套内置预设行为不变（回归）。
 
 ## 当前工程状态
 
