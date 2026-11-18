@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// 软件 C 显示层：浮起风格三态。
@@ -180,3 +182,91 @@ double iconScaleCapPct({
   final double cap = room / base * fringe * 100;
   return cap.clamp(100, hardMax);
 }
+
+/// 阴影浮空参数（PS 投影语义）：面板设置与绘制层共用同一套解析。
+///
+/// 编码为 `on,dist,blur,opacity[,angle]`。角度是 2026-11-19 新增的第五段，
+/// 旧数据只有四段，按 PS 默认 90°（正下方）补齐，因此老面板外观不变。
+class ShadowSpec {
+  /// 是否开启投影。
+  final bool on;
+
+  /// 投影距离（px）。
+  final double dist;
+
+  /// 模糊大小（px，绘制时 sigma = blur / 2）。
+  final double blur;
+
+  /// 浓度（0..1）。
+  final double opacity;
+
+  /// 角度（0..359 度）。与 PS 一致：0°＝右、90°＝正下方、180°＝左、270°＝正上方。
+  final int angle;
+
+  const ShadowSpec({
+    this.on = true,
+    this.dist = 3,
+    this.blur = 7,
+    this.opacity = 0.35,
+    this.angle = 90,
+  });
+
+  /// 关闭态（供对比测试与兜底使用）。
+  static const ShadowSpec off =
+      ShadowSpec(on: false, dist: 0, blur: 0, opacity: 0, angle: 90);
+
+  /// PS 投影角度是否落在「正下方」这一档（90°，旧版硬编码值）。
+  bool get isStraightDown => angle == 90;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ShadowSpec &&
+      other.on == on &&
+      other.dist == dist &&
+      other.blur == blur &&
+      other.opacity == opacity &&
+      other.angle == angle;
+
+  @override
+  int get hashCode => Object.hash(on, dist, blur, opacity, angle);
+
+  @override
+  String toString() => 'ShadowSpec(on: $on, dist: $dist, blur: $blur, '
+      'opacity: $opacity, angle: $angle)';
+}
+
+/// 角度归一化到 0..359（负数与超 360 都折回同一圈）。
+int normalizeAngle(int deg) {
+  final int m = deg % 360;
+  return m < 0 ? m + 360 : m;
+}
+
+/// 解析 `on,dist,blur,opacity[,angle]`。四段旧数据角度按 90° 补齐。
+///
+/// 越界值一律钳制而不拒收：单帧坏数据不该让整页投影消失。
+ShadowSpec parseShadowSpec(String raw, {ShadowSpec fallback = const ShadowSpec()}) {
+  final List<String> p = raw.split(',');
+  if (p.length < 4) return fallback;
+  final bool on = p[0].trim() == 'true';
+  final double dist = (double.tryParse(p[1].trim()) ?? fallback.dist).clamp(0.0, 10.0);
+  final double blur = (double.tryParse(p[2].trim()) ?? fallback.blur).clamp(0.0, 20.0);
+  final double rawOpacity =
+      (double.tryParse(p[3].trim()) ?? (fallback.opacity * 100)) / 100;
+  final double opacity = rawOpacity.clamp(0.0, 1.0);
+  final int angle = p.length >= 5 && p[4].trim().isNotEmpty
+      ? normalizeAngle((double.tryParse(p[4].trim()) ?? fallback.angle).round())
+      : fallback.angle;
+  return ShadowSpec(on: on, dist: dist, blur: blur, opacity: opacity, angle: angle);
+}
+
+/// 角度 + 距离 → 屏幕位移（y 轴向下为正，与 PS 投影一致）。
+///
+/// 90° 得到 (0, dist) 正下方；0° 得到 (dist, 0) 正右方。
+/// 结果保留三位小数：避免 90° 因浮点误差留下 6e-17 的横向抖动。
+Offset shadowOffsetForAngle(int angleDeg, double dist) {
+  if (dist == 0) return Offset.zero;
+  final double rad = normalizeAngle(angleDeg) * math.pi / 180;
+  double snap(double v) => (v * 1000).roundToDouble() / 1000;
+  return Offset(snap(math.cos(rad) * dist), snap(math.sin(rad) * dist));
+}
+

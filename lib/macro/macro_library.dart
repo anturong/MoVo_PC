@@ -35,12 +35,14 @@ class LibraryEntry {
   String bgVideo;
   final Map<String, String> pageBgVideos;
 
-  /// 阴影浮空参数（面板默认）与每页覆盖：folderId -> 'on,dist,blur,opacity'。
-  /// 角度固定 90°（正下方）、扩展 0（PS 投影参照，2026-11-18）。
+  /// 阴影浮空参数（面板默认）与每页覆盖：folderId -> 'on,dist,blur,opacity,angle'。
+  /// 角度与 PS 投影一致（0°＝右、90°＝正下方、180°＝左、270°＝正上方），
+  /// 扩展恒 0。旧数据是四段（无角度），读取时按 90° 补齐。
   bool shadowOn;
   int shadowDist;
   int shadowBlur;
   int shadowOpacity;
+  int shadowAngle;
   final Map<String, String> pageShadowStyles;
 
   /// 图标统一放缩百分比（100 = 按格子适配的原始尺寸）。上限由屏幕格子算出
@@ -78,6 +80,7 @@ class LibraryEntry {
     this.shadowDist = 3,
     this.shadowBlur = 7,
     this.shadowOpacity = 35,
+    this.shadowAngle = 90,
     Map<String, String> pageShadowStyles = const <String, String>{},
     this.iconScale = 100,
     this.labelSize = 0,
@@ -101,14 +104,17 @@ class LibraryEntry {
     return own;
   }
 
-  /// 某页阴影参数：'on,dist,blur,opacity'。本页没设过回退面板默认。
+  /// 某页阴影参数：'on,dist,blur,opacity,angle'。本页没设过回退面板默认。
   String shadowForPage(String? folderId) {
     final String own = (folderId == null || folderId.isEmpty)
         ? ''
         : (pageShadowStyles[folderId] ?? '');
     if (own.isEmpty) {
-      return '$shadowOn,$shadowDist,$shadowBlur,$shadowOpacity';
+      return '$shadowOn,$shadowDist,$shadowBlur,$shadowOpacity,$shadowAngle';
     }
+    // 旧的四段页面数据（无角度）补上 90°，与面板默认同义。
+    final List<String> parts = own.split(',');
+    if (parts.length < 5) return '${own.trim()},90';
     return own;
   }
 
@@ -133,6 +139,7 @@ class LibraryEntry {
     'shadowDist': shadowDist,
     'shadowBlur': shadowBlur,
     'shadowOpacity': shadowOpacity,
+    'shadowAngle': shadowAngle,
     if (pageShadowStyles.isNotEmpty) 'pageShadowStyles': pageShadowStyles,
     'iconScale': iconScale,
     'labelSize': labelSize,
@@ -233,6 +240,9 @@ class LibraryEntry {
       shadowDist: j['shadowDist'] is int ? j['shadowDist'] as int : 3,
       shadowBlur: j['shadowBlur'] is int ? j['shadowBlur'] as int : 7,
       shadowOpacity: j['shadowOpacity'] is int ? j['shadowOpacity'] as int : 35,
+      shadowAngle: j['shadowAngle'] is int
+          ? normalizeAngle(j['shadowAngle'] as int)
+          : 90,
       pageShadowStyles: perShadow,
       iconScale: j['iconScale'] is int ? j['iconScale'] as int : 100,
       labelSize: j['labelSize'] is int ? j['labelSize'] as int : 0,
@@ -531,16 +541,26 @@ class MacroLibrary {
   };
 
   /// 设置阴影浮空参数（面板级或页面级）。
-  void setShadow(String id, String? folderId, bool on, int dist, int blur, int opacity) {
+  void setShadow(
+    String id,
+    String? folderId,
+    bool on,
+    int dist,
+    int blur,
+    int opacity, {
+    int angle = 90,
+  }) {
     final List<LibraryEntry> list = entries();
     for (final LibraryEntry e in list) {
       if (e.id != id) continue;
-      final String val = '$on,$dist,$blur,$opacity';
+      final int a = normalizeAngle(angle.clamp(0, 359));
+      final String val = '$on,$dist,$blur,$opacity,$a';
       if (folderId == null || folderId.isEmpty) {
         e.shadowOn = on;
         e.shadowDist = dist;
         e.shadowBlur = blur;
         e.shadowOpacity = opacity;
+        e.shadowAngle = a;
         e.pageShadowStyles.removeWhere((String _, String __) => true);
       } else {
         e.pageShadowStyles[folderId] = val;
