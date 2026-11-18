@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 
 import '../bt/key_sound.dart';
 import '../services/orientation.dart';
+import '../screens/home_screen.dart' show hostCategorySheetOpener;
 import '../services/pad_bridge.dart';
 import 'animated_webp.dart';
 import 'glass_surface.dart';
@@ -17,7 +18,6 @@ import 'icon_alpha.dart';
 import 'macro_library.dart';
 import 'macro_manifest.dart';
 import 'macro_page_nav.dart';
-import 'macro_panel_manage_screen.dart';
 import 'macro_visual.dart';
 import 'panel_skin.dart';
 import 'macro_zip_loader.dart';
@@ -222,34 +222,6 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     }
   }
 
-  /// 管理页返回后可能换了当前面板/皮肤——重新从库加载。
-  Future<void> _reloadFromLibrary() async {
-    final MacroLibrary? lib = _library;
-    if (lib == null) return;
-    final LibraryEntry? cur = lib.currentEntry();
-    final MacroLoadedPanel? loaded = lib.loadCurrent();
-    if (!mounted) return;
-    setState(() {
-      _entry = cur;
-      _loaded = loaded;
-      _stateIndex.clear();
-      _pageIndex = 0;
-    });
-    _resetPageView();
-  }
-
-  /// 打开顶栏「设置」——面板管理页（导入/移除/设当前/缩略预览）。
-  Future<void> _openManage() async {
-    final MacroLibrary? lib = _library;
-    if (lib == null) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute<void>(
-        builder: (_) => MacroPanelManageScreen(library: lib),
-      ),
-    );
-    await _reloadFromLibrary();
-  }
-
   /// 顶栏「设置」：合并弹层（2026-11-18 用户指令：设置与切换合并）——
   /// ① 切换面板 ② 面板皮肤 ③ 显示效果，全宽、上下滚动。
   /// 结果：LibraryEntry = 切换了面板；PanelSkin = 新建/编辑的自定义皮肤需应用。
@@ -322,6 +294,11 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           _toast('已移除：${e.displayTitle}');
         },
         onImportZip: () => _importZipFlow(),
+        onPageNav: (String m) {
+          lib.setPageNav(m);
+          setState(() {}); // _withPageNav 读 MacroPageNav.mode，随本页重建生效
+          _toast('页面导航：${MacroPageNav.labelOf(m)}');
+        },
       ),
       ),
       transitionBuilder: (_, Animation<double> anim, __, Widget child) =>
@@ -693,11 +670,20 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
             icon: Icons.layers_outlined,
             label: '${_pageIndex + 1}/${_loaded!.pageCount} 页',
           ),
+        // 连接 chip 即连接入口（用户 2026-11-18「叫他有蓝色连接的功能」）：
+        // 点开 = 主页同款「连接主机」类别卡（TV/PC/手柄/飞行手柄）。
         _chip(
           s,
           icon: conn ? Icons.cloud_done : Icons.cloud_off,
           label: conn ? '已连接' : '未连接',
           tintOverride: connTint,
+          onTap: () {
+            if (hostCategorySheetOpener != null) {
+              hostCategorySheetOpener!(context);
+            } else {
+              _toast('请先回主页连接主机');
+            }
+          },
         ),
       ],
     );
@@ -713,13 +699,8 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           tintOverride: const Color(0xFFFF7B72),
           onTap: _loading || _loaded == null ? null : _confirmDeletePage,
         ),
-        _chip(
-          s,
-          icon: Icons.dashboard_customize_outlined,
-          label: '管理',
-          onTap: _loading ? null : _openManage,
-        ),
-        // 合并设置弹层：切换面板 + 皮肤 + 显示效果（2026-11-18 用户合并指令）。
+        // 合并设置弹层：切换面板 + 皮肤 + 显示效果 + 页面导航 + 导入/删除
+        // （2026-11-18 用户确认管理页功能全部并入后，顶栏撤「管理」chip）。
         _chip(
           s,
           icon: Icons.tune,
@@ -1370,7 +1351,15 @@ class _MacroKeyState extends State<_MacroKey> {
             : null,
         color: inset ? key : key,
         borderRadius: BorderRadius.circular(14),
-        boxShadow: inset ? null : neumorphicShadows(skin.background),
+        // 起伏感随键帽尺寸缩放（参照 PS 软拟态样张：凸起明显、立体可感）。
+        boxShadow:
+            inset
+                ? null
+                : neumorphicShadows(
+                  skin.background,
+                  d: 6,
+                  blur: 18,
+                ),
       );
     } else {
       // off：键帽不再自绘底板/外框线（用户 2026-11-18 指定移除 App 自加外围，
@@ -1561,6 +1550,7 @@ class _SettingsSheet extends StatefulWidget {
     required this.onSwitchPanel,
     required this.onDeletePanel,
     required this.onImportZip,
+    required this.onPageNav,
   });
 
   /// 当前阴影参数 [on, dist, blur, opacity%]（opacity 0..100）。
@@ -1571,6 +1561,7 @@ class _SettingsSheet extends StatefulWidget {
   final ValueChanged<LibraryEntry> onSwitchPanel;
   final ValueChanged<LibraryEntry> onDeletePanel;
   final VoidCallback onImportZip;
+  final ValueChanged<String> onPageNav;
 
   final List<LibraryEntry> entries;
   final String currentPanelId;
@@ -1941,6 +1932,26 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       shadowBlur: _shadowBlur,
                       shadowOpacity: _shadowOpacity / 100,
                       skin: skinByIdWithCustom(widget.currentSkinId, widget.library.customSkins()),
+                    ),
+                    const SizedBox(height: 4),
+                    _sectionSub('页面导航', hint: '多页面板怎么翻页（跨面板共用）'),
+                    Row(
+                      children: <Widget>[
+                        for (final String m in MacroPageNav.options) ...<Widget>[
+                          if (m != MacroPageNav.options.first) const SizedBox(width: 8),
+                          Expanded(
+                            child: _optionTile(
+                              MacroPageNav.mode == m,
+                              MacroPageNav.labelOf(m),
+                              () {
+                                MacroPageNav.mode = m;
+                                widget.onPageNav(m);
+                                setState(() {});
+                              },
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 4),
                     _sectionSub('按钮浮起'),

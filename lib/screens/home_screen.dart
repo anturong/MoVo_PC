@@ -29,6 +29,10 @@ import 'machine_screen.dart';
 import 'qr_scanner_screen.dart';
 import 'settings_screen.dart';
 
+/// 连接主机类别弹层的全局入口钩子：MacroDeck 面板的连接 chip 复用主页弹层。
+/// 由 _HomeScreenState 在 initState 注册、dispose 注销。
+ValueChanged<BuildContext>? hostCategorySheetOpener;
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -86,6 +90,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    hostCategorySheetOpener = (BuildContext c) => _openHostCategorySheet(c);
     // 首页固定竖屏（用户要求）：横过来只剩半个面板且会弹系统输入法。
     lockPortraitOnly();
     _draftCtrl.addListener(_onDraftChanged);
@@ -194,7 +199,8 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
-    // 退出时仍锁竖屏（不是放开方向）：避免从键盘页等横屏页面回来时残留横屏。
+
+    hostCategorySheetOpener = null;    // 退出时仍锁竖屏（不是放开方向）：避免从键盘页等横屏页面回来时残留横屏。
     lockPortraitOnly();
     _reconnectTimer?.cancel();
     _autoSendTimer?.cancel();
