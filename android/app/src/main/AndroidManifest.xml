@@ -25,6 +25,11 @@
         android:label="MoVo PC"
         android:name=".MoVoApp"
         android:icon="@mipmap/ic_launcher">
+        <!-- 雷电模拟器（x86_64 Vulkan 模拟）上 Impeller raster 线程 SIGSEGV，
+             尤其视频壁纸外部纹理参与合成时（2026-11-18 两次复现）。回退 Skia。 -->
+        <meta-data
+            android:name="enable_impeller"
+            android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

@@ -1,21 +1,27 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show ImageFilter;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../bt/key_sound.dart';
 import '../services/orientation.dart';
 import '../services/pad_bridge.dart';
 import 'animated_webp.dart';
+import 'glass_surface.dart';
+import 'icon_alpha.dart';
 import 'macro_library.dart';
 import 'macro_manifest.dart';
 import 'macro_page_nav.dart';
 import 'macro_panel_manage_screen.dart';
+import 'macro_visual.dart';
 import 'panel_skin.dart';
 import 'macro_zip_loader.dart';
+import 'video_wallpaper.dart';
 
 /// MacroDeck 面板的按键震动开关（与 KeySound 同款静态单例，跨页面重建保持）。
 /// 标头震动 chip 切这里；_onTap 发键后据此决定是否强震。
@@ -65,6 +71,13 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   final Map<String, int> _stateIndex = <String, int>{}; // widgetId -> 当前态序号
   int _pageIndex = 0; // 多页面板（profile 多个 folders）当前页，0 起
   final PageController _pageCtrl = PageController();
+  // 图标蒙板开关（每页独立，folderId -> bool）；默认开启。切包时清空。
+  final Map<String, bool> _iconMask = <String, bool>{};
+
+  bool _maskForPage(String? folderId) {
+    if (folderId == null || folderId.isEmpty) return _iconMask[''] ?? true;
+    return _iconMask[folderId] ?? true;
+  }
 
   static const Color _bg = Color(0xFF0B1017);
   static const Color _accent = Color(0xFF4ECCA3);
@@ -84,8 +97,44 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   }
 
   /// 皮肤按「当前这一页」取：本页单独设过用它，否则回退面板默认。
-  PanelSkin get _skin =>
-      _entry?.skinForPage(_currentFolderId) ?? kPanelSkins.first;
+  /// 含自定义皮肤（库顶层 customSkins）。
+  PanelSkin get _skin {
+    final LibraryEntry? e = _entry;
+    if (e == null) return kPanelSkins.first;
+    final List<PanelSkin> customs = _library?.customSkins() ?? const <PanelSkin>[];
+    return e.skinForPageWithCustom(_currentFolderId, customs);
+  }
+
+  /// 当前页浮起风格（每页独立，回退面板默认）。
+  FloatStyle get _floatStyle =>
+      _entry?.floatStyleForPage(_currentFolderId) ?? FloatStyle.off;
+
+  /// 当前页按钮外框开关（默认关：只让图标自身的边框显示）。
+  bool get _glassFrame =>
+      _entry?.glassFrameForPage(_currentFolderId) ?? false;
+
+  /// 当前页阴影参数 [on, dist, blur, opacity%]。
+  List<double> _shadowForPage(String? folderId) {
+    final List<String> p =
+        (_entry?.shadowForPage(folderId) ?? 'true,3,7,35').split(',');
+    bool on = true;
+    double dist = 3, blur = 7, opacity = 0.35;
+    if (p.length >= 4) {
+      on = p[0] == 'true';
+      dist = double.tryParse(p[1]) ?? 3;
+      blur = double.tryParse(p[2]) ?? 7;
+      opacity = (double.tryParse(p[3]) ?? 35) / 100;
+    }
+    return <double>[on ? 1 : 0, dist, blur, opacity.clamp(0.0, 1.0)];
+  }
+
+  /// 当前页视频壁纸文件（每页独立）。
+  File? get _wallpaperFile {
+    final MacroLibrary? lib = _library;
+    final LibraryEntry? e = _entry;
+    if (lib == null || e == null) return null;
+    return lib.wallpaperFile(e.bgVideoForPage(_currentFolderId));
+  }
 
   /// WS/PC 连接状态（主页把通道 attach 到 PadBridge，这里只读）。
   bool get _connected => PadBridge.I.connected;
@@ -201,67 +250,129 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     await _reloadFromLibrary();
   }
 
-  /// 打开顶栏「皮肤」——选预设（底色 + 按下特效）。
-  /// 多页面板：只改**正在看的这一页**（每页各自一套）；单页：改整个面板。
-  Future<void> _openSkinPicker() async {
+  /// 顶栏「设置」：合并弹层（2026-11-18 用户指令：设置与切换合并）——
+  /// ① 切换面板 ② 面板皮肤 ③ 显示效果，全宽、上下滚动。
+  /// 结果：LibraryEntry = 切换了面板；PanelSkin = 新建/编辑的自定义皮肤需应用。
+  Future<void> _openSettingsSheet() async {
     final MacroLibrary? lib = _library;
     final LibraryEntry? entry = _entry;
-    if (lib == null || entry == null) {
-      _toast('先导入一个面板再换肤');
+    if (lib == null) return;
+    if (entry == null || _loading) {
+      _toast('先导入一个面板再调显示');
       return;
     }
+    final List<LibraryEntry> all = lib.entries();
     final String? folderId = _currentFolderId;
     final bool perPage = (_loaded?.pageCount ?? 1) > 1 && folderId != null;
-    final PanelSkin? picked = await showModalBottomSheet<PanelSkin>(
+    final dynamic result = await showGeneralDialog<dynamic>(
       context: context,
-      backgroundColor: const Color(0xFF151D26),
-      isScrollControlled: true,
-      builder:
-          (BuildContext ctx) =>
-              _SkinSheet(currentId: entry.skinIdForPage(folderId)),
-    );
-    if (picked == null || !mounted) return;
-    lib.setPageSkin(entry.id, perPage ? folderId : null, picked.id);
-    setState(() => _entry = lib.currentEntry());
-    _toast(
-      perPage
-          ? '第 ${_pageIndex + 1} 页换成「${picked.name}」'
-          : '已换肤：${picked.name}',
-    );
-  }
-
-  /// 顶栏「切换」：弹卡片列表选面板（与皮肤弹层同款横排卡片，一张一个面板）。
-  Future<void> _openPanelPicker() async {
-    final MacroLibrary? lib = _library;
-    if (lib == null) return;
-    final List<LibraryEntry> all = lib.entries();
-    if (all.isEmpty) {
-      _toast('还没有面板，先去「设置」导入 zip');
-      return;
-    }
-    final String? curId = _entry?.id;
-    final LibraryEntry? picked = await showModalBottomSheet<LibraryEntry>(
-      context: context,
-      backgroundColor: const Color(0xFF151D26),
-      isScrollControlled: true,
-      builder: (BuildContext ctx) => _PanelSheet(
+      barrierDismissible: true,
+      barrierLabel: '设置',
+      barrierColor: Colors.black54,
+      // 左侧滑出抽屉（用户指定「左边，侧边弹出」）：垂直全高，右侧圆角。
+      pageBuilder: (BuildContext ctx, _, __) => Align(
+        alignment: Alignment.centerLeft,
+        child: _SettingsSheet(
         entries: all,
-        currentId: curId,
+        currentPanelId: entry.id,
+        currentSkinId: entry.skinIdForPage(folderId),
         library: lib,
+        floatStyle: _floatStyle,
+        iconMasked: _maskForPage(folderId),
+        glassFrame: _glassFrame,
+        hasWallpaper: _wallpaperFile != null,
+        perPage: perPage,
+        onSkin: (PanelSkin skin) {
+          lib.setPageSkin(entry.id, perPage ? folderId : null, skin.id);
+          setState(() => _entry = lib.currentEntry());
+        },
+        onFloat: (FloatStyle st) {
+          lib.setFloatStyle(entry.id, perPage ? folderId : null, st);
+          setState(() => _entry = lib.currentEntry());
+        },
+        onMask: (bool on) {
+          setState(() => _iconMask[folderId ?? ''] = on);
+        },
+        onGlassFrame: (bool on) {
+          lib.setGlassFrame(entry.id, perPage ? folderId : null, on);
+          setState(() => _entry = lib.currentEntry());
+        },
+        onPickWallpaper: _pickWallpaper,
+        onClearWallpaper: _clearWallpaper,
+        shadow: _shadowForPage(folderId),
+        onShadow: (bool on, int dist, int blur, int opacity) {
+          lib.setShadow(entry.id, perPage ? folderId : null, on, dist, blur, opacity);
+          setState(() => _entry = lib.currentEntry());
+        },
+      ),
+      ),
+      transitionBuilder: (_, Animation<double> anim, __, Widget child) =>
+          SlideTransition(
+        position: Tween<Offset>(begin: const Offset(-1, 0), end: Offset.zero)
+            .animate(CurvedAnimation(parent: anim, curve: Curves.easeOutCubic)),
+        child: child,
       ),
     );
-    if (picked == null || !mounted || picked.id == curId) return;
-    lib.setCurrent(picked.id);
-    final MacroLoadedPanel? loaded = lib.load(picked.id);
     if (!mounted) return;
-    setState(() {
-      _entry = lib.currentEntry();
-      _loaded = loaded;
-      _stateIndex.clear();
-      _pageIndex = 0;
-    });
-    _resetPageView();
-    _toast('已切换：${picked.name}');
+    if (result is LibraryEntry && result.id != entry.id) {
+      lib.setCurrent(result.id);
+      final MacroLoadedPanel? loaded = lib.load(result.id);
+      setState(() {
+        _entry = lib.currentEntry();
+        _loaded = loaded;
+        _stateIndex.clear();
+        _pageIndex = 0;
+      });
+      _resetPageView();
+      _toast('已切换：${result.name}');
+    } else if (result is PanelSkin) {
+      lib.setPageSkin(entry.id, perPage ? folderId : null, result.id);
+      setState(() => _entry = lib.currentEntry());
+      _toast('已换肤：${result.name}');
+    }
+  }
+
+  /// 选择视频壁纸：从系统文件选择器挑 MP4/WebM，复制到 App 私有 wallpapers/
+  /// 目录，设为当前页（或整面板）壁纸。原文件不移动。
+  Future<void> _pickWallpaper() async {
+    final MacroLibrary? lib = _library;
+    final LibraryEntry? entry = _entry;
+    if (lib == null || entry == null) return;
+    try {
+      final FilePickerResult? res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: <String>['mp4', 'webm', 'mov', 'mkv'],
+      );
+      if (res == null || res.files.isEmpty || !mounted) return;
+      final String src = res.files.first.path ?? '';
+      if (src.isEmpty) return;
+      final String ext = src.split('.').last.toLowerCase();
+      final String name = 'wp_${DateTime.now().microsecondsSinceEpoch}.$ext';
+      if (!lib.wallpapersDir.existsSync()) {
+        lib.wallpapersDir.createSync(recursive: true);
+      }
+      final String dest = '${lib.wallpapersDir.path}/$name';
+      await File(src).copy(dest);
+      final String? folderId = _currentFolderId;
+      final bool perPage = (_loaded?.pageCount ?? 1) > 1 && folderId != null;
+      lib.setBgVideo(entry.id, perPage ? folderId : null, name);
+      setState(() => _entry = lib.currentEntry());
+      _toast('壁纸已设置：${res.files.first.name}');
+    } catch (e) {
+      _toast('壁纸设置失败：$e');
+    }
+  }
+
+  /// 清除当前页视频壁纸。
+  void _clearWallpaper() {
+    final MacroLibrary? lib = _library;
+    final LibraryEntry? entry = _entry;
+    if (lib == null || entry == null) return;
+    final String? folderId = _currentFolderId;
+    final bool perPage = (_loaded?.pageCount ?? 1) > 1 && folderId != null;
+    lib.setBgVideo(entry.id, perPage ? folderId : null, '');
+    setState(() => _entry = lib.currentEntry());
+    _toast('已清除壁纸');
   }
 
   /// 换面板/重新导入后把 PageView 拉回第 0 页，别停在上一份包的页码上。
@@ -327,7 +438,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         _pageIndex = 0;
       });
       _resetPageView();
-      _toast('已删除面板：${entry.name}');
+      _toast('已删除面板：${entry.displayTitle}');
     } else {
       final int remain = lib.hidePage(entry.id, page.folderId);
       final MacroLoadedPanel? next = lib.loadCurrent();
@@ -463,19 +574,54 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   Widget build(BuildContext context) {
     final double s =
         (MediaQuery.of(context).size.width / 900).clamp(0.82, 1.3).toDouble();
+    final PanelSkin skin = _skin;
+    final FloatStyle float = _floatStyle;
+    // 视频壁纸优先；软拟态与视频壁纸互斥（soft 优先，动效自动关闭）。
+    final File? wallpaper = float == FloatStyle.soft ? null : _wallpaperFile;
+    final bool hasDynamic = wallpaper != null;
+    // 玻璃 + 视频叠加时加一层轻压暗 scrim，保文字可读。
+    final bool needScrim = hasDynamic && float == FloatStyle.glass;
+    // 图层模型（用户按 Photoshop 思路指定 2026-11-18）：
+    // 动态壁纸是最下层、整页铺；顶栏（1 区）与左侧导航栏（2 区）是
+    // 上层的不透明实底，盖在动态层上面；键区无遮盖，透出最下层动态。
     return Scaffold(
       backgroundColor: _bg,
       body: SafeArea(
         top: false, // 沉浸式全屏，标头顶到屏幕最上（左右下安全区仍保留）。
-        child: Container(
-          color: _skin.background,
-          child: Column(
-            children: <Widget>[
-              // 矮 chip 顶栏——照蓝牙页同款排法（×Close | 切换 | 皮肤 | 连接 | 声音 | 设置）。
-              SizedBox(height: 30 * s, child: _buildTopBar(s)),
-              Expanded(child: _withPageNav(_buildBody(), s)),
-            ],
-          ),
+        child: Stack(
+          children: <Widget>[
+            // 1) 最底层兜底纯色（未设动态时整页就是它）。
+            Positioned.fill(child: Container(color: skin.background)),
+            // 2) 动态层：整页铺在最下面（视频壁纸）。
+            if (hasDynamic)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: Stack(
+                    children: <Widget>[
+                      VideoWallpaper(
+                        file: wallpaper,
+                        fallback: skin.background,
+                        active: true,
+                      ),
+                      // 玻璃 + 视频时整页轻压暗，保文字可读；
+                      // 顶栏/侧栏是不透明实底，不受这层影响。
+                      if (needScrim)
+                        Container(color: Colors.black.withValues(alpha: 0.18)),
+                    ],
+                  ),
+                ),
+              ),
+            // 3) 上层前景：顶栏实底（自然高度，chip 完整显示）+ 键区透出动态。
+            Positioned.fill(
+              child: Column(
+                children: <Widget>[
+                  // 顶栏实底、按 chip 自然高度撑开，不再用固定高度裁切内容。
+                  Container(color: skin.background, child: _buildTopBar(s)),
+                  Expanded(child: _withPageNav(_buildBody(), s)),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -485,7 +631,6 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
   Widget _buildTopBar(double s) {
     final bool conn = _connected;
     final Color connTint = conn ? _ok : _warn;
-    final PanelSkin skin = _skin;
     final Widget left = Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -494,21 +639,6 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           icon: Icons.close,
           label: 'Close',
           onTap: () => Navigator.of(context).maybePop(),
-        ),
-        _chip(
-          s,
-          icon: Icons.swap_horiz,
-          label: '切换',
-          onTap: _loading ? null : _openPanelPicker,
-        ),
-        // 皮肤 chip 放在 MacroDeck 自己标头这一行（用户指定「他自己的这个位置」）。
-        // 平时显示当前皮肤名 + 发光色圆点，点开选 6 套预设。
-        _chip(
-          s,
-          icon: Icons.palette_outlined,
-          label: skin.name,
-          swatch: skin.glowC,
-          onTap: _entry == null || _loading ? null : _openSkinPicker,
         ),
         // 页码 chip：多页面板才出现，只是指示（选页走左侧常驻栏）。
         if ((_loaded?.pageCount ?? 1) > 1)
@@ -539,9 +669,16 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         ),
         _chip(
           s,
+          icon: Icons.dashboard_customize_outlined,
+          label: '管理',
+          onTap: _loading ? null : _openManage,
+        ),
+        // 合并设置弹层：切换面板 + 皮肤 + 显示效果（2026-11-18 用户合并指令）。
+        _chip(
+          s,
           icon: Icons.tune,
           label: '设置',
-          onTap: _loading ? null : _openManage,
+          onTap: _loading ? null : _openSettingsSheet,
         ),
         // 震动开关：开＝亮图标，关＝半透明+斜杠（照蓝牙页手柄震动 chip）。
         _vibrationChip(s),
@@ -825,6 +962,10 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
                 isAnimatedIcon: (String? guid) => p.isAnimated(guid),
                 onTap: () => _onTap(w),
                 skin: skin,
+                floatStyle: _floatStyle,
+                iconMasked: _maskForPage(p.folderId),
+                glassFrame: _glassFrame,
+                shadow: _shadowForPage(p.folderId),
               ),
           ],
         );
@@ -884,7 +1025,9 @@ class _PageRail extends StatelessWidget {
       width: w,
       margin: const EdgeInsets.fromLTRB(6, 4, 0, 6),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.035),
+        // 侧栏是导航控件，视频壁纸/动态背景不能透上来（用户实测反馈）。
+        // 取当前页皮肤底色并强制不透明；自定义皮肤即使给了 alpha 也不透。
+        color: cur.background.withValues(alpha: 1.0),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.white12),
       ),
@@ -955,6 +1098,100 @@ class _PageRail extends StatelessWidget {
   }
 }
 
+/// 图标渲染：逐图判定透明通道后分流。
+/// - 四角真透明：原样 contain，不裁剪（保五角星尖角/玻璃图标自带透明）。
+/// - 无通道：正方形 cover + ClipRRect 圆角蒙板（半径=边长×0.21）。
+/// - 动画 webp：首帧带透明就原样逐帧播放；否则静态首帧兜底。
+class _MacroIcon extends StatefulWidget {
+  final File file;
+  final bool animated;
+  final bool masked;
+
+  const _MacroIcon({
+    required this.file,
+    required this.animated,
+    required this.masked,
+  });
+
+  @override
+  State<_MacroIcon> createState() => _MacroIconState();
+}
+
+class _MacroIconState extends State<_MacroIcon> {
+  bool? _transparent;
+
+  @override
+  void didUpdateWidget(covariant _MacroIcon old) {
+    super.didUpdateWidget(old);
+    if (old.file.path != widget.file.path) {
+      _transparent = null;
+      _probe();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _probe();
+  }
+
+  Future<void> _probe() async {
+    final bool result = await IconAlphaCache.I.probe(widget.file);
+    if (mounted) setState(() => _transparent = result);
+  }
+
+  Widget _raw() {
+    return widget.animated
+        ? AnimatedWebpIcon(
+          key: ValueKey<String>(widget.file.path),
+          file: widget.file,
+          fit: BoxFit.contain,
+        )
+        : Image.file(
+          widget.file,
+          fit: BoxFit.contain,
+          gaplessPlayback: true,
+          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+        );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // 判定未完成先按蒙板画（多数包无通道），探测完再切换，避免闪一下。
+    final bool transparent = _transparent ?? false;
+    if (transparent || !widget.masked) return _raw();
+    // 无通道：填进正方格 + cover + 圆角裁切，四角透出键帽底色。
+    return LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints c) {
+        final double side =
+            (c.maxWidth < c.maxHeight ? c.maxWidth : c.maxHeight)
+                .clamp(1.0, 4000.0);
+        return Center(
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(side * 0.21),
+            child: SizedBox(
+              width: side,
+              height: side,
+              child: widget.animated
+                  ? AnimatedWebpIcon(
+                    key: ValueKey<String>(widget.file.path),
+                    file: widget.file,
+                    fit: BoxFit.cover,
+                  )
+                  : Image.file(
+                    widget.file,
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                  ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
 /// 单个触控键：图标 + 文字 + 按下态 + 多态状态。
 class _MacroKey extends StatefulWidget {
   final MacroWidget widget;
@@ -963,6 +1200,12 @@ class _MacroKey extends StatefulWidget {
   final bool Function(String? guid) isAnimatedIcon;
   final VoidCallback onTap;
   final PanelSkin skin;
+  final FloatStyle floatStyle;
+  final bool iconMasked;
+  final bool glassFrame;
+
+  /// 阴影浮空参数 [on, dist, blur, opacity]（0..1 归一）。
+  final List<double> shadow;
 
   const _MacroKey({
     required this.widget,
@@ -971,6 +1214,10 @@ class _MacroKey extends StatefulWidget {
     required this.isAnimatedIcon,
     required this.onTap,
     required this.skin,
+    this.floatStyle = FloatStyle.off,
+    this.iconMasked = true,
+    this.glassFrame = false,
+    this.shadow = const <double>[1, 3, 7, 0.35],
   });
 
   @override
@@ -1033,6 +1280,7 @@ class _MacroKeyState extends State<_MacroKey> {
     final File? iconFile = widget.resolveIcon(iconGuid);
     final bool iconAnimated = widget.isAnimatedIcon(iconGuid);
     final PanelSkin skin = widget.skin;
+    final FloatStyle style = widget.floatStyle;
     // 底色优先用皮肤 keyColor（用户换肤要"底色"随预设变）；图标自身背景色兜底。
     Color bg = _hexColor(w.backgroundColor, const Color(0xFF16202C));
     if (skin.keyColor != kPanelSkins.first.keyColor ||
@@ -1046,6 +1294,71 @@ class _MacroKeyState extends State<_MacroKey> {
     final Color borderColor = active ? glowColor : Colors.white12;
     final double borderWidth = active ? 2.5 : 1;
 
+    // ===== 浮起三态：off / glass / soft 各自独立的装饰 =====
+    BoxDecoration decoration;
+    if (style == FloatStyle.glass) {
+      // 外框开关关：不画白色玻璃壳，只留极淡按下反馈，让图标自身的边框显示。
+      // 开：画白色半透明 38% 玻璃壳 + 四边高光，底色从壳里透出（规格图）。
+      decoration = widget.glassFrame
+          ? glassShellDecoration(
+            glowColor: glowColor,
+            active: active,
+            pressed: _pressed,
+          )
+          : BoxDecoration(
+            color: active ? glowColor.withValues(alpha: _pressed ? 0.16 : 0.08) : Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+          );
+    } else if (style == FloatStyle.soft) {
+      // 软拟态：不透明同色系 + 亮影/暗影双阴影；按下凸起转内凹渐变。
+      final Color key = softKeyColor(skin.background, bg);
+      final bool inset = _pressed;
+      decoration = BoxDecoration(
+        // 内凹用反向 LinearGradient 模拟（顶暗底亮），零额外合成层。
+        gradient: inset
+            ? const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: <Color>[Color(0x55000000), Color(0x22FFFFFF)],
+            )
+            : null,
+        color: inset ? key : key,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: inset ? null : neumorphicShadows(skin.background),
+      );
+    } else {
+      // off：键帽不再自绘底板/外框线（用户 2026-11-18 指定移除 App 自加外围，
+      // 玻璃图标要直接透出页面底色）。只保留按下/余辉的发光反馈。
+      // 纯文字键没有图标兜底，仍给底色，否则文字悬空不可读。
+      final bool iconless =
+          iconFile == null || !iconFile.existsSync();
+      decoration = BoxDecoration(
+        color:
+            iconless
+                ? bg
+                : (_pressed
+                    ? glowColor.withAlpha(60)
+                    : (_glow ? glowColor.withAlpha(28) : Colors.transparent)),
+        borderRadius: BorderRadius.circular(10),
+        border:
+            iconless
+                ? Border.all(color: borderColor, width: borderWidth)
+                : (active
+                    ? Border.all(color: glowColor, width: 2)
+                    : Border.all(color: Colors.transparent, width: 0)),
+        boxShadow:
+            active && skin.glow
+                ? <BoxShadow>[
+                  BoxShadow(
+                    color: glowColor.withAlpha(_pressed ? 150 : 90),
+                    blurRadius: _pressed ? 18 : 12,
+                    spreadRadius: 1,
+                  ),
+                ]
+                : null,
+      );
+    }
+
     return GestureDetector(
       onTapDown: (_) => _onDown(),
       onTapUp: (_) => _onUp(),
@@ -1057,24 +1370,7 @@ class _MacroKeyState extends State<_MacroKey> {
         curve: Curves.easeOut,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 90),
-          decoration: BoxDecoration(
-            color:
-                _pressed
-                    ? glowColor.withAlpha(60)
-                    : (_glow ? glowColor.withAlpha(28) : bg),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: borderColor, width: borderWidth),
-            boxShadow:
-                active && skin.glow
-                    ? <BoxShadow>[
-                      BoxShadow(
-                        color: glowColor.withAlpha(_pressed ? 150 : 90),
-                        blurRadius: _pressed ? 18 : 12,
-                        spreadRadius: 1,
-                      ),
-                    ]
-                    : null,
-          ),
+          decoration: decoration,
           child: LayoutBuilder(
             builder: (BuildContext ctx, BoxConstraints c) {
               // 图标与字号跟着键帽尺寸走：侧栏占走宽度后键变窄，图标自动缩，
@@ -1091,6 +1387,61 @@ class _MacroKeyState extends State<_MacroKey> {
               return Stack(
                 alignment: Alignment.center,
                 children: <Widget>[
+                  // glass + 外框开：淡彩半透明内屏 + 四角青色角标。
+                  if (style == FloatStyle.glass && widget.glassFrame)
+                    Positioned.fill(
+                      child: Padding(
+                        padding: EdgeInsets.all((iconPad * 0.6).clamp(2.0, 8.0)),
+                        child: CustomPaint(
+                          painter: GlassInnerPainter(
+                            accent: glowColor,
+                            active: active,
+                          ),
+                        ),
+                      ),
+                    ),
+                  // 阴影浮空：玻璃图标正下方投一层跟随轮廓的黑色剪影
+                  // 参数可调（PS 投影参照：角度固定 90°、扩展 0）：
+                  // dist=距离，blur=大小（sigma=blur/2），opacity=浓度。
+                  // 用同款图标渲染成黑色剪影；软拟态自带凸起不用。
+                  if (iconFile != null &&
+                      iconFile.existsSync() &&
+                      style != FloatStyle.soft &&
+                      widget.shadow.isNotEmpty &&
+                      widget.shadow[0] > 0)
+                    Positioned.fill(
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          iconPad,
+                          iconPad,
+                          iconPad,
+                          label.isEmpty ? iconPad : iconPad + labelSize,
+                        ),
+                        child: Transform.translate(
+                          offset: Offset(0, widget.shadow[1]),
+                          child: Opacity(
+                            opacity: widget.shadow[3].clamp(0.0, 1.0),
+                            child: ImageFiltered(
+                              imageFilter: ImageFilter.blur(
+                                sigmaX: (widget.shadow[2] / 2).clamp(0.0, 20.0),
+                                sigmaY: (widget.shadow[2] / 2).clamp(0.0, 20.0),
+                              ),
+                              child: ColorFiltered(
+                                colorFilter: const ColorFilter.mode(
+                                  Colors.black,
+                                  BlendMode.srcIn,
+                                ),
+                                child: _MacroIcon(
+                                  file: iconFile,
+                                  animated: iconAnimated,
+                                  masked: widget.iconMasked,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   if (iconFile != null && iconFile.existsSync())
                     Positioned.fill(
                       child: Padding(
@@ -1100,20 +1451,11 @@ class _MacroKeyState extends State<_MacroKey> {
                           iconPad,
                           label.isEmpty ? iconPad : iconPad + labelSize,
                         ),
-                        child:
-                            iconAnimated
-                                // 动画 webp：逐帧播放（Image.file 只会画第一帧）。
-                                ? AnimatedWebpIcon(
-                                  key: ValueKey<String>(iconFile.path),
-                                  file: iconFile,
-                                  fit: BoxFit.contain,
-                                )
-                                : Image.file(
-                                  iconFile,
-                                  fit: BoxFit.contain,
-                                  errorBuilder:
-                                      (_, __, ___) => const SizedBox.shrink(),
-                                ),
+                        child: _MacroIcon(
+                          file: iconFile,
+                          animated: iconAnimated,
+                          masked: widget.iconMasked,
+                        ),
                       ),
                     ),
                   if (label.isNotEmpty)
@@ -1142,62 +1484,584 @@ class _MacroKeyState extends State<_MacroKey> {
   }
 }
 
-/// 皮肤选择弹层：6 套现成预设（底色 + 按下特效），点选即返回。
-class _SkinSheet extends StatelessWidget {
-  const _SkinSheet({required this.currentId});
+/// 合并设置弹层（2026-11-18 用户指令：设置与切换合并、全宽贴边、上下滚动）：
+/// ① 切换面板（复用 _PanelSheet，点卡即切并关闭弹层）
+/// ② 面板皮肤（莫兰迪 6 组轮播，单组浅/中/深三档色块，点块即换肤）
+/// ③ 显示效果（浮起 / 外框 / 图标圆角 / 视频壁纸）
+/// 结果类型：LibraryEntry = 切换了面板；PanelSkin = 自定义皮肤需应用。
+class _SettingsSheet extends StatefulWidget {
+  const _SettingsSheet({
+    required this.entries,
+    required this.currentPanelId,
+    required this.currentSkinId,
+    required this.library,
+    required this.floatStyle,
+    required this.iconMasked,
+    required this.glassFrame,
+    required this.hasWallpaper,
+    required this.perPage,
+    required this.onSkin,
+    required this.onFloat,
+    required this.onMask,
+    required this.onGlassFrame,
+    required this.onPickWallpaper,
+    required this.onClearWallpaper,
+    required this.shadow,
+    required this.onShadow,
+  });
 
-  final String currentId;
+  /// 当前阴影参数 [on, dist, blur, opacity%]（opacity 0..100）。
+  final List<double> shadow;
+  final void Function(bool on, int dist, int blur, int opacity) onShadow;
+
+  final List<LibraryEntry> entries;
+  final String currentPanelId;
+  final String currentSkinId;
+  final MacroLibrary library;
+  final FloatStyle floatStyle;
+  final bool iconMasked;
+  final bool glassFrame;
+  final bool hasWallpaper;
+  final bool perPage;
+  final ValueChanged<PanelSkin> onSkin;
+  final ValueChanged<FloatStyle> onFloat;
+  final ValueChanged<bool> onMask;
+  final ValueChanged<bool> onGlassFrame;
+  final VoidCallback onPickWallpaper;
+  final VoidCallback onClearWallpaper;
+
+  @override
+  State<_SettingsSheet> createState() => _SettingsSheetState();
+}
+
+class _SettingsSheetState extends State<_SettingsSheet> {
+  static const int _shadesPerGroup = 3;
+  late final PageController _groupCtrl;
+  late List<PanelSkin> _customs;
+  late String _skinId = widget.currentSkinId;
+  late FloatStyle _float = widget.floatStyle;
+  late bool _mask = widget.iconMasked;
+  late bool _frame = widget.glassFrame;
+  late bool _shadowOn = widget.shadow[0] > 0;
+  late double _shadowDist = widget.shadow[1];
+  late double _shadowBlur = widget.shadow[2];
+  late double _shadowOpacity = widget.shadow[3];
+
+  void _pushShadow() {
+    widget.onShadow(
+      _shadowOn,
+      _shadowDist.round().clamp(0, 10),
+      _shadowBlur.round().clamp(0, 20),
+      _shadowOpacity.round().clamp(0, 100),
+    );
+  }
+  int _group = 0;
+  int get _groupCount => kPanelSkins.length ~/ _shadesPerGroup;
+
+  @override
+  void initState() {
+    super.initState();
+    _customs = widget.library.customSkins();
+    // 初始组：当前皮肤在哪组就停在哪组。
+    int idx = kPanelSkins.indexWhere((PanelSkin s) => s.id == widget.currentSkinId);
+    if (idx < 0) {
+      idx = kPanelSkins.indexWhere((PanelSkin s) => s.id == 'default');
+    }
+    _group = (idx < 0 ? 0 : idx ~/ _shadesPerGroup).clamp(0, _groupCount - 1);
+    _groupCtrl = PageController(initialPage: _group, viewportFraction: 0.92);
+  }
+
+  @override
+  void dispose() {
+    _groupCtrl.dispose();
+    super.dispose();
+  }
+
+  void _goGroup(int delta) {
+    final int next = (_group + delta) % _groupCount;
+    _groupCtrl.animateToPage(
+      next,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Future<void> _openEditor(PanelSkin? existing) async {
+    final PanelSkin? saved = await Navigator.of(context).push<PanelSkin>(
+      MaterialPageRoute<PanelSkin>(
+        builder: (_) => _SkinEditor(
+          library: widget.library,
+          existing: existing,
+        ),
+      ),
+    );
+    if (!mounted || saved == null) return;
+    // 编辑完直接应用并关闭弹层（结果由调用方持久化）。
+    Navigator.of(context).pop(saved);
+  }
+
+  void _pickSkin(PanelSkin skin) {
+    setState(() => _skinId = skin.id);
+    widget.onSkin(skin);
+  }
+
+  /// 一组 = 一页：组名 + 浅/中/深三档色块（点块即换肤）。
+  Widget _groupPage(int group) {
+    final int base = group * _shadesPerGroup;
+    final String groupName = kPanelSkins[base + 1].name.split(' · ').first;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 6),
+          child: Text(
+            groupName,
+            style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+        ),
+        Row(
+          children: <Widget>[
+            for (int i = 0; i < _shadesPerGroup; i++) ...<Widget>[
+              if (i > 0) const SizedBox(width: 8),
+              Expanded(
+                child: _ShadeBlock(
+                  skin: kPanelSkins[base + i],
+                  selected: kPanelSkins[base + i].id == _skinId,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _sectionTitle(String title) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+    child: Text(title, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
+  );
+
+  Widget _divider() => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 12),
+    child: Divider(height: 1, color: Colors.white12, indent: 16, endIndent: 16),
+  );
 
   @override
   Widget build(BuildContext context) {
-    // 横向滑动卡片（照「键盘外观 · 选择主题」样式）：名字 + 色带 + 符号。
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+    // 左侧抽屉：垂直全高（安全区内），宽 55% 屏，右侧圆角；内容上下滚动。
+    final double w = MediaQuery.of(context).size.width * 0.55;
+    return Container(
+      width: w,
+      height: double.infinity,
+      margin: const EdgeInsets.only(top: 6, bottom: 6),
+      decoration: const BoxDecoration(
+        color: Color(0xFF151D26),
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(18)),
+      ),
+      child: SingleChildScrollView(
+      padding: const EdgeInsets.only(bottom: 20),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: Colors.white24,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          const Text(
-            '面板皮肤（底色 + 按下特效）',
-            style: TextStyle(color: Colors.white, fontSize: 15),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            '只作用于正在看的这一页，其它页各自保留',
-            style: TextStyle(color: Colors.white54, fontSize: 12),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 112,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: kPanelSkins.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 10),
-              itemBuilder: (BuildContext _, int i) {
-                final PanelSkin s = kPanelSkins[i];
-                return SizedBox(
-                  width: 118,
-                  child: _SkinTile(
-                    skin: s,
-                    selected: s.id == currentId,
-                    onTap: () => Navigator.of(context).pop(s),
+          const SizedBox(height: 10),
+          // ① 切换面板（内嵌 _PanelSheet，点卡即切并关闭整个弹层）。
+          if (widget.entries.isNotEmpty) ...<Widget>[
+            _PanelSheet(
+              entries: widget.entries,
+              currentId: widget.currentPanelId,
+              library: widget.library,
+            ),
+            _divider(),
+          ],
+          // ② 面板皮肤：组轮播。
+          _sectionTitle('面板皮肤'),
+          Row(
+            children: <Widget>[
+              IconButton(
+                onPressed: () => _goGroup(-1),
+                icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 30),
+                tooltip: '上一组',
+              ),
+              Expanded(
+                child: SizedBox(
+                  height: 104,
+                  child: PageView.builder(
+                    controller: _groupCtrl,
+                    itemCount: _groupCount,
+                    onPageChanged: (int i) => setState(() => _group = i),
+                    itemBuilder: (BuildContext _, int g) => Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: _groupPage(g),
+                    ),
                   ),
-                );
-              },
+                ),
+              ),
+              IconButton(
+                onPressed: () => _goGroup(1),
+                icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 30),
+                tooltip: '下一组',
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              for (int g = 0; g < _groupCount; g++) ...<Widget>[
+                if (g > 0) const SizedBox(width: 6),
+                Container(
+                  width: _group == g ? 16 : 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: _group == g ? const Color(0xFF4ECCA3) : Colors.white24,
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 12),
+          // 自定义皮肤：列表 + 入口。
+          if (_customs.isNotEmpty)
+            SizedBox(
+              height: 96,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                itemCount: _customs.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (BuildContext _, int i) {
+                  final PanelSkin s = _customs[i];
+                  return SizedBox(
+                    width: 110,
+                    child: Stack(
+                      children: <Widget>[
+                        _SkinTile(
+                          skin: s,
+                          selected: s.id == _skinId,
+                          onTap: () => _pickSkin(s),
+                        ),
+                        Positioned(
+                          top: 2,
+                          right: 2,
+                          child: InkWell(
+                            onTap: () => _openEditor(s),
+                            child: Container(
+                              padding: const EdgeInsets.all(4),
+                              decoration: const BoxDecoration(
+                                color: Color(0xAA000000),
+                                shape: BoxShape.circle,
+                              ),
+                              child: const Icon(Icons.edit, size: 12, color: Colors.white70),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+            child: OutlinedButton.icon(
+              onPressed: () => _openEditor(null),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: const Color(0xFF4ECCA3),
+                side: const BorderSide(color: Color(0x554ECCA3)),
+              ),
+              icon: const Icon(Icons.add_circle_outline, size: 20),
+              label: const Text('自定义皮肤'),
+            ),
+          ),
+          _divider(),
+          // ③ 显示效果：浮起 / 外框 / 图标圆角 / 视频壁纸。
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(widget.perPage ? '显示效果 · 只作用于正在看的这一页' : '显示效果 · 作用于整个面板',
+                    style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                const SizedBox(height: 6),
+                _sectionSub('按钮浮起'),
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    _displayChip(_float == FloatStyle.off, '关闭', () {
+                      setState(() => _float = FloatStyle.off);
+                      widget.onFloat(FloatStyle.off);
+                    }),
+                    _displayChip(_float == FloatStyle.glass, '玻璃透底', () {
+                      setState(() => _float = FloatStyle.glass);
+                      widget.onFloat(FloatStyle.glass);
+                    }),
+                    _displayChip(_float == FloatStyle.soft, '软拟态', () {
+                      setState(() => _float = FloatStyle.soft);
+                      widget.onFloat(FloatStyle.soft);
+                    }),
+                  ],
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  activeColor: const Color(0xFF4ECCA3),
+                  title: const Text('按钮外框', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                  subtitle: const Text('玻璃壳+淡彩内屏，默认关（图标自带边框）', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                  value: _frame,
+                  onChanged: (bool v) {
+                    setState(() => _frame = v);
+                    widget.onGlassFrame(v);
+                  },
+                ),
+                _sectionSub('图标圆角', hint: '只影响无透明通道的方形图；有通道的图标不受影响'),
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    _displayChip(_mask, '裁圆角', () {
+                      setState(() => _mask = true);
+                      widget.onMask(true);
+                    }),
+                    _displayChip(!_mask, '原图', () {
+                      setState(() => _mask = false);
+                      widget.onMask(false);
+                    }),
+                  ],
+                ),
+                // 图例：两种模式的样子对比（用户 2026-11-18「不上图例看不明白」）。
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(child: _maskLegendTile(rounded: true, selected: _mask)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _maskLegendTile(rounded: false, selected: !_mask)),
+                    ],
+                  ),
+                ),
+                _sectionSub('阴影浮起', hint: '参照 PS 投影：角度固定 90°（正下方）、扩展 0'),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  activeColor: const Color(0xFF4ECCA3),
+                  title: const Text('阴影浮空', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                  subtitle: Text(
+                    '开＝图标下方投影，看起来浮在底色上',
+                    style: const TextStyle(color: Colors.white38, fontSize: 11),
+                  ),
+                  value: _shadowOn,
+                  onChanged: (bool v) {
+                    setState(() => _shadowOn = v);
+                    _pushShadow();
+                  },
+                ),
+                if (_shadowOn) ...<Widget>[
+                  _sliderRow('距离', _shadowDist, 0, 10, 'px',
+                    (double v) { setState(() => _shadowDist = v); _pushShadow(); }),
+                  _sliderRow('大小', _shadowBlur, 0, 20, 'px',
+                    (double v) { setState(() => _shadowBlur = v); _pushShadow(); }),
+                  _sliderRow('浓度', _shadowOpacity, 0, 100, '%',
+                    (double v) { setState(() => _shadowOpacity = v); _pushShadow(); }),
+                ],
+                _sectionSub('视频壁纸', hint: 'MP4/WebM 循环静音播放，铺在页面最下层（软拟态时关闭）'),
+                Wrap(
+                  spacing: 8,
+                  children: <Widget>[
+                    _displayChip(false, '＋ 选择视频', () => widget.onPickWallpaper()),
+                    if (widget.hasWallpaper)
+                      _displayChip(false, '清除壁纸', () => widget.onClearWallpaper()),
+                  ],
+                ),
+                const SizedBox(height: 20),
+              ],
             ),
           ),
         ],
+      ),
+      ),
+    );
+  }
+
+  Widget _sectionSub(String title, {String? hint}) => Padding(
+    padding: const EdgeInsets.only(top: 10, bottom: 6),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(title, style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600)),
+        if (hint != null) Text(hint, style: const TextStyle(color: Colors.white38, fontSize: 11)),
+      ],
+    ),
+  );
+
+  /// 图标圆角图例：左=裁圆角（四角切圆融入底色），右=原图（保留方角）。
+  Widget _maskLegendTile({required bool rounded, required bool selected}) {
+    const Color pageBg = Color(0xFF0E1A16); // 模拟页面底色
+    const Color iconFace = Color(0xFF9FB8AC); // 模拟方图面
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1A232C),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: selected ? const Color(0xFF4ECCA3) : Colors.white12,
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          // 迷你示意：页面底色上放一个方形图标。
+          Container(
+            width: 52,
+            height: 52,
+            color: pageBg,
+            alignment: Alignment.center,
+            child: rounded
+                ? Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: iconFace,
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  )
+                : SizedBox(
+                    width: 36,
+                    height: 36,
+                    child: Stack(
+                      children: <Widget>[
+                        // 四角残留：方图的四个直角露在页面底色上。
+                        Positioned(left: 0, top: 0, child: Container(width: 8, height: 8, color: iconFace.withValues(alpha: 0.35))),
+                        Positioned(right: 0, top: 0, child: Container(width: 8, height: 8, color: iconFace.withValues(alpha: 0.35))),
+                        Positioned(left: 0, bottom: 0, child: Container(width: 8, height: 8, color: iconFace.withValues(alpha: 0.35))),
+                        Positioned(right: 0, bottom: 0, child: Container(width: 8, height: 8, color: iconFace.withValues(alpha: 0.35))),
+                        Container(width: 36, height: 36, color: iconFace),
+                      ],
+                    ),
+                  ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              rounded ? '四角切圆\n融入底色' : '保留方角\n四角露底',
+              style: TextStyle(
+                color: selected ? const Color(0xFF4ECCA3) : Colors.white54,
+                fontSize: 11,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sliderRow(
+    String label,
+    double value,
+    double min,
+    double max,
+    String unit,
+    ValueChanged<double> onChanged,
+  ) {
+    return Row(
+      children: <Widget>[
+        SizedBox(
+          width: 44,
+          child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: (max - min).round(),
+            activeColor: const Color(0xFF4ECCA3),
+            label: '${value.round()}$unit',
+            onChanged: onChanged,
+          ),
+        ),
+        SizedBox(
+          width: 56,
+          child: Text(
+            '${value.round()}$unit',
+            textAlign: TextAlign.right,
+            style: const TextStyle(color: Colors.white54, fontSize: 12),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _displayChip(bool selected, String label, VoidCallback onTap) => GestureDetector(
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: selected ? const Color(0xFF4ECCA3).withValues(alpha: 0.16) : const Color(0xFF1A232C),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: selected ? const Color(0xFF4ECCA3) : Colors.white12),
+      ),
+      child: Text(label, style: TextStyle(color: selected ? const Color(0xFF4ECCA3) : Colors.white70, fontSize: 12)),
+    ),
+  );
+}
+
+/// 单档色块：整块是底色预览，点按即选；选中时发光描边 + 角标勾。
+class _ShadeBlock extends StatelessWidget {
+  const _ShadeBlock({required this.skin, required this.selected});
+
+  final PanelSkin skin;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: skin.background,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => Navigator.of(context).pop(skin),
+        child: Container(
+          height: 72,
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: selected ? skin.glowC : Colors.white12,
+              width: selected ? 2 : 1,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          padding: const EdgeInsets.all(8),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              if (selected)
+                const Icon(Icons.check_circle, color: Colors.white, size: 18)
+              else
+                const SizedBox(height: 18),
+              const Spacer(),
+              Text(
+                skin.name.split(' · ').last,
+                style: TextStyle(
+                  color: Colors.white.withValues(alpha: 0.85),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1277,6 +2141,260 @@ class _SkinTile extends StatelessWidget {
   }
 }
 
+/// 自定义皮肤编辑页：12 色预设 + 8 位 ARGB hex + RGBA 滑杆 + 实时预览。
+/// 不引第三方取色包；非法 hex 拦住不写坏数据。
+class _SkinEditor extends StatefulWidget {
+  const _SkinEditor({required this.library, this.existing});
+
+  final MacroLibrary library;
+  final PanelSkin? existing;
+
+  @override
+  State<_SkinEditor> createState() => _SkinEditorState();
+}
+
+class _SkinEditorState extends State<_SkinEditor> {
+  static const List<int> kPalette = <int>[
+    0xFF0B1017, 0xFF16202C, 0xFF4ECCA3, 0xFF55B8F0,
+    0xFFFF8A3D, 0xFFC77DFF, 0xFFE91E63, 0xFFFFD54F,
+    0xFF8BC34A, 0xFF00BCD4, 0xFF9E9E9E, 0xFFFFFFFF,
+  ];
+
+  late String _id;
+  late TextEditingController _name;
+  late TextEditingController _hex;
+  late int _bg, _key, _glow;
+  late double _pressedScale;
+  late bool _glowOn;
+  int _editing = 0; // 0=底色 1=键色 2=发光色
+  String? _hexError;
+
+  int get _current => <int>[_bg, _key, _glow][_editing];
+  set _current(int v) {
+    if (_editing == 0) _bg = v;
+    if (_editing == 1) _key = v;
+    if (_editing == 2) _glow = v;
+    _hex.text = _toHex(v);
+    _hexError = null;
+  }
+
+  static String _toHex(int v) =>
+      v.toRadixString(16).toUpperCase().padLeft(8, '0');
+
+  @override
+  void initState() {
+    super.initState();
+    final PanelSkin? e = widget.existing;
+    _id = e?.id ?? 'custom-${const Uuid().v4()}';
+    _name = TextEditingController(text: e?.name ?? '我的皮肤');
+    _bg = e?.bgColor ?? 0xFF0B1017;
+    _key = e?.keyColor ?? 0xFF16202C;
+    _glow = e?.glowColor ?? 0xFF4ECCA3;
+    _pressedScale = e?.pressedScale ?? 0.92;
+    _glowOn = e?.glow ?? true;
+    _hex = TextEditingController(text: _toHex(_bg));
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _hex.dispose();
+    super.dispose();
+  }
+
+  void _applyHex(String text) {
+    final String h = text.trim().replaceFirst('#', '');
+    if (h.length != 8) {
+      setState(() => _hexError = '需 8 位 ARGB');
+      return;
+    }
+    final int? v = int.tryParse(h, radix: 16);
+    if (v == null) {
+      setState(() => _hexError = '十六进制无效');
+      return;
+    }
+    setState(() {
+      _current = v;
+      _hexError = null;
+    });
+  }
+
+  int _channel(int color, int shift) => (color >> shift) & 0xFF;
+
+  Widget _slider(String label, int shift, ValueChanged<int> onChanged) {
+    return Row(
+      children: <Widget>[
+        SizedBox(width: 44, child: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 12))),
+        Expanded(
+          child: Slider(
+            value: _channel(_current, shift).toDouble(),
+            max: 255,
+            onChanged: (double v) {
+              final int ch = v.round().clamp(0, 255);
+              final int mask = 0xFF << shift;
+              onChanged((_current & ~mask) | (ch << shift));
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final PanelSkin preview = PanelSkin(
+      id: _id, name: _name.text.isEmpty ? '我的皮肤' : _name.text,
+      bgColor: _bg, keyColor: _key, glowColor: _glow,
+      pressedScale: _pressedScale, glow: _glowOn,
+    );
+    return Scaffold(
+      backgroundColor: const Color(0xFF151D26),
+      appBar: AppBar(
+        backgroundColor: const Color(0xFF151D26),
+        title: Text(widget.existing == null ? '新建自定义皮肤' : '编辑皮肤', style: const TextStyle(color: Colors.white, fontSize: 16)),
+        iconTheme: const IconThemeData(color: Colors.white70),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: <Widget>[
+          // 实时预览：一格真实键帽（取当前页浮起风格近似，这里用静态玻璃预览）。
+          Container(
+            height: 90,
+            decoration: BoxDecoration(
+              color: preview.background,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Center(
+              child: Container(
+                width: 70, height: 60,
+                decoration: BoxDecoration(
+                  color: glassFill(preview.key),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: preview.glowC, width: 1.5),
+                  boxShadow: <BoxShadow>[
+                    BoxShadow(color: Colors.black.withValues(alpha: 0.28), blurRadius: 12, offset: const Offset(0, 4)),
+                  ],
+                ),
+                child: Icon(Icons.dashboard_customize, color: preview.glowC, size: 26),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          TextField(
+            controller: _name,
+            style: const TextStyle(color: Colors.white),
+            decoration: const InputDecoration(labelText: '皮肤名称', labelStyle: TextStyle(color: Colors.white54)),
+          ),
+          const SizedBox(height: 12),
+          // 三个颜色项 selector。
+          Row(
+            children: <Widget>[
+              for (int i = 0; i < 3; i++)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GestureDetector(
+                    onTap: () => setState(() {
+                      _editing = i;
+                      _hex.text = _toHex(_current);
+                      _hexError = null;
+                    }),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: _editing == i ? const Color(0xFF4ECCA3).withValues(alpha: 0.16) : const Color(0xFF1A232C),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: _editing == i ? const Color(0xFF4ECCA3) : Colors.white12),
+                      ),
+                      child: Text(
+                        <String>['页面底色', '键帽色', '发光色'][i],
+                        style: TextStyle(color: _editing == i ? const Color(0xFF4ECCA3) : Colors.white70, fontSize: 12),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8, runSpacing: 8,
+            children: <Widget>[
+              for (final int c in kPalette)
+                GestureDetector(
+                  onTap: () => setState(() => _current = c),
+                  child: Container(
+                    width: 26, height: 26,
+                    decoration: BoxDecoration(
+                      color: Color(c),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: c == _current ? const Color(0xFF4ECCA3) : Colors.white24, width: 2),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _hex,
+            style: const TextStyle(color: Colors.white, fontFamily: 'monospace'),
+            decoration: InputDecoration(
+              labelText: 'ARGB 十六进制（如 FFFF8A3D）',
+              labelStyle: const TextStyle(color: Colors.white54),
+              errorText: _hexError,
+            ),
+            onSubmitted: _applyHex,
+            onChanged: (_) {},
+          ),
+          TextButton(onPressed: () => _applyHex(_hex.text), child: const Text('应用色值')),
+          const SizedBox(height: 8),
+          _slider('R', 16, (int v) => _current = v),
+          _slider('G', 8, (int v) => _current = v),
+          _slider('B', 0, (int v) => _current = v),
+          _slider('A', 24, (int v) => _current = v),
+          const SizedBox(height: 8),
+          Row(
+            children: <Widget>[
+              const Text('按下缩放', style: TextStyle(color: Colors.white70, fontSize: 12)),
+              Expanded(child: Slider(value: _pressedScale, min: 0.8, max: 1.0, onChanged: (double v) => setState(() => _pressedScale = v))),
+            ],
+          ),
+          SwitchListTile(
+            title: const Text('按下发光', style: TextStyle(color: Colors.white70, fontSize: 13)),
+            value: _glowOn,
+            onChanged: (bool v) => setState(() => _glowOn = v),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: () {
+                    widget.library.saveCustomSkin(preview);
+                    Navigator.of(context).pop(preview);
+                  },
+                  icon: const Icon(Icons.save),
+                  label: const Text('保存并选用'),
+                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4ECCA3), foregroundColor: Colors.black87),
+                ),
+              ),
+              if (widget.existing != null)
+                Padding(
+                  padding: const EdgeInsets.only(left: 8),
+                  child: OutlinedButton(
+                    onPressed: () {
+                      widget.library.deleteCustomSkin(_id);
+                      Navigator.of(context).pop();
+                    },
+                    child: const Text('删除', style: TextStyle(color: Colors.redAccent)),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 面板选择弹层：与皮肤弹层同款横排卡片，一张卡片 = 一个已导入面板。
 ///
 /// 卡片配色取该面板自己的皮肤（底色 / 键色 / 发光色），中间画键位缩略网格，
@@ -1312,22 +2430,11 @@ class _PanelSheetState extends State<_PanelSheet> {
   Widget build(BuildContext context) {
     final List<LibraryEntry> entries = widget.entries;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Center(
-            child: Container(
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.white24,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-          ),
-          const SizedBox(height: 12),
           const Text(
             '切换面板',
             style: TextStyle(color: Colors.white, fontSize: 15),
@@ -1516,7 +2623,7 @@ class _PanelTile extends StatelessWidget {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      entry.name,
+                      entry.displayTitle,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(

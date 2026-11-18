@@ -113,7 +113,7 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
             backgroundColor: const Color(0xFF1E2730),
             title: const Text('移除面板', style: TextStyle(color: Colors.white)),
             content: Text(
-              '移除「${e.name}」？面板将从手机删除（Download 里的原 zip 不受影响）。',
+              '移除「${e.displayTitle}」？面板将从手机删除（Download 里的原 zip 不受影响）。',
               style: const TextStyle(color: Colors.white70),
             ),
             actions: <Widget>[
@@ -144,7 +144,7 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
     _refresh();
     ScaffoldMessenger.of(
       context,
-    ).showSnackBar(SnackBar(content: Text('当前面板：${e.name}')));
+    ).showSnackBar(SnackBar(content: Text('当前面板：${e.displayTitle}')));
   }
 
   @override
@@ -388,7 +388,7 @@ class _PanelCard extends StatelessWidget {
                     children: <Widget>[
                       Expanded(
                         child: Text(
-                          entry.name,
+                          entry.displayTitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(

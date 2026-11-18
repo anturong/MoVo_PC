@@ -115,18 +115,18 @@ void main() {
     lib.setCurrent(b.id);
     expect(lib.currentId(), b.id);
 
-    lib.setSkin(b.id, 'lava');
+    lib.setSkin(b.id, 'blue-mid');
     final LibraryEntry found = lib
         .entries()
         .firstWhere((LibraryEntry e) => e.id == b.id);
-    expect(found.skinId, 'lava');
-    expect(found.skin.id, 'lava');
+    expect(found.skinId, 'blue-mid');
+    expect(found.skin.id, 'blue-mid');
     // 重新构造实例，模拟重启 app 后从磁盘读回。
     final MacroLibrary reopened = MacroLibrary(tmp.path);
     expect(reopened.currentId(), b.id);
     expect(
       reopened.entries().firstWhere((LibraryEntry e) => e.id == b.id).skinId,
-      'lava',
+      'blue-mid',
     );
   });
 
@@ -148,9 +148,9 @@ void main() {
     expect(lib.currentId(), isNull);
   });
 
-  test('皮肤预设：6 套、按 id 查、未知 id 回退默认', () {
-    expect(kPanelSkins.length, 6);
-    expect(skinById('ice').name, '冰川蓝');
+  test('皮肤预设：18 套（6 组×3 档）、按 id 查、未知 id 回退默认', () {
+    expect(kPanelSkins.length, 18);
+    expect(skinById('blue-deep').name, '灰蓝 · 深');
     expect(skinById('nope').id, kPanelSkins.first.id);
   });
 
@@ -312,19 +312,19 @@ void main() {
     // 默认：没单独设过的页回退面板默认（default）。
     expect(lib.currentEntry()!.skinIdForPage('f'), 'default');
 
-    lib.setPageSkin(e.id, 'f', 'ice');
-    expect(lib.currentEntry()!.skinIdForPage('f'), 'ice');
+    lib.setPageSkin(e.id, 'f', 'blue-deep');
+    expect(lib.currentEntry()!.skinIdForPage('f'), 'blue-deep');
     // 其它页仍是默认，互不影响。
     expect(lib.currentEntry()!.skinIdForPage('f-ai'), 'default');
 
     // 面板默认皮肤改动不覆盖已单独设过的那页。
-    lib.setSkin(e.id, 'lava');
-    expect(lib.currentEntry()!.skinIdForPage('f'), 'ice');
-    expect(lib.currentEntry()!.skinIdForPage('f-ai'), 'lava');
+    lib.setSkin(e.id, 'blue-mid');
+    expect(lib.currentEntry()!.skinIdForPage('f'), 'blue-deep');
+    expect(lib.currentEntry()!.skinIdForPage('f-ai'), 'blue-mid');
 
     // 重开库仍保留每页皮肤。
     final MacroLibrary reopened = MacroLibrary(tmp.path);
-    expect(reopened.currentEntry()!.skinIdForPage('f'), 'ice');
-    expect(reopened.currentEntry()!.skinIdForPage('f-ai'), 'lava');
+    expect(reopened.currentEntry()!.skinIdForPage('f'), 'blue-deep');
+    expect(reopened.currentEntry()!.skinIdForPage('f-ai'), 'blue-mid');
   });
 }

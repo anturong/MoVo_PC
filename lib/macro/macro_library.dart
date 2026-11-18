@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'macro_manifest.dart';
 import 'macro_zip_loader.dart';
+import 'macro_visual.dart';
 import 'panel_skin.dart';
 
 /// 面板库条目：一个已导入的 MacroDeck 面板的元数据。
@@ -20,6 +21,32 @@ class LibraryEntry {
   /// 每页各自一套皮肤：folderId -> skinId。没记过的页回退到 [skinId]（面板默认）。
   final Map<String, String> pageSkins;
 
+  /// 浮起风格（面板默认）与每页覆盖：folderId -> style 的 wire 值。
+  FloatStyle floatStyle;
+  final Map<String, String> pageFloatStyles;
+
+  /// 按钮外框开关：glass 风格下是否绘制「白色玻璃壳 + 淡彩内屏」这层外框。
+  /// 默认 false——图标自身往往已带玻璃边框，再套一层会显杂。每页独立。
+  bool glassFrame;
+  final Map<String, String> pageGlassFrames;
+
+  /// 动态壁纸视频：每页独立。值是 App 私有目录里的相对文件名，
+  /// 空串表示该页不用视频壁纸。视频文件存 macro_library/wallpapers/。
+  String bgVideo;
+  final Map<String, String> pageBgVideos;
+
+  /// 阴影浮空参数（面板默认）与每页覆盖：folderId -> 'on,dist,blur,opacity'。
+  /// 角度固定 90°（正下方）、扩展 0（PS 投影参照，2026-11-18）。
+  bool shadowOn;
+  int shadowDist;
+  int shadowBlur;
+  int shadowOpacity;
+  final Map<String, String> pageShadowStyles;
+
+  /// 导入时记录的 zip 原始文件名（不含 .zip 扩展名）。
+  /// 管理卡标题用它——manifest 里的面板名无区分度时，一眼可知导的是哪个包。
+  final String zipName;
+
   LibraryEntry({
     required this.id,
     required this.name,
@@ -28,8 +55,38 @@ class LibraryEntry {
     this.skinId = 'default',
     List<String> hiddenPages = const <String>[],
     Map<String, String> pageSkins = const <String, String>{},
+    this.floatStyle = FloatStyle.off,
+    Map<String, String> pageFloatStyles = const <String, String>{},
+    this.glassFrame = false,
+    Map<String, String> pageGlassFrames = const <String, String>{},
+    this.bgVideo = '',
+    Map<String, String> pageBgVideos = const <String, String>{},
+    this.shadowOn = true,
+    this.shadowDist = 3,
+    this.shadowBlur = 7,
+    this.shadowOpacity = 35,
+    Map<String, String> pageShadowStyles = const <String, String>{},
+    this.zipName = '',
   }) : hiddenPages = List<String>.of(hiddenPages),
-       pageSkins = Map<String, String>.of(pageSkins);
+       pageSkins = Map<String, String>.of(pageSkins),
+       pageFloatStyles = Map<String, String>.of(pageFloatStyles),
+       pageGlassFrames = Map<String, String>.of(pageGlassFrames),
+       pageBgVideos = Map<String, String>.of(pageBgVideos),
+       pageShadowStyles = Map<String, String>.of(pageShadowStyles);
+
+  /// 某页阴影参数：'on,dist,blur,opacity'。本页没设过回退面板默认。
+  String shadowForPage(String? folderId) {
+    final String own = (folderId == null || folderId.isEmpty)
+        ? ''
+        : (pageShadowStyles[folderId] ?? '');
+    if (own.isEmpty) {
+      return '$shadowOn,$shadowDist,$shadowBlur,$shadowOpacity';
+    }
+    return own;
+  }
+
+  /// UI 展示标题：优先 zip 文件名，回退 manifest 面板名。
+  String get displayTitle => zipName.isNotEmpty ? zipName : name;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
     'id': id,
@@ -39,6 +96,18 @@ class LibraryEntry {
     'skinId': skinId,
     if (hiddenPages.isNotEmpty) 'hiddenPages': hiddenPages,
     if (pageSkins.isNotEmpty) 'pageSkins': pageSkins,
+    'floatStyle': floatStyle.wire,
+    if (pageFloatStyles.isNotEmpty) 'pageFloatStyles': pageFloatStyles,
+    'glassFrame': glassFrame,
+    if (pageGlassFrames.isNotEmpty) 'pageGlassFrames': pageGlassFrames,
+    if (bgVideo.isNotEmpty) 'bgVideo': bgVideo,
+    if (pageBgVideos.isNotEmpty) 'pageBgVideos': pageBgVideos,
+    'shadowOn': shadowOn,
+    'shadowDist': shadowDist,
+    'shadowBlur': shadowBlur,
+    'shadowOpacity': shadowOpacity,
+    if (pageShadowStyles.isNotEmpty) 'pageShadowStyles': pageShadowStyles,
+    if (zipName.isNotEmpty) 'zipName': zipName,
   };
 
   factory LibraryEntry.fromJson(Map<String, dynamic> j) {
@@ -58,6 +127,53 @@ class LibraryEntry {
         if (key.isNotEmpty && val.isNotEmpty) perPage[key] = val;
       });
     }
+    final Map<String, String> perFloat = <String, String>{};
+    if (j['pageFloatStyles'] is Map) {
+      (j['pageFloatStyles'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        if (k.toString().isNotEmpty) perFloat[k.toString()] = v.toString();
+      });
+    }
+    // 浮起风格：优先新字段，其次兼容 09:14 版作废的 shadow 布尔字段。
+    FloatStyle floatStyle;
+    if (j['floatStyle'] is String) {
+      floatStyle = FloatStyle.fromString(j['floatStyle'] as String);
+    } else if (j.containsKey('shadow')) {
+      floatStyle = FloatStyle.fromLegacyShadow(j['shadow'] is bool
+          ? j['shadow'] as bool
+          : false);
+    } else {
+      floatStyle = FloatStyle.off;
+    }
+    final Map<String, String> perFrame = <String, String>{};
+    if (j['pageGlassFrames'] is Map) {
+      (j['pageGlassFrames'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        if (k.toString().isNotEmpty) perFrame[k.toString()] = v.toString();
+      });
+    }
+    final Map<String, String> perVideo = <String, String>{};
+    if (j['pageBgVideos'] is Map) {
+      (j['pageBgVideos'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        if (k.toString().isNotEmpty) perVideo[k.toString()] = v.toString();
+      });
+    }
+    final Map<String, String> perShadow = <String, String>{};
+    if (j['pageShadowStyles'] is Map) {
+      (j['pageShadowStyles'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        if (k.toString().isNotEmpty) perShadow[k.toString()] = v.toString();
+      });
+    }
     return LibraryEntry(
       id: id.isEmpty ? DateTime.now().microsecondsSinceEpoch.toString() : id,
       name: (j['name'] ?? '未命名面板').toString(),
@@ -67,6 +183,18 @@ class LibraryEntry {
       hiddenPages:
           hidden.map((dynamic e) => e.toString()).toList(growable: false),
       pageSkins: perPage,
+      floatStyle: floatStyle,
+      pageFloatStyles: perFloat,
+      glassFrame: j['glassFrame'] is bool ? j['glassFrame'] as bool : false,
+      pageGlassFrames: perFrame,
+      bgVideo: (j['bgVideo'] ?? '').toString(),
+      pageBgVideos: perVideo,
+      shadowOn: j['shadowOn'] is bool ? j['shadowOn'] as bool : true,
+      shadowDist: j['shadowDist'] is int ? j['shadowDist'] as int : 3,
+      shadowBlur: j['shadowBlur'] is int ? j['shadowBlur'] as int : 7,
+      shadowOpacity: j['shadowOpacity'] is int ? j['shadowOpacity'] as int : 35,
+      pageShadowStyles: perShadow,
+      zipName: (j['zipName'] ?? '').toString(),
     );
   }
 
@@ -77,7 +205,31 @@ class LibraryEntry {
     return (own == null || own.isEmpty) ? skinId : own;
   }
 
-  PanelSkin skinForPage(String? folderId) => skinById(skinIdForPage(folderId));
+  PanelSkin skinForPage(String? folderId) =>
+      skinById(skinIdForPage(folderId));
+
+  /// 含自定义皮肤的按页查找（调用方传入库里的 customSkins）。
+  PanelSkin skinForPageWithCustom(String? folderId, List<PanelSkin> customs) =>
+      skinByIdWithCustom(skinIdForPage(folderId), customs);
+
+  FloatStyle floatStyleForPage(String? folderId) {
+    if (folderId == null || folderId.isEmpty) return floatStyle;
+    final String? own = pageFloatStyles[folderId];
+    return own == null ? floatStyle : FloatStyle.fromString(own);
+  }
+
+  bool glassFrameForPage(String? folderId) {
+    if (folderId == null || folderId.isEmpty) return glassFrame;
+    final String? own = pageGlassFrames[folderId];
+    return own == null ? glassFrame : own == '1';
+  }
+
+  /// 某页的视频壁纸文件名（相对 wallpapers 目录），空串表示不用。
+  String bgVideoForPage(String? folderId) {
+    if (folderId == null || folderId.isEmpty) return bgVideo;
+    final String? own = pageBgVideos[folderId];
+    return own ?? bgVideo;
+  }
 
   /// 展示用的导入日期（yyyy-MM-dd），解析失败回退原串。
   String get dateLabel {
@@ -106,17 +258,23 @@ class MacroLibrary {
   MacroLibrary(this.root) {
     _dir = Directory('$root/macro_library');
     _panels = Directory('${_dir.path}/panels');
+    _wallpapers = Directory('${_dir.path}/wallpapers');
     _indexFile = File('${_dir.path}/index.json');
   }
 
   final String root;
   late final Directory _dir;
   late final Directory _panels;
+  late final Directory _wallpapers;
   late final File _indexFile;
+
+  /// 壁纸目录（供 UI 写入视频文件）。
+  Directory get wallpapersDir => _wallpapers;
 
   static const String _kCurrent = 'currentId';
   static const String _kEntries = 'entries';
   static const String _kPageNav = 'pageNav';
+  static const String _kCustomSkins = 'customSkins';
 
   void _ensure() {
     if (!_panels.existsSync()) _panels.createSync(recursive: true);
@@ -176,6 +334,117 @@ class MacroLibrary {
     _writeIndexRaw(raw);
   }
 
+  /// 自定义皮肤列表（库顶层 customSkins[]，与 entries 正交）。
+  List<PanelSkin> customSkins() {
+    final Object? v = _readIndexRaw()[_kCustomSkins];
+    final List<PanelSkin> result = <PanelSkin>[];
+    if (v is List) {
+      for (final dynamic e in v) {
+        if (e is Map<String, dynamic>) {
+          final PanelSkin s = PanelSkin.fromJson(e);
+          if (s.id.startsWith('custom-')) result.add(s);
+        }
+      }
+    }
+    return result;
+  }
+
+  /// 新增或更新一套自定义皮肤（按 id 覆盖），写顶层字段保持 entries/pageNav 不变。
+  void saveCustomSkin(PanelSkin skin) {
+    if (!skin.id.startsWith('custom-')) return;
+    final Map<String, dynamic> raw = _readIndexRaw();
+    final List<dynamic> list =
+        raw[_kCustomSkins] is List
+            ? (raw[_kCustomSkins] as List<dynamic>)
+            : <dynamic>[];
+    final List<dynamic> next = <dynamic>[];
+    bool replaced = false;
+    for (final dynamic e in list) {
+      if (e is Map<String, dynamic> && e['id'] == skin.id) {
+        next.add(skin.toJson());
+        replaced = true;
+      } else {
+        next.add(e);
+      }
+    }
+    if (!replaced) next.add(skin.toJson());
+    raw[_kCustomSkins] = next;
+    _writeIndexRaw(raw);
+  }
+
+  /// 删除自定义皮肤。引用它的页/面板回退默认预设（skinById 已处理未知 id）。
+  void deleteCustomSkin(String id) {
+    final Map<String, dynamic> raw = _readIndexRaw();
+    final Object? v = raw[_kCustomSkins];
+    if (v is List) {
+      raw[_kCustomSkins] =
+          v
+              .where(
+                (dynamic e) => !(e is Map && e['id'] == id),
+              )
+              .toList();
+    }
+    _writeIndexRaw(raw);
+  }
+
+  /// 设浮起风格：folderId 为空设面板默认，否则只设这一页。
+  void setFloatStyle(String id, String? folderId, FloatStyle style) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (folderId == null || folderId.isEmpty) {
+        e.floatStyle = style;
+      } else {
+        e.pageFloatStyles[folderId] = style.wire;
+      }
+      _save(list, currentId());
+      return;
+    }
+  }
+
+  /// 设动态背景：folderId 为空设面板默认，否则只设这一页。
+  /// 设按钮外框开关：folderId 为空设面板默认，否则只设这一页。
+  void setGlassFrame(String id, String? folderId, bool on) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (folderId == null || folderId.isEmpty) {
+        e.glassFrame = on;
+      } else {
+        e.pageGlassFrames[folderId] = on ? '1' : '0';
+      }
+      _save(list, currentId());
+      return;
+    }
+  }
+
+  /// 设视频壁纸：folderId 为空设面板默认，否则只设这一页。
+  /// [fileName] 是 wallpapers 目录下的相对文件名，空串表示移除。
+  void setBgVideo(String id, String? folderId, String fileName) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (folderId == null || folderId.isEmpty) {
+        e.bgVideo = fileName;
+      } else {
+        if (fileName.isEmpty) {
+          e.pageBgVideos.remove(folderId);
+        } else {
+          e.pageBgVideos[folderId] = fileName;
+        }
+      }
+      _save(list, currentId());
+      return;
+    }
+  }
+
+  /// 壁纸文件绝对路径；fileName 为空或文件不存在返回 null。
+  File? wallpaperFile(String fileName) {
+    if (fileName.isEmpty) return null;
+    final File f = File('${_wallpapers.path}/$fileName');
+    return f.existsSync() ? f : null;
+  }
+
   void _save(List<LibraryEntry> list, String? current) {
     // 合并写：保留 index 里的其它字段（pageNav 等），否则设过翻页方式后
     // 任何一次 setCurrent/setSkin 都会把它冲掉。
@@ -220,6 +489,26 @@ class MacroLibrary {
   /// 导入 zip：解压进库、登记索引；第一个面板自动设为当前。返回新条目。
   ///
   /// 原 zip 不复制——解压内容已落私有目录，调用方可删原文件。
+  /// 设置阴影浮空参数（面板级或页面级）。
+  void setShadow(String id, String? folderId, bool on, int dist, int blur, int opacity) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      final String val = '$on,$dist,$blur,$opacity';
+      if (folderId == null || folderId.isEmpty) {
+        e.shadowOn = on;
+        e.shadowDist = dist;
+        e.shadowBlur = blur;
+        e.shadowOpacity = opacity;
+        e.pageShadowStyles.removeWhere((String _, String __) => true);
+      } else {
+        e.pageShadowStyles[folderId] = val;
+      }
+      _save(list, currentId());
+      return;
+    }
+  }
+
   LibraryEntry importZip(String zipPath) {
     _ensure();
     final String id = DateTime.now().microsecondsSinceEpoch.toString();
@@ -234,6 +523,11 @@ class MacroLibrary {
       name: displayName(zipPath, loaded.panel.name),
       keyCount: loaded.panel.widgets.length,
       importedAt: DateTime.now().toIso8601String(),
+      // 记录 zip 原始文件名（去扩展名）：管理卡标题用它，导了什么一眼可辨。
+      zipName: zipPath
+          .split(Platform.pathSeparator)
+          .last
+          .replaceAll(RegExp(r'\.zip$', caseSensitive: false), ''),
     );
     final List<LibraryEntry> list = entries();
     list.add(entry);

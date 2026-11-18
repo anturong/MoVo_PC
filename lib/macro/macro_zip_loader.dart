@@ -15,9 +15,10 @@ import 'macro_manifest.dart';
 class MacroZipLoader {
   const MacroZipLoader();
 
-  static const int maxZipBytes = 40 * 1024 * 1024; // 40 MB 压缩后
-  static const int maxUncompressedBytes = 200 * 1024 * 1024; // 200 MB 解压后
-  static const int maxEntries = 2000;
+  // 上限按用户实际包体放大（2026-11-18：iTab 毛毡全量 94 页 74.7MB 被旧 40MB 拒）。
+  static const int maxZipBytes = 200 * 1024 * 1024; // 200 MB 压缩后
+  static const int maxUncompressedBytes = 600 * 1024 * 1024; // 600 MB 解压后
+  static const int maxEntries = 8000; // 94 页包图标多尺寸展开后条目数上千
   static const int maxSingleFileBytes = 20 * 1024 * 1024; // 单文件 20 MB
 
   static const Set<String> _allowedExt = <String>{
@@ -41,7 +42,7 @@ class MacroZipLoader {
     final int size = f.lengthSync();
     if (size > maxZipBytes) {
       throw MacroManifestException(
-        'zip 过大（${(size / 1048576).toStringAsFixed(1)} MB > 40 MB）',
+        'zip 过大（${(size / 1048576).toStringAsFixed(1)} MB > 200 MB）',
       );
     }
 
@@ -65,7 +66,7 @@ class MacroZipLoader {
       }
     }
     if (total > maxUncompressedBytes) {
-      throw const MacroManifestException('解压后总量超过 200 MB，疑似压缩包炸弹');
+      throw const MacroManifestException('解压后总量超过 600 MB，疑似压缩包炸弹');
     }
 
     final String id =

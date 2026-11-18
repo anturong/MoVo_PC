@@ -86,4 +86,4 @@ E/L/K/F/H/`,`/`.`/P/C/B/M/R/T/I/Space；其中 8 个是多态按钮（如 P 有 
 - 只处理 `onShortPress`；长按 / 双击等触发器未映射。
 - 加密全量备份（`*.macroDeckBackup`）暂不解析；若要支持需恢复密钥 + 解密 payload。
 - zip 解压目前同步跑在 UI isolate；真实 6 MB 包 <1s，若上大包再切 Isolate。
-- 真机交互（点击→PC 实际按键）已于 2026-11-17 验证通过，详见 `docs/MACRODECK_DEVICE_VERIFY.md`。
+- 真机交互（点击→PC 实际按键）需在 PC 在线时验证；本机无 adb 连接时仅能验证解析与构建。
