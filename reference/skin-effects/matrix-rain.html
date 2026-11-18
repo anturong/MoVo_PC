@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>THE MATRIX — 数字雨</title>
+<link href="https://fonts.googleapis.com/css2?family=VT323&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#000; cursor:crosshair; }
+
+  /* ============ 矩阵雨画布 ============ */
+  #rain { position:fixed; inset:0; display:block; }
+
+  /* ============ CRT 质感层：扫描线 + 暗角 ============ */
+  #crt { position:fixed; inset:0; pointer-events:none; z-index:5; }
+  #crt::before {
+    content:''; position:absolute; inset:0;
+    background:repeating-linear-gradient(0deg,
+      rgba(0,0,0,.28) 0px, rgba(0,0,0,.28) 1px,
+      transparent 1px, transparent 3px);
+    mix-blend-mode:multiply;
+  }
+  #crt::after {
+    content:''; position:absolute; inset:0;
+    background:radial-gradient(ellipse at center,
+      transparent 52%, rgba(0,8,2,.42) 82%, rgba(0,6,1,.75) 100%);
+  }
+  /* 偶发的 CRT 电流不稳感 */
+  #crt { animation:flicker 6s infinite steps(1); }
+  @keyframes flicker {
+    0%,100% { opacity:1; }
+    7%  { opacity:.96; } 9%  { opacity:1; }
+    34% { opacity:.93; } 36% { opacity:1; }
+    61% { opacity:.97; } 63% { opacity:1; }
+    82% { opacity:.94; } 84% { opacity:1; }
+  }
+
+  /* ============ HUD 监控界面层 ============ */
+  .hud { position:fixed; z-index:6; pointer-events:none;
+    font-family:'VT323', monospace; color:rgba(130,255,170,.55);
+    font-size:15px; letter-spacing:1.5px;
+    text-shadow:0 0 7px rgba(0,255,90,.3);
+    opacity:0; transition:opacity 1.6s ease; white-space:nowrap; }
+  .hud.show { opacity:1; }
+
+  #hud-tl { top:22px; left:26px; }
+  #hud-tr { top:22px; right:26px; text-align:right; }
+  #hud-bl { bottom:22px; left:26px; }
+  #hud-br { bottom:22px; right:26px; text-align:right; }
+
+  /* 信号强度条：CSS 小块，不用字符凑数 */
+  .bars { display:inline-block; vertical-align:middle; margin-left:6px; }
+  .bars i { display:inline-block; width:7px; height:11px; margin-right:2px;
+    background:rgba(0,255,100,.7); box-shadow:0 0 5px rgba(0,255,90,.4); }
+  .bars i.off { background:rgba(0,255,100,.12); box-shadow:none; }
+  .bars i:nth-child(2n) { animation:barblink 2.4s infinite steps(2); }
+  @keyframes barblink { 0%,100%{opacity:1} 50%{opacity:.55} }
+
+  /* 四角取景框 */
+  .corner { position:fixed; width:22px; height:22px; z-index:6; pointer-events:none;
+    opacity:0; transition:opacity 1.6s ease; }
+  .corner.show { opacity:.7; }
+  .corner::before { content:''; position:absolute; inset:0;
+    border:1px solid rgba(120,255,160,.65); }
+  #c-tl::before { border-right:none; border-bottom:none; }
+  #c-tr::before { border-left:none;  border-bottom:none; }
+  #c-bl::before { border-right:none; border-top:none; }
+  #c-br::before { border-left:none;  border-top:none; }
+  #c-tl { top:14px; left:14px; }  #c-tr { top:14px; right:14px; }
+  #c-bl { bottom:14px; left:14px; } #c-br { bottom:14px; right:14px; }
+
+  /* ============ 底部电影字幕 ============ */
+  #subtitle {
+    position:fixed; left:0; right:0; bottom:11%; text-align:center; z-index:7;
+    font-family:'VT323', monospace; pointer-events:none;
+    font-size:clamp(22px, 3.4vw, 34px); letter-spacing:6px;
+    color:#c9ffdc; text-shadow:0 0 8px rgba(0,255,110,.55), 0 0 22px rgba(0,255,110,.22);
+    opacity:0; transition:opacity 1.4s ease;
+    min-height:1.4em;
+  }
+  #subtitle.show { opacity:1; }
+  #subtitle .cs { transition:opacity .18s; }
+
+  /* ============ 开场终端 ============ */
+  #terminal {
+    position:fixed; inset:0; z-index:8; display:flex;
+    flex-direction:column; justify-content:center; align-items:center;
+    cursor:pointer;
+  }
+  #tty {
+    width:min(680px, 88vw); min-height:14.5em;
+    font-family:'VT323', monospace; font-size:clamp(17px, 2.4vw, 23px);
+    line-height:1.65; color:#9dffbe;
+    text-shadow:0 0 6px rgba(0,255,110,.4);
+    white-space:pre-wrap; word-break:break-all;
+  }
+  #tty span.ch { transition:opacity .5s, color .5s, text-shadow .5s; }
+  #tty span.ch.out { opacity:0; color:#eafff2; text-shadow:0 0 18px rgba(160,255,200,.9); }
+  #cursor {
+    display:inline-block; width:.55em; height:1.05em; vertical-align:-.15em;
+    background:#aaffc6; box-shadow:0 0 8px rgba(0,255,110,.6);
+    animation:blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 0%,49%{opacity:1} 50%,100%{opacity:0} }
+  #enter-hint {
+    margin-top:34px; text-align:center; opacity:0; transition:opacity 1s;
+    font-family:'VT323', monospace;
+  }
+  #enter-hint.show { opacity:1; }
+  #enter-hint .en { font-size:19px; letter-spacing:4px; color:rgba(140,255,180,.8);
+    text-shadow:0 0 8px rgba(0,255,110,.35); animation:blink 1.4s steps(1) infinite; }
+  #enter-hint .zh { margin-top:8px; font-size:13px; letter-spacing:3px;
+    color:rgba(110,200,140,.45); font-family:'Share Tech Mono','PingFang SC','Microsoft YaHei',monospace; }
+
+  @media (max-width:640px){
+    .hud { font-size:12px; letter-spacing:1px; }
+    #hud-bl, #hud-br { display:none; }
+  }
+</style>
+</head>
+<body>
+
+<canvas id="rain"></canvas>
+<div id="crt"></div>
+
+<!-- 取景框四角 -->
+<div class="corner" id="c-tl"></div><div class="corner" id="c-tr"></div>
+<div class="corner" id="c-bl"></div><div class="corner" id="c-br"></div>
+
+<!-- HUD 监控信息 -->
+<div class="hud" id="hud-tl">Z.OS ▸ TRACE PROGRAM: RUNNING</div>
+<div class="hud" id="hud-tr"><span id="clock">--:--:--</span> ▸ <span id="today">----</span></div>
+<div class="hud" id="hud-bl">SIGNAL <span class="bars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="off"></i><i class="off"></i></span> 98.7%</div>
+<div class="hud" id="hud-br">NODE NEO-6 ▸ GRID <span id="gridinfo">---</span></div>
+
+<div id="subtitle"></div>
+
+<!-- 开场终端 -->
+<div id="terminal">
+  <pre id="tty"></pre>
+  <div id="enter-hint">
+    <div class="en">[ CLICK ANYWHERE — FOLLOW THE WHITE RABBIT ]</div>
+    <div class="zh">点击任意处 · 跟随白兔</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ================= 基础引用 ================= */
+  const cv   = document.getElementById('rain');
+  const ctx  = cv.getContext('2d');
+  const tty  = document.getElementById('tty');
+  const term = document.getElementById('terminal');
+  const hint = document.getElementById('enter-hint');
+  const sub  = document.getElementById('subtitle');
+
+  /* ================= 字符池：片假名 + 数字 + 拉丁（Matrix 配方） ================= */
+  const KATA = [];
+  for (let c = 0x30A1; c <= 0x30F6; c++) KATA.push(String.fromCharCode(c));
+  const POOL = [...KATA, ...KATA, ...'0123456789', ...'0123456789',
+                ...'AEFGHIKMNPRSTVWXYZ'];
+  const BIN  = ['0','1'];                       // 信号波前专用：二进制
+  const randCh = (arr = POOL) => arr[(Math.random() * arr.length) | 0];
+
+  /* ================= 引擎参数 ================= */
+  const MAX_AGE = 42;                           // 字符寿命（帧），决定拖尾长度
+  let FS = 18, COLS = 0, ROWS = 0, W = 0, H = 0;
+  let grid = [], heads = [], waves = [];
+  const colors = buildColors();
+
+  // 预生成逐龄色表：头白 → 亮绿 → 深绿 → 熄灭
+  function lerp(a, b, t) { return a + (b - a) * t; }
+  function mix(c1, c2, t) {
+    return `rgb(${lerp(c1[0],c2[0],t)|0},${lerp(c1[1],c2[1],t)|0},${lerp(c1[2],c2[2],t)|0})`;
+  }
+  function buildColors() {
+    const arr = [];
+    const head  = ['#eafff0', '#d2ffe2', '#a9ffc6'];
+    const green = [0, 232, 96], dark = [1, 42, 16];
+    for (let a = 0; a < MAX_AGE; a++) {
+      if (a < 3) arr.push(head[a]);
+      else arr.push(mix(green, dark, (a - 2) / (MAX_AGE - 3)));
+    }
+    return arr;
+  }
+
+  /* ================= 尺寸与网格重建 ================= */
+  function resize() {
+    W = innerWidth; H = innerHeight;
+    const dpr = Math.min(devicePixelRatio || 1, 2);
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    FS = Math.max(13, Math.min(19, Math.floor(W / 72)));
+    COLS = Math.max(10, Math.ceil(W / FS));
+    ROWS = Math.ceil(H / FS) + 2;
+
+    grid  = Array.from({ length: COLS }, () => new Array(ROWS).fill(null));
+    heads = [];
+    for (let c = 0; c < COLS; c++) heads.push(makeHead(c));
+    document.getElementById('gridinfo').textContent = COLS + '\u00d7' + ROWS;
+  }
+  function makeHead(c) {
+    return {
+      x: c, y: -(1 + Math.random() * ROWS * .6) | 0,
+      interval: 40 + Math.random() * 90,        // 每格步进间隔 ms → 决定雨速
+      acc: 0, lum: .45 + Math.random() * .55,   // 每列明暗层次
+      startAt: 0                                // 入场波前到达时刻
+    };
+  }
+  let rsTimer;
+  addEventListener('resize', () => { clearTimeout(rsTimer); rsTimer = setTimeout(resize, 180); });
+
+  /* ================= 状态机 ================= */
+  let state = 'terminal';   // terminal → transition → matrix
+  let bootTime = 0;
+
+  /* ================= 逐列推进：写入头部字符 ================= */
+  function stepHead(col, now) {
+    if (now < col.startAt) return;              // 入场波尚未到达此列
+    col.acc += frameDt;
+    while (col.acc >= col.interval) {
+      col.acc -= col.interval;
+      if (col.y >= 0 && col.y < ROWS)
+        grid[col.x][col.y] = { ch: randCh(), age: 0, white: Math.random() < .06 };
+      col.y++;
+      if (col.y > ROWS + 2) {                   // 一轮结束，回到顶部随机高度重来
+        col.y = -(2 + Math.random() * 22) | 0;
+        col.interval = 40 + Math.random() * 90;
+      }
+    }
+  }
+
+  /* ================= 信号波（点击 / 按键触发） ================= */
+  function spawnWave(cx, cy, ch) {
+    if (waves.length >= 3) waves.shift();
+    waves.push({ cx, cy, r: 0, ch });
+  }
+  function stepWaves(dt) {
+    const maxR = Math.hypot(W, H);
+    for (let w = waves.length - 1; w >= 0; w--) {
+      const wv = waves[w];
+      wv.r += 1.55 * dt;                        // 约 1550 px/s
+      if (wv.r > maxR) { waves.splice(w, 1); continue; }
+      const chars = wv.ch ? [wv.ch] : BIN;
+      for (let c = 0; c < COLS; c++) {
+        const dx = (c + .5) * FS - wv.cx;
+        if (Math.abs(dx) > wv.r) continue;
+        const dy = Math.sqrt(wv.r * wv.r - dx * dx);
+        // 圆环上下两个交点，点亮波前经过的格子
+        for (const sy of [1, -1]) {
+          const r = Math.round((wv.cy + sy * dy) / FS - .5);
+          if (r >= 0 && r < ROWS) {
+            grid[c][r] = { ch: randCh(chars), age: 0, white: true };
+            if (Math.random() < .5 && r + sy >= 0 && r + sy < ROWS)
+              grid[c][r + sy] = { ch: randCh(POOL), age: 1, white: false };
+          }
+        }
+      }
+    }
+  }
+
+  /* ================= 鼠标扰动：划过之处字符苏醒 ================= */
+  const mouse = { x: -9999, y: -9999, px: -9999, py: -9999, energy: 0 };
+  addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+  function perturb() {
+    const mcx = (mouse.x / FS) | 0, mcy = (mouse.y / FS) | 0;
+    const moved = Math.hypot(mouse.x - mouse.px, mouse.y - mouse.py);
+    mouse.px = mouse.x; mouse.py = mouse.y;
+    mouse.energy = Math.min(1, mouse.energy + moved / 90);
+    const p = .1 + mouse.energy * .3;
+    const R = 4;
+    for (let c = Math.max(0, mcx - R); c <= Math.min(COLS - 1, mcx + R); c++) {
+      for (let r = Math.max(0, mcy - R); r <= Math.min(ROWS - 1, mcy + R); r++) {
+        const d = Math.hypot(c - mcx, r - mcy);
+        if (d > R) continue;
+        const cell = grid[c][r];
+        if (cell) {
+          if (Math.random() < p) {
+            cell.ch = randCh();
+            cell.age = Math.min(cell.age, 6 + (Math.random() * 6 | 0)); // 提亮
+          }
+        } else if (d < 2.6 && Math.random() < p * .7) {
+          grid[c][r] = { ch: randCh(), age: 12, white: false };         // 凭空浮现再熄灭
+        }
+      }
+    }
+    mouse.energy *= .86;
+  }
+
+  /* ================= 渲染循环 ================= */
+  let lastT = performance.now(), frameDt = 16;
+  function loop(now) {
+    requestAnimationFrame(loop);
+    frameDt = Math.min(50, now - lastT); lastT = now;
+
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+    if (state === 'terminal') return;
+
+    const t = now - bootTime;
+    ctx.font = `${FS * .92}px "Share Tech Mono","MS Gothic",monospace`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    // 1) 推进每一列头部
+    for (const col of heads) stepHead(col, t);
+    // 2) 传播信号波
+    stepWaves(frameDt);
+    // 3) 鼠标扰动
+    if (state === 'matrix') perturb();
+
+    // 4) 绘制所有存活字符（寿命驱动淡出 → 自然拖尾）
+    for (let c = 0; c < COLS; c++) {
+      const colGrid = grid[c];
+      const lum = heads[c].lum;
+      const x = (c + .5) * FS;
+      for (let r = 0; r < ROWS; r++) {
+        const cell = colGrid[r];
+        if (!cell) continue;
+        if (++cell.age > MAX_AGE) { colGrid[r] = null; continue; }
+        // 偶发突变：旧字符随机变形，Matrix 的"抖动感"
+        if (cell.age > 2 && Math.random() < .015) cell.ch = randCh();
+        ctx.globalAlpha = lum;
+        ctx.fillStyle = colors[Math.min(cell.age, MAX_AGE - 1)];
+        ctx.fillText(cell.ch, x, (r + .5) * FS);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ================= 开场终端：逐字打字 ================= */
+  const nowDate = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const stamp = `${String(nowDate.getFullYear()).slice(2)}-${pad(nowDate.getMonth()+1)}-${pad(nowDate.getDate())} ${pad(nowDate.getHours())}:${pad(nowDate.getMinutes())}:${pad(nowDate.getSeconds())}`;
+  const LINES = [
+    `> Call trans opt: received. ${stamp} UTC`,
+    '> Trace program: running...',
+    '',
+    '> Wake up, Neo...',
+    '',
+    '> The Matrix has you...',
+    '',
+    '> Follow the white rabbit.',
+    '',
+    '> Knock, knock, Neo.',
+  ];
+  let skipFlag = false;
+
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function typeTerminal() {
+    const cursor = document.createElement('span');
+    cursor.id = 'cursor';
+    for (const line of LINES) {
+      const rowSpan = document.createElement('span');
+      rowSpan.className = 'row';
+      tty.appendChild(rowSpan);
+      tty.appendChild(cursor);
+      if (!line) { await sleep(skipFlag ? 0 : 260); continue; }
+      for (const chr of line) {
+        const s = document.createElement('span');
+        s.className = 'ch';
+        s.textContent = chr;
+        rowSpan.appendChild(s);
+        tty.appendChild(cursor);          // 光标始终跟随末尾
+        if (skipFlag) continue;
+        await sleep(22 + Math.random() * 42);
+        // 偶发 glitch：字符瞬间变片假名再复原
+        if (Math.random() < .06) {
+          s.textContent = randCh(KATA);
+          await sleep(60);
+          s.textContent = chr;
+        }
+      }
+    }
+    hint.classList.add('show');
+  }
+
+  /* ================= 进入矩阵 ================= */
+  function enterMatrix() {
+    if (state !== 'terminal') return;
+    state = 'transition';
+
+    // 终端文字随机延迟消散，闪白后熄灭
+    const chars = tty.querySelectorAll('.ch');
+    chars.forEach(s => {
+      s.style.transitionDelay = (Math.random() * 650) + 'ms';
+      s.classList.add('out');
+    });
+    hint.style.opacity = 0;
+    setTimeout(() => term.remove(), 1200);
+
+    // 中心信号波引爆，各列按距中心的距离依次被"激活"
+    bootTime = performance.now();
+    resize();
+    const cx = W / 2, cy = H / 2;
+    for (const col of heads) {
+      const dist = Math.hypot((col.x + .5) * FS - cx, cy - H / 2 + 60);
+      col.startAt = dist / 1.55 + Math.random() * 220;
+    }
+    spawnWave(cx, cy);
+    spawnWave(cx, cy);
+
+    setTimeout(() => {
+      document.querySelectorAll('.hud, .corner').forEach(el => el.classList.add('show'));
+      sub.classList.add('show');
+      state = 'matrix';
+      startSubtitles();
+    }, 1100);
+  }
+
+  /* ================= 底部字幕轮播（打字机） ================= */
+  const SUBS = [
+    'WAKE UP, NEO...',
+    'THE MATRIX HAS YOU...',
+    'FOLLOW THE WHITE RABBIT.',
+    'KNOW THYSELF.',
+    `SYSTEM ONLINE // ${stamp.split(' ')[0]}`,
+    'THERE IS NO SPOON.',
+  ];
+  async function typeSub(text) {
+    sub.textContent = '';
+    const spans = [...text].map(ch => {
+      const s = document.createElement('span');
+      s.className = 'cs'; s.textContent = ch; s.style.opacity = 0;
+      sub.appendChild(s); return s;
+    });
+    for (const s of spans) { s.style.opacity = 1; await sleep(55); }
+    await sleep(2400);
+    for (const s of spans) { s.style.opacity = 0; await sleep(24); }
+    await sleep(700);
+  }
+  async function startSubtitles() {
+    let i = 0;
+    while (state === 'matrix') {
+      await typeSub(SUBS[i % SUBS.length]);
+      i++;
+    }
+  }
+
+  /* ================= 交互 ================= */
+  addEventListener('click', e => {
+    if (state === 'terminal') {
+      if (!hint.classList.contains('show')) skipFlag = true;  // 第一次点击：跳过打字
+      else enterMatrix();                                     // 第二次点击：进入
+    } else if (state === 'matrix') {
+      spawnWave(e.clientX, e.clientY);                        // 点击：信号波
+    }
+  });
+  addEventListener('keydown', e => {
+    if (state === 'terminal') {
+      if (!hint.classList.contains('show')) skipFlag = true;
+      else enterMatrix();
+    } else if (state === 'matrix' && e.key.length === 1) {
+      // 敲键盘：把按下的字符打进矩阵
+      spawnWave(Math.random() * W, Math.random() * H, e.key.toUpperCase());
+    }
+  });
+
+  /* ================= HUD 时钟 ================= */
+  function tickClock() {
+    const d = new Date();
+    document.getElementById('clock').textContent =
+      `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    document.getElementById('today').textContent =
+      `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+  }
+  tickClock(); setInterval(tickClock, 1000);
+
+  /* ================= 启动 ================= */
+  resize();
+  requestAnimationFrame(loop);
+  typeTerminal();
+})();
+</script>
+</body>
+</html>

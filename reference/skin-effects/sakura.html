@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>桜吹雪 — 樱花飞舞</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+JP:wght@300;500&family=Zen+Old+Mincho&display=swap" rel="stylesheet">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#2b1a30; cursor:default; }
+
+  /* ============ 场景画布 ============ */
+  #scene { position:fixed; inset:0; display:block; }
+
+  /* ============ 柔光氛围层 ============ */
+  #glow { position:fixed; inset:0; pointer-events:none; z-index:2;
+    background:
+      radial-gradient(60% 45% at 72% 18%, rgba(255,214,228,.30), transparent 65%),
+      radial-gradient(45% 35% at 15% 80%, rgba(120,80,150,.22), transparent 70%),
+      radial-gradient(35% 30% at 85% 75%, rgba(255,170,190,.14), transparent 70%);
+    animation:breathe 9s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    0%,100% { opacity:.85; } 50% { opacity:1; }
+  }
+
+  /* ============ 题字 ============ */
+  #title {
+    position:fixed; top:8%; right:7%; z-index:5; pointer-events:none;
+    writing-mode:vertical-rl; text-align:left;
+    font-family:'Zen Old Mincho','Noto Serif JP','PingFang SC',serif;
+    color:rgba(255,240,245,.92);
+    text-shadow:0 0 14px rgba(255,180,200,.5), 0 2px 10px rgba(60,20,60,.5);
+    user-select:none;
+  }
+  #title .main { font-size:clamp(26px, 3.6vw, 42px); letter-spacing:.35em; font-weight:500; }
+  #title .sub  { font-size:clamp(12px, 1.3vw, 15px); letter-spacing:.5em; margin-right:1.2em;
+    color:rgba(255,225,235,.62); font-weight:300; }
+  #title .seal {
+    writing-mode:horizontal-tb; display:inline-block; margin-top:14px;
+    font-size:11px; letter-spacing:2px; color:#fff;
+    background:rgba(200,60,90,.75); padding:3px 6px 3px 7px;
+    border-radius:2px; box-shadow:0 1px 6px rgba(120,20,50,.4);
+  }
+
+  /* ============ 左下角信息 ============ */
+  #info {
+    position:fixed; left:26px; bottom:22px; z-index:5; pointer-events:none;
+    font-family:'Noto Serif JP','PingFang SC',serif;
+    color:rgba(255,235,240,.55); font-size:13px; letter-spacing:3px; line-height:2;
+    text-shadow:0 1px 6px rgba(40,10,40,.5);
+  }
+  #info .wind-line { font-family:'Share Tech Mono',monospace; font-size:11px;
+    color:rgba(255,210,225,.4); letter-spacing:1px; }
+  #windbar { display:inline-block; width:90px; height:4px; margin-left:8px;
+    vertical-align:middle; background:rgba(255,255,255,.1); border-radius:2px; overflow:hidden; }
+  #windbar i { display:block; height:100%; background:linear-gradient(90deg,#f9b8cc,#ffd9e4);
+    border-radius:2px; transition:width .4s ease; }
+
+  /* ============ 落樱地面：底部柔雾渐变 ============ */
+  #ground-fade { position:fixed; left:0; right:0; bottom:0; height:18vh; z-index:3;
+    pointer-events:none;
+    background:linear-gradient(to top, rgba(255,190,210,.10), transparent); }
+</style>
+</head>
+<body>
+
+<canvas id="scene"></canvas>
+<div id="glow"></div>
+<div id="ground-fade"></div>
+
+<div id="title">
+  <div class="sub">春の終わりに散る花は</div>
+  <div class="main">桜吹雪</div>
+  <div class="seal">SAKURA FUBUKI</div>
+</div>
+
+<div id="info">
+  <div>移動滑鼠 · 攪動春風</div>
+  <div>點擊畫面 · 落一陣花吹雪</div>
+  <div class="wind-line">WIND <span id="windbar"><i style="width:30%"></i></span> <span id="windval">3.0 m/s</span></div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const cv  = document.getElementById('scene');
+  const ctx = cv.getContext('2d');
+  const windbarI = document.querySelector('#windbar i');
+  const windval  = document.getElementById('windval');
+
+  /* ================= 画布尺寸 ================= */
+  let W = 0, H = 0, DPR = 1;
+  function resize() {
+    DPR = Math.min(devicePixelRatio || 1, 2);
+    W = innerWidth; H = innerHeight;
+    cv.width = W * DPR; cv.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    buildBackground();            // 背景绘制到离屏画布
+    rebuildGround();              // 花瓣堆积缓冲随尺寸重建
+  }
+
+  /* ================= 背景：黄昏粉紫天空（离屏静态层） ================= */
+  let bgCanvas;
+  function buildBackground() {
+    bgCanvas = document.createElement('canvas');
+    bgCanvas.width = W; bgCanvas.height = H;
+    const b = bgCanvas.getContext('2d');
+    const g = b.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0,   '#3a2148');
+    g.addColorStop(.34, '#6e3a5e');
+    g.addColorStop(.62, '#b96485');
+    g.addColorStop(.85, '#e89aa8');
+    g.addColorStop(1,   '#f7c3bd');
+    b.fillStyle = g;
+    b.fillRect(0, 0, W, H);
+
+    // 远山剪影（两层，营造纵深）
+    drawHills(b, H * .82, H * .16, 'rgba(90,40,80,.55)',   5);
+    drawHills(b, H * .90, H * .10, 'rgba(58,24,58,.8)',    8);
+
+    // 一轮低垂的落日/月亮：柔光大圆
+    const sx = W * .74, sy = H * .26, sr = Math.min(W, H) * .085;
+    const halo = b.createRadialGradient(sx, sy, sr * .4, sx, sy, sr * 3.2);
+    halo.addColorStop(0, 'rgba(255,236,225,.85)');
+    halo.addColorStop(.35, 'rgba(255,210,205,.35)');
+    halo.addColorStop(1, 'rgba(255,200,200,0)');
+    b.fillStyle = halo;
+    b.beginPath(); b.arc(sx, sy, sr * 3.2, 0, Math.PI * 2); b.fill();
+    b.fillStyle = 'rgba(255,244,238,.92)';
+    b.beginPath(); b.arc(sx, sy, sr, 0, Math.PI * 2); b.fill();
+  }
+  function drawHills(b, baseY, amp, color, seed) {
+    b.fillStyle = color;
+    b.beginPath();
+    b.moveTo(0, H);
+    for (let x = 0; x <= W; x += 14) {
+      const y = baseY
+        + Math.sin(x * .004 + seed) * amp * .5
+        + Math.sin(x * .011 + seed * 2.3) * amp * .3
+        + Math.sin(x * .027 + seed * 4.1) * amp * .18;
+      b.lineTo(x, y);
+    }
+    b.lineTo(W, H);
+    b.closePath();
+    b.fill();
+  }
+
+  /* ================= 樱花枝（离屏静态层，左上伸入） ================= */
+  let branchCanvas;
+  function buildBranch() {
+    branchCanvas = document.createElement('canvas');
+    branchCanvas.width = W; branchCanvas.height = H;
+    const b = branchCanvas.getContext('2d');
+    const rand = mulberry32(20260402);   // 固定种子：枝形每次一致
+
+    // 递归分形树枝
+    const branches = [];
+    (function branch(x, y, angle, len, width, depth) {
+      if (depth <= 0 || len < 18) return;
+      const nx = x + Math.cos(angle) * len;
+      const ny = y + Math.sin(angle) * len;
+      const curve = (rand() - .5) * len * .5;
+      const cx = x + Math.cos(angle) * len * .5 - Math.sin(angle) * curve;
+      const cy = y + Math.sin(angle) * len * .5 + Math.cos(angle) * curve;
+      b.strokeStyle = depth > 3
+        ? `rgba(48,20,42,${.85})`
+        : `rgba(58,26,48,${.75})`;
+      b.lineWidth = width;
+      b.lineCap = 'round';
+      b.beginPath();
+      b.moveTo(x, y);
+      b.quadraticCurveTo(cx, cy, nx, ny);
+      b.stroke();
+      branches.push({ x: nx, y: ny, w: width });
+
+      const n = 2 + (rand() < .4 ? 1 : 0);
+      for (let i = 0; i < n; i++) {
+        const spread = .45 + rand() * .5;
+        branch(nx, ny,
+          angle + (rand() < .5 ? -spread : spread) * (depth > 4 ? .7 : 1),
+          len * (.62 + rand() * .18),
+          width * .62, depth - 1);
+      }
+    })(-30, H * .12, .32, W * .17, W * .012, 6);
+
+    // 枝头樱花：花枝交点处簇生的五瓣小花
+    for (const p of branches) {
+      const clusterN = 2 + (rand() * 4 | 0);
+      for (let i = 0; i < clusterN; i++) {
+        const fx = p.x + (rand() - .5) * 26;
+        const fy = p.y + (rand() - .5) * 26;
+        drawBlossom(b, fx, fy, 3.5 + rand() * 5, rand() * Math.PI * 2);
+      }
+    }
+  }
+  function drawBlossom(b, x, y, r, rot) {
+    // 五瓣樱花：五个圆瓣 + 花心
+    b.save();
+    b.translate(x, y);
+    b.rotate(rot);
+    const petal = b.createRadialGradient(0, -r * .4, 0, 0, -r * .4, r * 1.4);
+    petal.addColorStop(0, 'rgba(255,240,246,.98)');
+    petal.addColorStop(1, 'rgba(250,190,210,.9)');
+    b.fillStyle = petal;
+    for (let i = 0; i < 5; i++) {
+      b.save();
+      b.rotate(i * Math.PI * 2 / 5);
+      b.beginPath();
+      b.ellipse(0, -r * .55, r * .42, r * .62, 0, 0, Math.PI * 2);
+      b.fill();
+      b.restore();
+    }
+    b.fillStyle = 'rgba(255,225,180,.95)';
+    b.beginPath(); b.arc(0, 0, r * .16, 0, Math.PI * 2); b.fill();
+    b.restore();
+  }
+  // 固定种子伪随机
+  function mulberry32(a) {
+    return function() {
+      a |= 0; a = a + 0x6D2B79F5 | 0;
+      let t = Math.imul(a ^ a >>> 15, 1 | a);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    };
+  }
+
+  /* ================= 花瓣精灵：预渲染多种角度的瓣形贴图 ================= */
+  // 真樱花瓣：心形带小缺口。渲染到小离屏画布，运行时缩放+旋转，性能好
+  const petalSprites = [];
+  function buildSprites() {
+    const views = [0, .5, .9];        // 三种“翻滚角”：正、侧、薄
+    for (const tilt of views) {
+      const size = 64;
+      const pc = document.createElement('canvas');
+      pc.width = pc.height = size;
+      const p = pc.getContext('2d');
+      p.translate(size / 2, size / 2);
+      const ry = Math.cos(tilt * Math.PI);       // 透视压扁
+      p.scale(1, Math.max(.25, Math.abs(ry)));
+
+      // 花瓣主体：顶端凹口的心形路径
+      const g = p.createLinearGradient(0, -22, 0, 22);
+      g.addColorStop(0,   '#fff1f5');
+      g.addColorStop(.45, '#ffc2d4');
+      g.addColorStop(1,   '#f191b4');
+      p.fillStyle = g;
+      p.beginPath();
+      p.moveTo(0, -14);
+      p.bezierCurveTo(-4, -22, -22, -20, -22, -4);
+      p.bezierCurveTo(-22, 10, -10, 18, 0, 24);
+      p.bezierCurveTo(10, 18, 22, 10, 22, -4);
+      p.bezierCurveTo(22, -20, 4, -22, 0, -14);
+      p.closePath();
+      p.fill();
+      // 中心淡淡的脉络
+      p.strokeStyle = 'rgba(230,130,160,.35)';
+      p.lineWidth = 1.6;
+      p.beginPath();
+      p.moveTo(0, -10);
+      p.quadraticCurveTo(2, 4, 0, 18);
+      p.stroke();
+      petalSprites.push(pc);
+    }
+  }
+
+  /* ================= 花瓣对象 ================= */
+  const PETAL_COUNT = Math.min(240, Math.max(90, (innerWidth * innerHeight / 9000) | 0));
+  const petals = [];
+  const LAYERS = [
+    { z: .35, scale: .55, alpha: .5,  blur: 1.4, speed: .7 },  // 远景：小、慢、虚
+    { z: 1,   scale: 1,   alpha: .95, blur: 0,   speed: 1  },  // 中景
+    { z: 1.9, scale: 1.7, alpha: 1,   blur: .8,  speed: 1.5 }, // 近景：大、快、略虚
+  ];
+
+  function makePetal(initial) {
+    const layer = LAYERS[(Math.random() * 3) | 0];
+    return {
+      x: Math.random() * W,
+      y: initial ? Math.random() * H : -30 - Math.random() * 60,
+      vx: 0, vy: 0,
+      layer,
+      size: 7 + Math.random() * 9,
+      rot: Math.random() * Math.PI * 2,
+      rotV: (Math.random() - .5) * .06,
+      roll: Math.random() * Math.PI * 2,          // 翻滚相位 → 切换贴图产生 3D 感
+      rollV: .02 + Math.random() * .05,
+      sway: Math.random() * Math.PI * 2,          // 左右摆动相位
+      swayV: .015 + Math.random() * .03,
+      swayAmp: .5 + Math.random() * 1.1,
+      flip: Math.random() < .5 ? 1 : -1,
+    };
+  }
+
+  /* ================= 风：阵风系统 ================= */
+  const wind = { base: .55, gust: 0, gustTarget: 0, timer: 0, t: 0 };
+  function updateWind(dt) {
+    wind.t += dt;
+    wind.timer -= dt;
+    if (wind.timer <= 0) {                        // 随机下一阵风
+      wind.timer = 4 + Math.random() * 7;
+      wind.gustTarget = Math.random() < .3 ? 1.6 + Math.random() * 1.4   // 强阵风
+                                           : (Math.random() - .3) * .8;
+    }
+    wind.gust += (wind.gustTarget - wind.gust) * Math.min(1, dt * .8);
+    const strength = (wind.base + wind.gust);
+    windbarI.style.width = Math.min(100, Math.max(4, 18 + strength * 32)) + '%';
+    windval.textContent = Math.max(.2, strength * 3.4).toFixed(1) + ' m/s';
+    return strength;
+  }
+
+  /* ================= 鼠标气流 ================= */
+  const mouse = { x: -9999, y: -9999, px: -9999, py: -9999 };
+  addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+  function mouseGust(p) {
+    const mdx = mouse.x - mouse.px, mdy = mouse.y - mouse.py;
+    const speed = Math.hypot(mdx, mdy);
+    mouse.px = mouse.x; mouse.py = mouse.y;
+    if (speed < 2) return;
+    const R = 170;
+    const dx = p.x - mouse.x, dy = p.y - mouse.y;
+    const d = Math.hypot(dx, dy);
+    if (d > R || d < 1) return;
+    const force = (1 - d / R) * Math.min(2.4, speed * .06);
+    p.vx += (mdx * .06 + dx / d * force * .4) * p.layer.z;
+    p.vy += (mdy * .04 - force * .5) * p.layer.z;   // 略被“掀起”
+  }
+
+  /* ================= 花瓣堆积地面（低分辨率缓冲） ================= */
+  let ground, gctx, GW, GH, GSC = 6;
+  function rebuildGround() {
+    GW = Math.ceil(W / GSC); GH = Math.ceil(H * .22 / GSC);
+    ground = document.createElement('canvas');
+    ground.width = GW; ground.height = GH;
+    gctx = ground.getContext('2d');
+    gctx.fillStyle = 'rgba(247,190,205,.55)';       // 初始薄薄一层
+    for (let i = 0; i < GW * 2; i++)
+      gctx.fillRect(Math.random() * GW, GH - 1 - Math.random() * 3, 1, 1);
+  }
+
+  /* ================= 主循环 ================= */
+  let lastT = performance.now();
+  function loop(now) {
+    requestAnimationFrame(loop);
+    const dt = Math.min(.05, (now - lastT) / 1000);
+    lastT = now;
+
+    // 背景 + 枝
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(bgCanvas, 0, 0);
+    ctx.drawImage(branchCanvas, 0, 0);
+
+    const w = updateWind(dt);
+
+    // 1) 物理更新
+    for (const p of petals) {
+      p.sway += p.swayV * 60 * dt;
+      p.roll += p.rollV * 60 * dt * (1 + Math.abs(w) * .4);
+      p.rot  += p.rotV * 60 * dt * p.flip;
+
+      // 重力 + 浮力 + 摆动推进
+      const sway = Math.sin(p.sway) * p.swayAmp;
+      p.vx += (sway * 14 + w * 46) * p.layer.speed * dt;
+      p.vy += (46 + Math.sin(p.roll * 2) * 16) * p.layer.speed * dt;  // 翻滚时下落忽快忽慢
+
+      // 空气阻力
+      p.vx *= Math.pow(.92, dt * 60);
+      p.vy *= Math.pow(.96, dt * 60);
+      p.vy = Math.min(p.vy, 150 * p.layer.speed);
+
+      if (state === 'scene') { mouseGust(p); }
+
+      p.x += p.vx * dt * 60 * .016 * 60 * .0167 + p.vx * dt;   // 平滑位移
+      p.y += p.vy * dt;
+
+      // 出界回收
+      if (p.x > W + 40) p.x = -30;
+      if (p.x < -50) p.x = W + 30;
+      if (p.y > H - H * .06 && p.layer.z < 1.5 && p.vy > 0 && Math.random() < .5) {
+        // 落入地面：印到堆积缓冲，花瓣重生
+        stampGround(p);
+        Object.assign(p, makePetal(false));
+        continue;
+      }
+      if (p.y > H + 50) {
+        if (p.layer.z >= 1.5) stampGround(p);
+        Object.assign(p, makePetal(false));
+      }
+    }
+
+    // 2) 分层绘制：远景 → 中景 → 近景，层内按 scale 保证遮挡自然
+    for (const layer of LAYERS) {
+      ctx.save();
+      if (layer.blur > 0) ctx.filter = `blur(${layer.blur}px)`;
+      for (const p of petals) {
+        if (p.layer !== layer) continue;
+        drawPetal(p);
+      }
+      ctx.restore();
+    }
+
+    // 3) 地面堆积（放大回贴，柔化）
+    ctx.save();
+    ctx.globalAlpha = .9;
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(ground, 0, H - H * .22, GW * GSC, GH * GSC);
+    ctx.restore();
+  }
+
+  function drawPetal(p) {
+    // 翻滚相位 → 选用三种透视贴图之一，正弦映射产生连续翻转感
+    const phase = (Math.sin(p.roll) + 1) / 2;                 // 0~1
+    const idx = phase < .33 ? 2 : phase < .66 ? 1 : 0;
+    const sprite = petalSprites[idx];
+    const s = p.size * p.layer.scale;
+    ctx.save();
+    ctx.globalAlpha = p.layer.alpha * (.8 + .2 * Math.sin(p.roll));
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    if (p.flip < 0) ctx.scale(-1, 1);
+    ctx.drawImage(sprite, -s / 2, -s / 2, s, s * (0.4 + phase * .6 + .3));
+    ctx.restore();
+  }
+
+  function stampGround(p) {
+    const gx = (p.x / GSC) | 0;
+    const gy = GH - 1 - ((Math.random() * 4) | 0);
+    if (gx >= 0 && gx < GW) {
+      gctx.fillStyle = `rgba(${250 - (Math.random()*14|0)},${195 - (Math.random()*20|0)},${212 - (Math.random()*14|0)},${.5 + Math.random() * .4})`;
+      const r = 1 + (p.layer.z > 1.5 ? 1 : 0);
+      gctx.beginPath();
+      gctx.ellipse(gx, gy, r + .6, r * .55, Math.random() * 3, 0, Math.PI * 2);
+      gctx.fill();
+    }
+    // 缓冲太满时轻微“沉实”：整体降透明
+    if (Math.random() < .008) {
+      gctx.globalCompositeOperation = 'destination-out';
+      gctx.fillStyle = 'rgba(0,0,0,.06)';
+      gctx.fillRect(0, 0, GW, GH);
+      gctx.globalCompositeOperation = 'source-over';
+    }
+  }
+
+  /* ================= 交互：点击 = 花吹雪 ================= */
+  let state = 'scene';
+  function burst(cx, cy) {
+    for (let i = 0; i < 26; i++) {
+      const p = makePetal(true);
+      p.x = cx + (Math.random() - .5) * 70;
+      p.y = cy + (Math.random() - .5) * 70;
+      p.vx = (Math.random() - .5) * 260;
+      p.vy = -60 - Math.random() * 160;      // 向上炸开再飘落
+      p.rollV *= 2.5;
+      petals.push(p);
+    }
+    // 多余的花瓣慢慢移除，恢复稳定数量
+    setTimeout(() => {
+      while (petals.length > PETAL_COUNT + 40) petals.splice((Math.random() * petals.length) | 0, 1);
+    }, 4000);
+    // 顺带触发一阵风
+    wind.gustTarget = Math.max(wind.gustTarget, 1.8);
+    wind.timer = 3;
+  }
+  addEventListener('click', e => burst(e.clientX, e.clientY));
+  addEventListener('touchstart', e => {
+    const t = e.touches[0];
+    burst(t.clientX, t.clientY);
+  }, { passive: true });
+
+  /* ================= 启动 ================= */
+  resize();
+  buildBranch();
+  buildSprites();
+  addEventListener('resize', () => { clearTimeout(resize._t); resize._t = setTimeout(() => { resize(); buildBranch(); }, 200); });
+  for (let i = 0; i < PETAL_COUNT; i++) petals.push(makePetal(true));
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
