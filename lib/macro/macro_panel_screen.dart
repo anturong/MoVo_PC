@@ -1534,8 +1534,10 @@ class _SettingsSheet extends StatefulWidget {
   State<_SettingsSheet> createState() => _SettingsSheetState();
 }
 
-class _SettingsSheetState extends State<_SettingsSheet> {
+class _SettingsSheetState extends State<_SettingsSheet>
+    with SingleTickerProviderStateMixin {
   static const int _shadesPerGroup = 3;
+  late final TabController _tabCtrl = TabController(length: 3, vsync: this);
   late final PageController _groupCtrl;
   late List<PanelSkin> _customs;
   late String _skinId = widget.currentSkinId;
@@ -1573,6 +1575,7 @@ class _SettingsSheetState extends State<_SettingsSheet> {
 
   @override
   void dispose() {
+    _tabCtrl.dispose();
     _groupCtrl.dispose();
     super.dispose();
   }
@@ -1636,19 +1639,10 @@ class _SettingsSheetState extends State<_SettingsSheet> {
     );
   }
 
-  Widget _sectionTitle(String title) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-    child: Text(title, style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600)),
-  );
-
-  Widget _divider() => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 12),
-    child: Divider(height: 1, color: Colors.white12, indent: 16, endIndent: 16),
-  );
-
   @override
   Widget build(BuildContext context) {
-    // 左侧抽屉：垂直全高（安全区内），宽 55% 屏，右侧圆角；内容上下滚动。
+    // 左侧抽屉（2107 形态）+ 顶部三分页 Tab（2026-11-18 用户定稿：太长→分页）。
+    // 每页只显示自己的功能段，页面内部各自滚动；8px 栅格、44/96 两种可点高度。
     final double w = MediaQuery.of(context).size.width * 0.55;
     return Container(
       width: w,
@@ -1658,238 +1652,277 @@ class _SettingsSheetState extends State<_SettingsSheet> {
         color: Color(0xFF151D26),
         borderRadius: BorderRadius.horizontal(right: Radius.circular(18)),
       ),
-      child: SingleChildScrollView(
-      padding: const EdgeInsets.only(bottom: 20),
       child: Column(
-        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(top: 12),
-            child: Center(
-              child: Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          // ① 切换面板（内嵌 _PanelSheet，点卡即切并关闭整个弹层）。
-          if (widget.entries.isNotEmpty) ...<Widget>[
-            _PanelSheet(
-              entries: widget.entries,
-              currentId: widget.currentPanelId,
-              library: widget.library,
-            ),
-            _divider(),
-          ],
-          // ② 面板皮肤：组轮播。
-          _sectionTitle('面板皮肤'),
-          Row(
-            children: <Widget>[
-              IconButton(
-                onPressed: () => _goGroup(-1),
-                icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 30),
-                tooltip: '上一组',
-              ),
-              Expanded(
-                child: SizedBox(
-                  height: 104,
-                  child: PageView.builder(
-                    controller: _groupCtrl,
-                    itemCount: _groupCount,
-                    onPageChanged: (int i) => setState(() => _group = i),
-                    itemBuilder: (BuildContext _, int g) => Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: _groupPage(g),
+          // 拖拽条 + 关闭钮（行高 44）。
+          SizedBox(
+            height: 44,
+            child: Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(2),
                     ),
                   ),
                 ),
-              ),
-              IconButton(
-                onPressed: () => _goGroup(1),
-                icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 30),
-                tooltip: '下一组',
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              for (int g = 0; g < _groupCount; g++) ...<Widget>[
-                if (g > 0) const SizedBox(width: 6),
-                Container(
-                  width: _group == g ? 16 : 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: _group == g ? const Color(0xFF4ECCA3) : Colors.white24,
-                    borderRadius: BorderRadius.circular(3),
+                Positioned(
+                  right: 4,
+                  top: 0,
+                  bottom: 0,
+                  child: IconButton(
+                    icon: const Icon(Icons.close, size: 20, color: Colors.white70),
+                    tooltip: '关闭',
+                    onPressed: () => Navigator.of(context).pop(),
                   ),
                 ),
               ],
+            ),
+          ),
+          // 三分页 Tab（高 48）。
+          TabBar(
+            controller: _tabCtrl,
+            indicatorColor: const Color(0xFF4ECCA3),
+            indicatorSize: TabBarIndicatorSize.label,
+            labelColor: const Color(0xFF4ECCA3),
+            unselectedLabelColor: const Color(0xFF8FA0B3),
+            labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+            tabs: const <Widget>[
+              Tab(height: 48, text: '面板', iconMargin: EdgeInsets.only(bottom: 2)),
+              Tab(height: 48, text: '皮肤', iconMargin: EdgeInsets.only(bottom: 2)),
+              Tab(height: 48, text: '显示', iconMargin: EdgeInsets.only(bottom: 2)),
             ],
           ),
-          const SizedBox(height: 12),
-          // 自定义皮肤：列表 + 入口。
-          if (_customs.isNotEmpty)
-            SizedBox(
-              height: 96,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                itemCount: _customs.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
-                itemBuilder: (BuildContext _, int i) {
-                  final PanelSkin s = _customs[i];
-                  return SizedBox(
-                    width: 110,
-                    child: Stack(
-                      children: <Widget>[
-                        _SkinTile(
-                          skin: s,
-                          selected: s.id == _skinId,
-                          onTap: () => _pickSkin(s),
+          const Divider(height: 1, color: Colors.white12),
+          Expanded(
+            child: TabBarView(
+              controller: _tabCtrl,
+              children: <Widget>[
+                // ── 面板页：切换面板卡片 + 导入提示 ──
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                  children: <Widget>[
+                    _PanelSheet(
+                      entries: widget.entries,
+                      currentId: widget.currentPanelId,
+                      library: widget.library,
+                    ),
+                    if (widget.entries.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 24),
+                        child: Center(
+                          child: Text('还没有面板，去「管理」导入 zip',
+                              style: TextStyle(color: Colors.white38, fontSize: 13)),
                         ),
-                        Positioned(
-                          top: 2,
-                          right: 2,
-                          child: InkWell(
-                            onTap: () => _openEditor(s),
-                            child: Container(
-                              padding: const EdgeInsets.all(4),
-                              decoration: const BoxDecoration(
-                                color: Color(0xAA000000),
-                                shape: BoxShape.circle,
+                      ),
+                  ],
+                ),
+                // ── 皮肤页：组轮播 + 色块 + 自定义 ──
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        IconButton(
+                          onPressed: () => _goGroup(-1),
+                          icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 28),
+                          tooltip: '上一组',
+                        ),
+                        Expanded(
+                          child: SizedBox(
+                            height: 116,
+                            child: PageView.builder(
+                              controller: _groupCtrl,
+                              itemCount: _groupCount,
+                              onPageChanged: (int i) => setState(() => _group = i),
+                              itemBuilder: (BuildContext _, int g) => Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: _groupPage(g),
                               ),
-                              child: const Icon(Icons.edit, size: 12, color: Colors.white70),
                             ),
                           ),
                         ),
+                        IconButton(
+                          onPressed: () => _goGroup(1),
+                          icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 28),
+                          tooltip: '下一组',
+                        ),
                       ],
                     ),
-                  );
-                },
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-            child: OutlinedButton.icon(
-              onPressed: () => _openEditor(null),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF4ECCA3),
-                side: const BorderSide(color: Color(0x554ECCA3)),
-              ),
-              icon: const Icon(Icons.add_circle_outline, size: 20),
-              label: const Text('自定义皮肤'),
-            ),
-          ),
-          _divider(),
-          // ③ 显示效果：浮起 / 外框 / 图标圆角 / 视频壁纸。
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 0, 18, 0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Text(widget.perPage ? '显示效果 · 只作用于正在看的这一页' : '显示效果 · 作用于整个面板',
-                    style: const TextStyle(color: Colors.white54, fontSize: 12)),
-                const SizedBox(height: 6),
-                _sectionSub('按钮浮起'),
-                Wrap(
-                  spacing: 8,
-                  children: <Widget>[
-                    _displayChip(_float == FloatStyle.off, '关闭', () {
-                      setState(() => _float = FloatStyle.off);
-                      widget.onFloat(FloatStyle.off);
-                    }),
-                    _displayChip(_float == FloatStyle.glass, '玻璃透底', () {
-                      setState(() => _float = FloatStyle.glass);
-                      widget.onFloat(FloatStyle.glass);
-                    }),
-                    _displayChip(_float == FloatStyle.soft, '软拟态', () {
-                      setState(() => _float = FloatStyle.soft);
-                      widget.onFloat(FloatStyle.soft);
-                    }),
+                    const SizedBox(height: 8),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: <Widget>[
+                        for (int g = 0; g < _groupCount; g++) ...<Widget>[
+                          if (g > 0) const SizedBox(width: 6),
+                          Container(
+                            width: _group == g ? 16 : 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: _group == g ? const Color(0xFF4ECCA3) : Colors.white24,
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    if (_customs.isNotEmpty)
+                      SizedBox(
+                        height: 96,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          itemCount: _customs.length,
+                          separatorBuilder: (_, __) => const SizedBox(width: 10),
+                          itemBuilder: (BuildContext _, int i) {
+                            final PanelSkin s = _customs[i];
+                            return SizedBox(
+                              width: 110,
+                              child: Stack(
+                                children: <Widget>[
+                                  _SkinTile(
+                                    skin: s,
+                                    selected: s.id == _skinId,
+                                    onTap: () => _pickSkin(s),
+                                  ),
+                                  Positioned(
+                                    top: 2,
+                                    right: 2,
+                                    child: InkWell(
+                                      onTap: () => _openEditor(s),
+                                      child: Container(
+                                        padding: const EdgeInsets.all(4),
+                                        decoration: const BoxDecoration(
+                                          color: Color(0xAA000000),
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: const Icon(Icons.edit, size: 12, color: Colors.white70),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                      child: OutlinedButton.icon(
+                        onPressed: () => _openEditor(null),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF4ECCA3),
+                          side: const BorderSide(color: Color(0x554ECCA3)),
+                          minimumSize: const Size.fromHeight(44),
+                        ),
+                        icon: const Icon(Icons.add_circle_outline, size: 20),
+                        label: const Text('自定义皮肤'),
+                      ),
+                    ),
                   ],
                 ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  activeColor: const Color(0xFF4ECCA3),
-                  title: const Text('按钮外框', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                  subtitle: const Text('玻璃壳+淡彩内屏，默认关（图标自带边框）', style: TextStyle(color: Colors.white38, fontSize: 11)),
-                  value: _frame,
-                  onChanged: (bool v) {
-                    setState(() => _frame = v);
-                    widget.onGlassFrame(v);
-                  },
-                ),
-                _sectionSub('图标圆角', hint: '只影响无透明通道的方形图；有通道的图标不受影响'),
-                Wrap(
-                  spacing: 8,
+                // ── 显示页：浮起 / 外框 / 圆角 / 阴影 / 壁纸 ──
+                ListView(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                   children: <Widget>[
-                    _displayChip(_mask, '裁圆角', () {
-                      setState(() => _mask = true);
-                      widget.onMask(true);
-                    }),
-                    _displayChip(!_mask, '原图', () {
-                      setState(() => _mask = false);
-                      widget.onMask(false);
-                    }),
-                  ],
-                ),
-                // 图例：两种模式的样子对比（用户 2026-11-18「不上图例看不明白」）。
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(child: _maskLegendTile(rounded: true, selected: _mask)),
-                      const SizedBox(width: 8),
-                      Expanded(child: _maskLegendTile(rounded: false, selected: !_mask)),
+                    Text(widget.perPage ? '只作用于正在看的这一页' : '作用于整个面板',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    _sectionSub('按钮浮起'),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        _displayChip(_float == FloatStyle.off, '关闭', () {
+                          setState(() => _float = FloatStyle.off);
+                          widget.onFloat(FloatStyle.off);
+                        }),
+                        _displayChip(_float == FloatStyle.glass, '玻璃透底', () {
+                          setState(() => _float = FloatStyle.glass);
+                          widget.onFloat(FloatStyle.glass);
+                        }),
+                        _displayChip(_float == FloatStyle.soft, '软拟态', () {
+                          setState(() => _float = FloatStyle.soft);
+                          widget.onFloat(FloatStyle.soft);
+                        }),
+                      ],
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: const Color(0xFF4ECCA3),
+                      title: const Text('按钮外框', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      subtitle: const Text('玻璃壳+淡彩内屏，默认关（图标自带边框）', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                      value: _frame,
+                      onChanged: (bool v) {
+                        setState(() => _frame = v);
+                        widget.onGlassFrame(v);
+                      },
+                    ),
+                    _sectionSub('图标圆角', hint: '只影响无透明通道的方形图；有通道的图标不受影响'),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        _displayChip(_mask, '裁圆角', () {
+                          setState(() => _mask = true);
+                          widget.onMask(true);
+                        }),
+                        _displayChip(!_mask, '原图', () {
+                          setState(() => _mask = false);
+                          widget.onMask(false);
+                        }),
+                      ],
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(child: _maskLegendTile(rounded: true, selected: _mask)),
+                          const SizedBox(width: 8),
+                          Expanded(child: _maskLegendTile(rounded: false, selected: !_mask)),
+                        ],
+                      ),
+                    ),
+                    _sectionSub('阴影浮起', hint: '参照 PS 投影：角度固定 90°（正下方）、扩展 0'),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeColor: const Color(0xFF4ECCA3),
+                      title: const Text('阴影浮空', style: TextStyle(color: Colors.white70, fontSize: 13)),
+                      subtitle: const Text('开＝图标下方投影，看起来浮在底色上', style: TextStyle(color: Colors.white38, fontSize: 11)),
+                      value: _shadowOn,
+                      onChanged: (bool v) {
+                        setState(() => _shadowOn = v);
+                        _pushShadow();
+                      },
+                    ),
+                    if (_shadowOn) ...<Widget>[
+                      _sliderRow('距离', _shadowDist, 0, 10, 'px',
+                        (double v) { setState(() => _shadowDist = v); _pushShadow(); }),
+                      _sliderRow('大小', _shadowBlur, 0, 20, 'px',
+                        (double v) { setState(() => _shadowBlur = v); _pushShadow(); }),
+                      _sliderRow('浓度', _shadowOpacity, 0, 100, '%',
+                        (double v) { setState(() => _shadowOpacity = v); _pushShadow(); }),
                     ],
-                  ),
-                ),
-                _sectionSub('阴影浮起', hint: '参照 PS 投影：角度固定 90°（正下方）、扩展 0'),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  activeColor: const Color(0xFF4ECCA3),
-                  title: const Text('阴影浮空', style: TextStyle(color: Colors.white70, fontSize: 13)),
-                  subtitle: Text(
-                    '开＝图标下方投影，看起来浮在底色上',
-                    style: const TextStyle(color: Colors.white38, fontSize: 11),
-                  ),
-                  value: _shadowOn,
-                  onChanged: (bool v) {
-                    setState(() => _shadowOn = v);
-                    _pushShadow();
-                  },
-                ),
-                if (_shadowOn) ...<Widget>[
-                  _sliderRow('距离', _shadowDist, 0, 10, 'px',
-                    (double v) { setState(() => _shadowDist = v); _pushShadow(); }),
-                  _sliderRow('大小', _shadowBlur, 0, 20, 'px',
-                    (double v) { setState(() => _shadowBlur = v); _pushShadow(); }),
-                  _sliderRow('浓度', _shadowOpacity, 0, 100, '%',
-                    (double v) { setState(() => _shadowOpacity = v); _pushShadow(); }),
-                ],
-                _sectionSub('视频壁纸', hint: 'MP4/WebM 循环静音播放，铺在页面最下层（软拟态时关闭）'),
-                Wrap(
-                  spacing: 8,
-                  children: <Widget>[
-                    _displayChip(false, '＋ 选择视频', () => widget.onPickWallpaper()),
-                    if (widget.hasWallpaper)
-                      _displayChip(false, '清除壁纸', () => widget.onClearWallpaper()),
+                    _sectionSub('视频壁纸', hint: 'MP4/WebM 循环静音播放，铺在页面最下层（软拟态时关闭）'),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        _displayChip(false, '＋ 选择视频', () => widget.onPickWallpaper()),
+                        if (widget.hasWallpaper)
+                          _displayChip(false, '清除壁纸', () => widget.onClearWallpaper()),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
                   ],
                 ),
-                const SizedBox(height: 20),
               ],
             ),
           ),
         ],
-      ),
       ),
     );
   }
