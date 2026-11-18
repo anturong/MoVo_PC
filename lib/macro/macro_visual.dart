@@ -25,6 +25,17 @@ enum FloatStyle {
       shadow == true ? FloatStyle.glass : FloatStyle.off;
 
   String get wire => name;
+
+  String get label {
+    switch (this) {
+      case FloatStyle.off:
+        return '关闭';
+      case FloatStyle.glass:
+        return '玻璃透底';
+      case FloatStyle.soft:
+        return '软拟态';
+    }
+  }
 }
 
 /// 相对亮度（0..1），用于软拟态亮影自适应。

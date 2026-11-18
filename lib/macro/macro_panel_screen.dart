@@ -285,10 +285,12 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
         onSkin: (PanelSkin skin) {
           lib.setPageSkin(entry.id, perPage ? folderId : null, skin.id);
           setState(() => _entry = lib.currentEntry());
+          _toast('已换肤：${skin.name}');
         },
         onFloat: (FloatStyle st) {
           lib.setFloatStyle(entry.id, perPage ? folderId : null, st);
           setState(() => _entry = lib.currentEntry());
+          _toast('浮起：${st.label}');
         },
         onMask: (bool on) {
           setState(() => _iconMask[folderId ?? ''] = on);
@@ -304,6 +306,22 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
           lib.setShadow(entry.id, perPage ? folderId : null, on, dist, blur, opacity);
           setState(() => _entry = lib.currentEntry());
         },
+        onSwitchPanel: (LibraryEntry e) {
+          lib.setCurrent(e.id);
+          final MacroLoadedPanel? loaded = lib.load(e.id);
+          setState(() {
+            _entry = lib.currentEntry();
+            _loaded = loaded;
+            _stateIndex.clear();
+            _pageIndex = 0;
+          });
+          _resetPageView();
+          _toast('已切换：${e.displayTitle}');
+        },
+        onDeletePanel: (LibraryEntry e) {
+          _toast('已移除：${e.displayTitle}');
+        },
+        onImportZip: () => _importZipFlow(),
       ),
       ),
       transitionBuilder: (_, Animation<double> anim, __, Widget child) =>
@@ -373,6 +391,34 @@ class _MacroPanelScreenState extends State<MacroPanelScreen> {
     lib.setBgVideo(entry.id, perPage ? folderId : null, '');
     setState(() => _entry = lib.currentEntry());
     _toast('已清除壁纸');
+  }
+
+  /// 抽屉「导入 zip」：系统选择器挑 zip → 入库 → 重载当前。
+  Future<void> _importZipFlow() async {
+    final MacroLibrary? lib = _library;
+    if (lib == null || !mounted) return;
+    try {
+      final FilePickerResult? res = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: <String>['zip'],
+      );
+      if (res == null || res.files.isEmpty || !mounted) return;
+      final String path = res.files.single.path ?? '';
+      if (path.isEmpty) return;
+      final LibraryEntry entry = lib.importZip(path);
+      final MacroLoadedPanel? loaded = lib.load(entry.id);
+      if (!mounted) return;
+      setState(() {
+        _entry = lib.currentEntry();
+        _loaded = loaded;
+        _stateIndex.clear();
+        _pageIndex = 0;
+      });
+      _resetPageView();
+      _toast('已导入：${entry.displayTitle}');
+    } catch (e) {
+      _toast('导入失败：$e');
+    }
   }
 
   /// 换面板/重新导入后把 PageView 拉回第 0 页，别停在上一份包的页码上。
@@ -1445,11 +1491,15 @@ class _MacroKeyState extends State<_MacroKey> {
                   if (iconFile != null && iconFile.existsSync())
                     Positioned.fill(
                       child: Padding(
+                        // 软拟态：图标内缩，露出软板边缘（图标自带玻璃否则
+                        // 会整面盖住软板，两种形态分不清——用户 2026-11-18）。
                         padding: EdgeInsets.fromLTRB(
-                          iconPad,
-                          iconPad,
-                          iconPad,
-                          label.isEmpty ? iconPad : iconPad + labelSize,
+                          style == FloatStyle.soft ? iconPad * 2.4 : iconPad,
+                          style == FloatStyle.soft ? iconPad * 2.4 : iconPad,
+                          style == FloatStyle.soft ? iconPad * 2.4 : iconPad,
+                          label.isEmpty
+                              ? (style == FloatStyle.soft ? iconPad * 2.4 : iconPad)
+                              : iconPad + labelSize,
                         ),
                         child: _MacroIcon(
                           file: iconFile,
@@ -1508,11 +1558,19 @@ class _SettingsSheet extends StatefulWidget {
     required this.onClearWallpaper,
     required this.shadow,
     required this.onShadow,
+    required this.onSwitchPanel,
+    required this.onDeletePanel,
+    required this.onImportZip,
   });
 
   /// 当前阴影参数 [on, dist, blur, opacity%]（opacity 0..100）。
   final List<double> shadow;
   final void Function(bool on, int dist, int blur, int opacity) onShadow;
+
+  /// 面板页：选中即切换（不关闭抽屉）/ 删除某面板 / 发起导入。
+  final ValueChanged<LibraryEntry> onSwitchPanel;
+  final ValueChanged<LibraryEntry> onDeletePanel;
+  final VoidCallback onImportZip;
 
   final List<LibraryEntry> entries;
   final String currentPanelId;
@@ -1540,6 +1598,7 @@ class _SettingsSheetState extends State<_SettingsSheet>
   late final TabController _tabCtrl = TabController(length: 3, vsync: this);
   late final PageController _groupCtrl;
   late List<PanelSkin> _customs;
+  late String _panelId = widget.currentPanelId;
   late String _skinId = widget.currentSkinId;
   late FloatStyle _float = widget.floatStyle;
   late bool _mask = widget.iconMasked;
@@ -1548,6 +1607,10 @@ class _SettingsSheetState extends State<_SettingsSheet>
   late double _shadowDist = widget.shadow[1];
   late double _shadowBlur = widget.shadow[2];
   late double _shadowOpacity = widget.shadow[3];
+
+  /// 面板页卡片缩略：进抽屉时一次性读出各面板内容。
+  final Map<String, MacroLoadedPanel?> _loadedPanels =
+      <String, MacroLoadedPanel?>{};
 
   void _pushShadow() {
     widget.onShadow(
@@ -1564,6 +1627,9 @@ class _SettingsSheetState extends State<_SettingsSheet>
   void initState() {
     super.initState();
     _customs = widget.library.customSkins();
+    for (final LibraryEntry e in widget.entries) {
+      _loadedPanels[e.id] = widget.library.load(e.id);
+    }
     // 初始组：当前皮肤在哪组就停在哪组。
     int idx = kPanelSkins.indexWhere((PanelSkin s) => s.id == widget.currentSkinId);
     if (idx < 0) {
@@ -1703,23 +1769,51 @@ class _SettingsSheetState extends State<_SettingsSheet>
             child: TabBarView(
               controller: _tabCtrl,
               children: <Widget>[
-                // ── 面板页：切换面板卡片 + 导入提示 ──
+                // ── 面板页：卡片选中即切换（不关抽屉）+ 卡上删除 + 导入 ──
                 ListView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                   children: <Widget>[
-                    _PanelSheet(
-                      entries: widget.entries,
-                      currentId: widget.currentPanelId,
-                      library: widget.library,
-                    ),
+                    Text('切换面板 · 共 ${widget.entries.length} 个（皮肤随面板各自保留）',
+                        style: const TextStyle(color: Colors.white54, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    for (final LibraryEntry e in widget.entries) ...<Widget>[
+                      _PanelCard(
+                        entry: e,
+                        loaded: _loadedPanels[e.id],
+                        selected: e.id == _panelId,
+                        onTap: () {
+                          setState(() => _panelId = e.id);
+                          widget.onSwitchPanel(e);
+                        },
+                        onDelete: e.id == _panelId
+                            ? null
+                            : () {
+                                widget.library.remove(e.id);
+                                widget.onDeletePanel(e);
+                                setState(() {});
+                              },
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     if (widget.entries.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 24),
                         child: Center(
-                          child: Text('还没有面板，去「管理」导入 zip',
+                          child: Text('还没有面板，点下方「导入 zip」',
                               style: TextStyle(color: Colors.white38, fontSize: 13)),
                         ),
                       ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: widget.onImportZip,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF4ECCA3),
+                        side: const BorderSide(color: Color(0x554ECCA3)),
+                        minimumSize: const Size.fromHeight(44),
+                      ),
+                      icon: const Icon(Icons.add_circle_outline, size: 20),
+                      label: const Text('导入 zip'),
+                    ),
                   ],
                 ),
                 // ── 皮肤页：组轮播 + 色块 + 自定义 ──
@@ -1735,10 +1829,13 @@ class _SettingsSheetState extends State<_SettingsSheet>
                         ),
                         Expanded(
                           child: SizedBox(
-                            height: 116,
+                            height: 84,
                             child: PageView.builder(
                               controller: _groupCtrl,
                               itemCount: _groupCount,
+                              // 有箭头翻页就禁掉横向滑动，避免和抽屉竖向滚动打架
+                              //（用户 2026-11-18「有这个翻页就别划动了」）。
+                              physics: const NeverScrollableScrollPhysics(),
                               onPageChanged: (int i) => setState(() => _group = i),
                               itemBuilder: (BuildContext _, int g) => Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1834,22 +1931,35 @@ class _SettingsSheetState extends State<_SettingsSheet>
                     Text(widget.perPage ? '只作用于正在看的这一页' : '作用于整个面板',
                         style: const TextStyle(color: Colors.white54, fontSize: 12)),
                     const SizedBox(height: 8),
+                    // 实时效果预览：按当前浮起/阴影/圆角参数渲染示例键。
+                    _KeyPreview(
+                      float: _float,
+                      frame: _frame,
+                      mask: _mask,
+                      shadowOn: _shadowOn,
+                      shadowDist: _shadowDist,
+                      shadowBlur: _shadowBlur,
+                      shadowOpacity: _shadowOpacity / 100,
+                      skin: skinByIdWithCustom(widget.currentSkinId, widget.library.customSkins()),
+                    ),
+                    const SizedBox(height: 4),
                     _sectionSub('按钮浮起'),
-                    Wrap(
-                      spacing: 8,
+                    Row(
                       children: <Widget>[
-                        _displayChip(_float == FloatStyle.off, '关闭', () {
+                        Expanded(child: _optionTile(_float == FloatStyle.off, '关闭', () {
                           setState(() => _float = FloatStyle.off);
                           widget.onFloat(FloatStyle.off);
-                        }),
-                        _displayChip(_float == FloatStyle.glass, '玻璃透底', () {
+                        })),
+                        const SizedBox(width: 8),
+                        Expanded(child: _optionTile(_float == FloatStyle.glass, '玻璃透底', () {
                           setState(() => _float = FloatStyle.glass);
                           widget.onFloat(FloatStyle.glass);
-                        }),
-                        _displayChip(_float == FloatStyle.soft, '软拟态', () {
+                        })),
+                        const SizedBox(width: 8),
+                        Expanded(child: _optionTile(_float == FloatStyle.soft, '软拟态', () {
                           setState(() => _float = FloatStyle.soft);
                           widget.onFloat(FloatStyle.soft);
-                        }),
+                        })),
                       ],
                     ),
                     SwitchListTile(
@@ -1864,17 +1974,17 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       },
                     ),
                     _sectionSub('图标圆角', hint: '只影响无透明通道的方形图；有通道的图标不受影响'),
-                    Wrap(
-                      spacing: 8,
+                    Row(
                       children: <Widget>[
-                        _displayChip(_mask, '裁圆角', () {
+                        Expanded(child: _optionTile(_mask, '裁圆角', () {
                           setState(() => _mask = true);
                           widget.onMask(true);
-                        }),
-                        _displayChip(!_mask, '原图', () {
+                        })),
+                        const SizedBox(width: 8),
+                        Expanded(child: _optionTile(!_mask, '原图', () {
                           setState(() => _mask = false);
                           widget.onMask(false);
-                        }),
+                        })),
                       ],
                     ),
                     Padding(
@@ -1908,12 +2018,13 @@ class _SettingsSheetState extends State<_SettingsSheet>
                         (double v) { setState(() => _shadowOpacity = v); _pushShadow(); }),
                     ],
                     _sectionSub('视频壁纸', hint: 'MP4/WebM 循环静音播放，铺在页面最下层（软拟态时关闭）'),
-                    Wrap(
-                      spacing: 8,
+                    Row(
                       children: <Widget>[
-                        _displayChip(false, '＋ 选择视频', () => widget.onPickWallpaper()),
-                        if (widget.hasWallpaper)
-                          _displayChip(false, '清除壁纸', () => widget.onClearWallpaper()),
+                        Expanded(child: _optionTile(false, '＋ 选择视频', () => widget.onPickWallpaper())),
+                        if (widget.hasWallpaper) ...<Widget>[
+                          const SizedBox(width: 8),
+                          Expanded(child: _optionTile(false, '清除壁纸', () => widget.onClearWallpaper())),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 16),
@@ -2036,18 +2147,190 @@ class _SettingsSheetState extends State<_SettingsSheet>
     );
   }
 
-  Widget _displayChip(bool selected, String label, VoidCallback onTap) => GestureDetector(
+  /// 显示页选项块：等宽满排、高 44、居中文字（8px 栅格节奏）。
+  Widget _optionTile(bool selected, String label, VoidCallback onTap) => GestureDetector(
     onTap: onTap,
     child: Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      height: 44,
+      alignment: Alignment.center,
       decoration: BoxDecoration(
         color: selected ? const Color(0xFF4ECCA3).withValues(alpha: 0.16) : const Color(0xFF1A232C),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: selected ? const Color(0xFF4ECCA3) : Colors.white12),
       ),
-      child: Text(label, style: TextStyle(color: selected ? const Color(0xFF4ECCA3) : Colors.white70, fontSize: 12)),
+      child: Text(label, style: TextStyle(color: selected ? const Color(0xFF4ECCA3) : Colors.white70, fontSize: 13)),
     ),
   );
+}
+
+/// 面板页面板卡：真实图标缩略 + zip 名底条；当前卡=绿描边+「✓当前」徽章，
+/// 非当前卡降透明 55% 并提供卡上删除 ×（用户 2026-11-18 汇总要求）。
+class _PanelCard extends StatelessWidget {
+  const _PanelCard({
+    required this.entry,
+    required this.loaded,
+    required this.selected,
+    required this.onTap,
+    this.onDelete,
+  });
+
+  final LibraryEntry entry;
+  final MacroLoadedPanel? loaded;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback? onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: selected ? 1.0 : 0.55,
+      child: Stack(
+        children: <Widget>[
+          _PanelTile(
+            entry: entry,
+            loaded: loaded,
+            selected: selected,
+            onTap: onTap,
+          ),
+          if (selected)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: entry.skinForPage(null).glowC.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: const Text(
+                  '✓ 当前',
+                  style: TextStyle(color: Color(0xFF0A0F14), fontSize: 10, fontWeight: FontWeight.w500),
+                ),
+              ),
+            ),
+          if (!selected && onDelete != null)
+            Positioned(
+              top: 6,
+              right: 6,
+              child: InkWell(
+                onTap: onDelete,
+                child: Container(
+                  padding: const EdgeInsets.all(4),
+                  decoration: const BoxDecoration(
+                    color: Color(0xAA000000),
+                    shape: BoxShape.circle,
+                  ),
+                  child: const Icon(Icons.close, size: 12, color: Colors.white70),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 显示页实时效果预览：按当前参数渲染一颗示例键
+/// （浮起形态 + 阴影剪影 + 外框/蒙板示意），改参数立即看到变化。
+class _KeyPreview extends StatelessWidget {
+  const _KeyPreview({
+    required this.float,
+    required this.frame,
+    required this.mask,
+    required this.shadowOn,
+    required this.shadowDist,
+    required this.shadowBlur,
+    required this.shadowOpacity,
+    required this.skin,
+  });
+
+  final FloatStyle float;
+  final bool frame;
+  final bool mask;
+  final bool shadowOn;
+  final double shadowDist;
+  final double shadowBlur;
+  final double shadowOpacity;
+  final PanelSkin skin;
+
+  @override
+  Widget build(BuildContext context) {
+    const double size = 88;
+    final Widget keyFace = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: float == FloatStyle.glass
+            ? Colors.white.withValues(alpha: 0.38)
+            : (float == FloatStyle.soft
+                ? Color(0xFF2A3644)
+                : Colors.transparent),
+        borderRadius: BorderRadius.circular(12),
+        border: float == FloatStyle.glass && frame
+            ? Border(
+                top: BorderSide(color: Colors.white.withValues(alpha: 0.9), width: 1.6),
+                left: BorderSide(color: Colors.white.withValues(alpha: 0.7), width: 1.4),
+                right: BorderSide(color: Colors.black.withValues(alpha: 0.18), width: 1.2),
+                bottom: BorderSide(color: Colors.black.withValues(alpha: 0.24), width: 1.6),
+              )
+            : Border.all(color: Colors.white24, width: 1),
+      ),
+      alignment: Alignment.center,
+      child: Container(
+        width: size * (float == FloatStyle.soft ? 0.40 : 0.52),
+        height: size * (float == FloatStyle.soft ? 0.40 : 0.52),
+        decoration: BoxDecoration(
+          color: const Color(0xFF9FB8AC),
+          borderRadius: mask
+              ? BorderRadius.circular(size * 0.52 * 0.21)
+              : BorderRadius.zero,
+        ),
+        alignment: Alignment.center,
+        child: const Text('A', style: TextStyle(color: Color(0xFF1a232c), fontSize: 22, fontWeight: FontWeight.w500)),
+      ),
+    );
+    return Container(
+      height: 132,
+      decoration: BoxDecoration(
+        color: skin.background,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white12),
+      ),
+      alignment: Alignment.center,
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          if (shadowOn && float != FloatStyle.soft)
+            Transform.translate(
+              offset: Offset(0, shadowDist),
+              child: Opacity(
+                opacity: shadowOpacity.clamp(0.0, 1.0),
+                child: ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: (shadowBlur / 2).clamp(0.0, 20.0),
+                    sigmaY: (shadowBlur / 2).clamp(0.0, 20.0),
+                  ),
+                  child: Container(
+                    width: size,
+                    height: size,
+                    decoration: BoxDecoration(
+                      color: Colors.black,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          keyFace,
+          const Positioned(
+            left: 12,
+            top: 10,
+            child: Text('效果预览', style: TextStyle(color: Colors.white38, fontSize: 11)),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// 单档色块：整块是底色预览，点按即选；选中时发光描边 + 角标勾。
@@ -2066,7 +2349,7 @@ class _ShadeBlock extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: () => Navigator.of(context).pop(skin),
         child: Container(
-          height: 72,
+          height: 48,
           decoration: BoxDecoration(
             border: Border.all(
               color: selected ? skin.glowC : Colors.white12,
