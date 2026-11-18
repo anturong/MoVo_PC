@@ -23,10 +23,12 @@ class MacroPanelManageScreen extends StatefulWidget {
 }
 
 class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
-  static const int _perPage = 4;
   static const Color _bg = Color(0xFF151D26);
   static const Color _accent = Color(0xFF4ECCA3);
 
+  /// 卡片轮播控制器：一次一张卡，左右箭头 / 划动切卡。
+  /// viewportFraction < 1 让左右邻卡露一角，提示可划动。
+  final PageController _pageController = PageController(viewportFraction: 0.62);
   List<LibraryEntry> _entries = <LibraryEntry>[];
   String? _currentId;
   int _page = 0;
@@ -38,17 +40,29 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
     _refresh();
   }
 
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
+  }
+
   void _refresh() {
     setState(() {
       _entries = widget.library.entries();
       _currentId = widget.library.currentId();
-      final int maxPage = ((_entries.length - 1) / _perPage).floor();
-      if (maxPage < 0) {
-        _page = 0;
-      } else if (_page > maxPage) {
-        _page = maxPage;
-      }
+      final int maxIdx = _entries.isEmpty ? 0 : _entries.length - 1;
+      if (_page > maxIdx) _page = maxIdx;
     });
+  }
+
+  /// 翻到某张卡：箭头 / 划动都走这里，保证 [_page] 与视图同步。
+  void _goTo(int i) {
+    if (i < 0 || i >= _entries.length) return;
+    _pageController.animateToPage(
+      i,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+    );
   }
 
   /// 换页导航方式：常驻侧栏 / 划动翻页 / 两者都开。存 index.json 的 `pageNav`。
@@ -70,9 +84,11 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
       if (path != null) {
         final LibraryEntry e = widget.library.importZip(path);
         widget.library.setCurrent(e.id);
-        // 导入后跳到最后一页，直接看到新面板。
-        _page = ((widget.library.entries().length - 1) / _perPage).floor();
         _refresh();
+        // 导入后翻到最后一张卡，直接看到新面板。
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _goTo(_entries.isEmpty ? 0 : _entries.length - 1);
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -115,6 +131,12 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
     if (ok != true) return;
     widget.library.remove(e.id);
     _refresh();
+    // 删卡后列表变短：把轮播视图同步到 clamp 后的页码，避免停在空白/越界位置。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _pageController.hasClients) {
+        _pageController.jumpToPage(_page.clamp(0, _entries.isEmpty ? 0 : _entries.length - 1));
+      }
+    });
   }
 
   void _setCurrent(LibraryEntry e) {
@@ -127,16 +149,6 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final int maxPage = ((_entries.length - 1) / _perPage).floor();
-    final int start = _page * _perPage;
-    final List<LibraryEntry> pageEntries =
-        _entries.isEmpty
-            ? <LibraryEntry>[]
-            : _entries.sublist(
-              start,
-              (start + _perPage).clamp(0, _entries.length),
-            );
-
     return Scaffold(
       backgroundColor: _bg,
       appBar: AppBar(
@@ -150,18 +162,7 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
           '面板管理',
           style: TextStyle(color: Colors.white, fontSize: 16),
         ),
-        actions: <Widget>[
-          if (maxPage > 0)
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.only(right: 16),
-                child: Text(
-                  '${_page + 1} / ${maxPage + 1}',
-                  style: const TextStyle(color: _accent, fontSize: 13),
-                ),
-              ),
-            ),
-        ],
+        // 2026-11-18 用户要求取消右上角「x / y」页码：改成划动 / 箭头切卡。
       ),
       body: SafeArea(
         child: Column(
@@ -214,7 +215,10 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
                 ],
               ),
             ),
-            Expanded(
+            // 2026-11-18 用户要求：卡片改成「翻页 / 划动切卡」，一次一张，
+            // 取消右上角页码；卡片区压成一栏，省下的空间留给阴影等设置项。
+            SizedBox(
+              height: 200,
               child:
                   _entries.isEmpty
                       ? const Center(
@@ -223,63 +227,101 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
                           style: TextStyle(color: Colors.white54, fontSize: 14),
                         ),
                       )
-                      : GridView.count(
-                        // 2026-11-18 用户要求「用小卡片，能看清样式就可以」：
-                        // 2 列大卡占空间太多，改 3 列紧凑小卡，一屏能看更多面板。
-                        crossAxisCount: 3,
-                        padding: const EdgeInsets.all(10),
-                        mainAxisSpacing: 10,
-                        crossAxisSpacing: 10,
-                        childAspectRatio: 2.7,
+                      : Stack(
+                        alignment: Alignment.center,
                         children: <Widget>[
-                          for (final LibraryEntry e in pageEntries)
-                            _PanelCard(
-                              entry: e,
-                              library: widget.library,
-                              isCurrent: e.id == _currentId,
-                              onTap: () => _setCurrent(e),
-                              onRemove: () => _remove(e),
+                          PageView.builder(
+                            controller: _pageController,
+                            itemCount: _entries.length,
+                            onPageChanged: (int i) => setState(() => _page = i),
+                            itemBuilder: (BuildContext ctx, int i) {
+                              final LibraryEntry e = _entries[i];
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 26,
+                                  vertical: 6,
+                                ),
+                                child: _PanelCard(
+                                  entry: e,
+                                  library: widget.library,
+                                  isCurrent: e.id == _currentId,
+                                  onTap: () => _setCurrent(e),
+                                  onRemove: () => _remove(e),
+                                ),
+                              );
+                            },
+                          ),
+                          Positioned(
+                            left: 2,
+                            child: _CarouselArrow(
+                              icon: Icons.chevron_left,
+                              enabled: _page > 0,
+                              onTap: () => _goTo(_page - 1),
                             ),
+                          ),
+                          Positioned(
+                            right: 2,
+                            child: _CarouselArrow(
+                              icon: Icons.chevron_right,
+                              enabled: _page < _entries.length - 1,
+                              onTap: () => _goTo(_page + 1),
+                            ),
+                          ),
                         ],
                       ),
             ),
+            // 卡片下方留白：给后续「阴影 / 浮起」等显示设置项腾位置。
+            const Spacer(),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 6, 14, 14),
-              child: Row(
-                children: <Widget>[
-                  IconButton(
-                    icon: const Icon(Icons.chevron_left, color: Colors.white70),
-                    onPressed: _page > 0 ? () => setState(() => _page--) : null,
-                  ),
-                  Expanded(
-                    child:
-                        _busy
-                            ? const Center(
-                              child: CircularProgressIndicator(color: _accent),
-                            )
-                            : OutlinedButton.icon(
-                              onPressed: _import,
-                              icon: const Icon(Icons.file_open),
-                              label: const Text('导入 zip'),
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: _accent,
-                                side: const BorderSide(color: _accent),
-                              ),
-                            ),
-                  ),
-                  IconButton(
-                    icon: const Icon(
-                      Icons.chevron_right,
-                      color: Colors.white70,
-                    ),
-                    onPressed:
-                        _page < maxPage ? () => setState(() => _page++) : null,
-                  ),
-                ],
-              ),
+              child:
+                  _busy
+                      ? const Center(
+                        child: CircularProgressIndicator(color: _accent),
+                      )
+                      : OutlinedButton.icon(
+                        onPressed: _import,
+                        icon: const Icon(Icons.file_open),
+                        label: const Text('导入 zip'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: _accent,
+                          side: const BorderSide(color: _accent),
+                        ),
+                      ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// 轮播卡左右两侧的翻页箭头：到头置灰不可点。
+class _CarouselArrow extends StatelessWidget {
+  const _CarouselArrow({
+    required this.icon,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 30,
+      height: 30,
+      decoration: const BoxDecoration(
+        color: Color(0xAA222C35),
+        shape: BoxShape.circle,
+      ),
+      child: IconButton(
+        icon: Icon(icon, color: enabled ? Colors.white70 : Colors.white24),
+        iconSize: 20,
+        padding: EdgeInsets.zero,
+        onPressed: enabled ? onTap : null,
       ),
     );
   }
