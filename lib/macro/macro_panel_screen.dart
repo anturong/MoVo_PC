@@ -1808,7 +1808,6 @@ class _SettingsSheet extends StatefulWidget {
 
 class _SettingsSheetState extends State<_SettingsSheet>
     with SingleTickerProviderStateMixin {
-  static const int _shadesPerGroup = 3;
   late final TabController _tabCtrl = TabController(length: 3, vsync: this);
   late final PageController _groupCtrl;
   late List<PanelSkin> _customs;
@@ -1912,14 +1911,14 @@ class _SettingsSheetState extends State<_SettingsSheet>
       _shadowAngle % 360,
     );
   }
-  int _group = 0;
+  int _page = 0;
 
-  /// 预设分组数（每组 3 档浅/中/深）。
-  int get _presetGroupCount => kPanelSkins.length ~/ _shadesPerGroup;
-
-  /// 轮播组数 = 预设组 + 1 组「我的皮肤」（2026-11-19 用户：自定义皮肤
-  /// 直接并入上面的色卡组，不再单独一行）。
-  int get _groupCount => _presetGroupCount + 1;
+  /// 平铺卡片流（2026-11-19 用户定稿：「全部平铺连续翻」「保存后加进尾部」）：
+  /// 18 个预设色块在前、自定义皮肤卡跟在尾部、最后固定一张「＋新建」，
+  /// 每页 3 张连续翻页，没有分组标题；保存的新皮肤追加到尾部并自动跳过去。
+  static const int _cardsPerPage = 3;
+  int get _cardCount => kPanelSkins.length + _customs.length + 1;
+  int get _pageCount => (_cardCount + _cardsPerPage - 1) ~/ _cardsPerPage;
 
   /// 抽屉当前皮肤（含自定义）：抽屉自身的底色/卡底色/强调色都从它派生。
   PanelSkin get _skin =>
@@ -1939,22 +1938,16 @@ class _SettingsSheetState extends State<_SettingsSheet>
     for (final LibraryEntry e in widget.entries) {
       _loadedPanels[e.id] = widget.library.load(e.id);
     }
-    // 初始组：当前皮肤在哪组就停在哪组。
+    // 初始页：当前皮肤卡平铺序列的第几页就停在哪页。
     int idx = kPanelSkins.indexWhere((PanelSkin s) => s.id == widget.currentSkinId);
     if (idx < 0) {
-      // 当前是自定义皮肤：直接停在「我的皮肤」组。
-      final bool isCustom = widget.library
-          .customSkins()
-          .any((PanelSkin s) => s.id == widget.currentSkinId);
-      if (isCustom) {
-        _group = _presetGroupCount;
-        _groupCtrl = PageController(initialPage: _group, viewportFraction: 0.92);
-        return;
-      }
-      idx = kPanelSkins.indexWhere((PanelSkin s) => s.id == 'default');
+      final int ci = _customs.indexWhere((PanelSkin s) => s.id == widget.currentSkinId);
+      idx = ci < 0
+          ? kPanelSkins.indexWhere((PanelSkin s) => s.id == 'default')
+          : kPanelSkins.length + ci;
     }
-    _group = (idx < 0 ? 0 : idx ~/ _shadesPerGroup).clamp(0, _groupCount - 1);
-    _groupCtrl = PageController(initialPage: _group, viewportFraction: 0.92);
+    _page = (idx < 0 ? 0 : idx ~/ _cardsPerPage).clamp(0, _pageCount - 1);
+    _groupCtrl = PageController(initialPage: _page, viewportFraction: 0.92);
   }
 
   @override
@@ -1964,10 +1957,21 @@ class _SettingsSheetState extends State<_SettingsSheet>
     super.dispose();
   }
 
-  void _goGroup(int delta) {
-    final int next = (_group + delta) % _groupCount;
+  void _goPage(int delta) {
+    final int next = (_page + delta) % _pageCount;
     _groupCtrl.animateToPage(
       next,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
+  }
+
+  /// 保存后跳到尾部页：新皮肤卡追加在平铺序列末尾，用户要立刻看到它。
+  void _jumpToTail() {
+    final int last = _pageCount - 1;
+    if (last < 0) return;
+    _groupCtrl.animateToPage(
+      last,
       duration: const Duration(milliseconds: 260),
       curve: Curves.easeOut,
     );
@@ -1995,121 +1999,80 @@ class _SettingsSheetState extends State<_SettingsSheet>
     widget.onSkin(skin);
   }
 
-  /// 一组 = 一页：组名 + 浅/中/深三档色块（点块即换肤）。
-  Widget _groupPage(int group) {
-    // 最后一组 = 我的皮肤（含「＋新建」入口），与预设色块同排展示。
-    if (group >= _presetGroupCount) return _customGroupPage();
-    final int base = group * _shadesPerGroup;
-    final String groupName = kPanelSkins[base + 1].name.split(' · ').first;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 6),
-          child: Text(
-            groupName,
-            style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-        ),
-        Row(
-          children: <Widget>[
-            for (int i = 0; i < _shadesPerGroup; i++) ...<Widget>[
-              if (i > 0) const SizedBox(width: 8),
-              Expanded(
-                child: _ShadeBlock(
-                  skin: kPanelSkins[base + i],
-                  selected: kPanelSkins[base + i].id == _skinId,
-                ),
-              ),
-            ],
-          ],
-        ),
-      ],
-    );
-  }
-
-  /// 「我的皮肤」组页：自定义皮肤卡与预设色块同规格（Expanded 等宽），
-  /// 卡右上 ✏️ 就地展开编辑器；末尾固定一张「＋新建」卡（2026-11-19 用户：
-  /// 自定义皮肤并入色卡组，底部独立的「自定义皮肤」按钮删掉）。
-  Widget _customGroupPage() {
-    final List<Widget> tiles = <Widget>[];
-    for (int i = 0; i < _customs.length; i++) {
-      final PanelSkin s = _customs[i];
-      tiles.add(
-        Expanded(
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              _SkinTile(
-                skin: s,
-                selected: s.id == _skinId,
-                onTap: () => _pickSkin(s),
-                compact: true,
-              ),
-              Positioned(
-                top: 2,
-                right: 2,
-                child: InkWell(
-                  onTap: () => _expandEditor(s),
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(
-                      color: Color(0xAA000000),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(Icons.edit, size: 12, color: Colors.white70),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
+  /// 平铺卡片流第 [index] 张卡：预设色块 / 自定义皮肤卡（✏️ 就地编辑）/「＋新建」。
+  Widget _flatCard(int index) {
+    if (index < kPanelSkins.length) {
+      final PanelSkin s = kPanelSkins[index];
+      return _ShadeBlock(skin: s, selected: s.id == _skinId);
     }
-    tiles.add(
-      Expanded(
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            onTap: () => _expandEditor(null),
-            borderRadius: BorderRadius.circular(12),
-            child: Container(
-              decoration: BoxDecoration(
-                border: Border.all(color: Colors.white24),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: const Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: <Widget>[
-                  Icon(Icons.add_circle_outline, size: 20, color: Colors.white54),
-                  SizedBox(height: 4),
-                  Text('新建', style: TextStyle(color: Colors.white54, fontSize: 12)),
-                ],
+    final int ci = index - kPanelSkins.length;
+    if (ci < _customs.length) {
+      final PanelSkin s = _customs[ci];
+      return Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          _SkinTile(
+            skin: s,
+            selected: s.id == _skinId,
+            onTap: () => _pickSkin(s),
+            compact: true,
+          ),
+          Positioned(
+            top: 2,
+            right: 2,
+            child: InkWell(
+              onTap: () => _expandEditor(s),
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: const BoxDecoration(
+                  color: Color(0xAA000000),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(Icons.edit, size: 12, color: Colors.white70),
               ),
             ),
+          ),
+        ],
+      );
+    }
+    if (index >= _cardCount) return const SizedBox.shrink();
+    // 尾部固定的「＋新建」卡。
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _expandEditor(null),
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border.all(color: Colors.white24),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(Icons.add_circle_outline, size: 20, color: Colors.white54),
+              SizedBox(height: 4),
+              Text('新建', style: TextStyle(color: Colors.white54, fontSize: 12)),
+            ],
           ),
         ),
       ),
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        const Padding(
-          padding: EdgeInsets.only(left: 4, bottom: 6),
-          child: Text(
-            '我的皮肤',
-            style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-          ),
-        ),
-        Row(
-          children: <Widget>[
-            for (int i = 0; i < tiles.length; i++) ...<Widget>[
-              if (i > 0) const SizedBox(width: 8),
-              tiles[i],
-            ],
+  }
+
+  /// 平铺一页：3 张同级卡片撑满页高。
+  Widget _flatPage(int page) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          for (int i = 0; i < _cardsPerPage; i++) ...<Widget>[
+            if (i > 0) const SizedBox(width: 8),
+            Expanded(child: _flatCard(page * _cardsPerPage + i)),
           ],
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -2225,38 +2188,35 @@ class _SettingsSheetState extends State<_SettingsSheet>
                     ),
                   ],
                 ),
-                // ── 皮肤页：组轮播 + 色块 + 自定义 ──
+                // ── 皮肤页：平铺卡片流（预设+自定义同级连续翻）+ 内联编辑器 ──
                 ListView(
                   padding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
                   children: <Widget>[
                     Row(
                       children: <Widget>[
                         IconButton(
-                          onPressed: () => _goGroup(-1),
+                          onPressed: () => _goPage(-1),
                           icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 28),
-                          tooltip: '上一组',
+                          tooltip: '上一页',
                         ),
                         Expanded(
                           child: SizedBox(
                             height: 84,
                             child: PageView.builder(
                               controller: _groupCtrl,
-                              itemCount: _groupCount,
+                              itemCount: _pageCount,
                               // 有箭头翻页就禁掉横向滑动，避免和抽屉竖向滚动打架
                               //（用户 2026-11-18「有这个翻页就别划动了」）。
                               physics: const NeverScrollableScrollPhysics(),
-                              onPageChanged: (int i) => setState(() => _group = i),
-                              itemBuilder: (BuildContext _, int g) => Padding(
-                                padding: const EdgeInsets.symmetric(horizontal: 4),
-                                child: _groupPage(g),
-                              ),
+                              onPageChanged: (int i) => setState(() => _page = i),
+                              itemBuilder: (BuildContext _, int g) => _flatPage(g),
                             ),
                           ),
                         ),
                         IconButton(
-                          onPressed: () => _goGroup(1),
+                          onPressed: () => _goPage(1),
                           icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 28),
-                          tooltip: '下一组',
+                          tooltip: '下一页',
                         ),
                       ],
                     ),
@@ -2264,13 +2224,13 @@ class _SettingsSheetState extends State<_SettingsSheet>
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
-                        for (int g = 0; g < _groupCount; g++) ...<Widget>[
+                        for (int g = 0; g < _pageCount; g++) ...<Widget>[
                           if (g > 0) const SizedBox(width: 6),
                           Container(
-                            width: _group == g ? 16 : 6,
+                            width: _page == g ? 16 : 6,
                             height: 6,
                             decoration: BoxDecoration(
-                              color: _group == g ? const Color(0xFF4ECCA3) : Colors.white24,
+                              color: _page == g ? const Color(0xFF4ECCA3) : Colors.white24,
                               borderRadius: BorderRadius.circular(3),
                             ),
                           ),
@@ -2291,8 +2251,33 @@ class _SettingsSheetState extends State<_SettingsSheet>
                               _customs = widget.library.customSkins();
                               if (skin != null) _skinId = skin.id;
                             });
-                            // 保存后立即应用（父级负责按页持久化并刷新面板）。
-                            if (skin != null) widget.onSkin(skin);
+                            // 保存后立即应用（父级负责按页持久化并刷新面板），
+                            // 新皮肤卡已追加到平铺尾部，轮播跟着跳过去看它
+                            //（2026-11-19 用户：「保存后加进尾部」）。
+                            if (skin != null) {
+                              widget.onSkin(skin);
+                              _jumpToTail();
+                              return;
+                            }
+                            // 删除分支：如果删的正是当前在用的自定义皮肤，
+                            // 回落到预设色卡（2026-11-19 用户：「如果当前是
+                            // 自定义删除」），并立刻刷新面板，不能再用已删皮肤。
+                            final bool gone = _customs.every(
+                              (PanelSkin s) => s.id != _skinId,
+                            );
+                            final bool wasCustom = _skinId.startsWith('custom-');
+                            if (wasCustom && gone) {
+                              final PanelSkin fb = kPanelSkins.firstWhere(
+                                (PanelSkin s) => s.id == 'default',
+                                orElse: () => kPanelSkins.first,
+                              );
+                              setState(() => _skinId = fb.id);
+                              widget.onSkin(fb);
+                            }
+                            if (_page >= _pageCount) {
+                              setState(() => _page = _pageCount - 1);
+                              _groupCtrl.jumpToPage(_page.clamp(0, _pageCount - 1));
+                            }
                           },
                         ),
                       ),
@@ -2810,7 +2795,7 @@ class _ShadeBlock extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: () => Navigator.of(context).pop(skin),
         child: Container(
-          height: 48,
+          // 高度随轮播页撑满（Row stretch），平铺模式卡片与自定义卡同高。
           decoration: BoxDecoration(
             border: Border.all(
               color: selected ? skin.glowC : Colors.white12,
