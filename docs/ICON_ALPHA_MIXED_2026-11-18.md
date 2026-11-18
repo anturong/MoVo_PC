@@ -87,7 +87,7 @@ hasUsableAlpha =
 
 ## 追加需求：设置里加「允许阴影」，让按钮浮起来（2026-11-18 09:14）
 
-用户给了两张参考图，均已归档：
+用户先给了两张参考图，均已归档（第三张「软拟态」见下一节）：
 
 - `screenshots/reference_material_elevation.png` —— Material 高度示意四色板：Primary（薄荷绿）/ Surface（近白）/ Border（浅灰）/ Focus ring（薄荷色空心环）。四个圆角方块都是**柔和下沉阴影、无硬边框、圆角约占边长四分之一**，对应「常态低高度、轻微浮起」。
 - `screenshots/reference_glass_buttons.png` —— 3×3 玻璃按钮，三行不同底色（薄荷绿 / 蓝 / 紫）。每个按钮：外圈厚玻璃边（顶部与左侧亮高光、底部与右侧暗边）、中心内屏**半透明填充并透出底色**、内圈四角一条细的青色发光角标、整体柔和外阴影。
@@ -96,14 +96,22 @@ hasUsableAlpha =
 
 玻璃按钮的填充必须是半透明（`alpha < 1`），页面底色要能从按钮里透出来；换页面底色时按钮颜色应随之变化，而不是一块实色贴片。**图标四角若仍是不透明方块，会直接盖住透底效果**，所以混合通道方案（逐图判定 + 三路分流）要先落地，玻璃浮起才有意义。带透明通道的图标直接原样渲染时，玻璃层在它下面，透底链完整；无通道图标走蒙板或背景去除后才不挡底色。
 
-### 设置项口径（已拍板，直接按此实现）
+### 设置项口径（09:19 修订为三态，直接按此实现）
 
-- 位置：面板管理页「设置」，与「页面导航」并列一行；标题「允许阴影」，副标题「按钮浮起来（玻璃透底）」。
-- 默认 **关**：保持现有观感，开启才出现浮起效果。
-- 作用域 **每页独立**，与皮肤、图标蒙板一致：`LibraryEntry.shadow`（面板默认）+ `pageShadows: {folderId: bool}`，存 `index.json`，与 `pageSkins` 同构；`MacroLibrary.setShadow(id, folderId, value)`。
-- 与 `PanelSkin.glow` 的关系：`glow` 管按下/余辉的交互发光，新开关管常态浮起高度，两者独立，不互相覆盖。
+用户 09:19 又给了第二种浮起效果（软拟态），因此「允许阴影」不再是布尔开关，而是**浮起风格三态**：
 
-### 图层顺序（自下而上，实现时不能颠倒）
+| 值 | 名称 | 效果 |
+|---|---|---|
+| `off` | 关（默认） | 保持现有观感，无常态阴影 |
+| `glass` | 玻璃浮起 | 半透明透底色、厚玻璃边、四角发光角标（本节以下参数） |
+| `soft` | 软拟态浮起 | 同色系不透明、左上亮影 + 右下暗影、按下内凹（见下一节） |
+
+- 位置：面板管理页「设置」，与「页面导航」并列一行；标题「允许阴影」，副标题「按钮浮起来」，下面三个 chip 选风格。
+- 默认 `off`。作用域 **每页独立**，与皮肤、图标蒙板一致：`LibraryEntry.floatStyle`（面板默认）+ `pageFloatStyles: {folderId: style}`，存 `index.json`，与 `pageSkins` 同构；`MacroLibrary.setFloatStyle(id, folderId, style)`。
+- **兼容修正**：09:14 版记录的 `shadow: bool` / `pageShadows` 字段作废，不再实现；读取旧 index 时若发现 `shadow == true` 映射为 `glass`，`false` 映射为 `off`，避免留两套字段。
+- 与 `PanelSkin.glow` 的关系：`glow` 管按下/余辉的交互发光，浮起风格管常态光影，两者独立，不互相覆盖。
+
+### 图层顺序（glass 风格，自下而上，实现时不能颠倒）
 
 1. 页面底色（`_skin.background`）
 2. 外阴影（`BoxShadow`，画在外层 `BoxDecoration`）
@@ -122,12 +130,13 @@ hasUsableAlpha =
 
 ```
 boxShadow: <BoxShadow>[
-  if (shadowOn) 常态浮起阴影,
+  if (style == glass) 玻璃风格常态阴影,
+  if (style == soft)  软拟态亮影 + 暗影两条,
   if (active && skin.glow) 原有按下发光阴影,
 ]
 ```
 
-交互：常态低高度 → 按下时 `AnimatedScale` 缩小且**高度降低**（下沉，不是两个强阴影叠加）→ 松手 250 ms 回弹，复用现有 `_glow` 余辉机制。
+交互（glass）：常态低高度 → 按下时 `AnimatedScale` 缩小且**高度降低**（下沉，不是两个强阴影叠加）→ 松手 250 ms 回弹，复用现有 `_glow` 余辉机制。soft 风格的按下反馈改为「凸起切内凹」，见下一节。
 
 ### 默认视觉参数（默认假设，实现时以归档截图取色校准）
 
@@ -139,7 +148,7 @@ boxShadow: <BoxShadow>[
 
 ### 性能约束（百键页）
 
-一页可有上百个键，**禁止每键一个 `BackdropFilter`**。默认用静态渐变模拟玻璃高光（零额外合成层）；`ImageFilter.blur` 仅在开关开启且只对按下/焦点单键可选启用。每个键用 `RepaintBoundary` 隔离重绘，阴影只用单层 `BoxShadow`，不叠加多层模糊。
+一页可有上百个键，**禁止每键一个 `BackdropFilter`**。glass 风格默认用静态渐变模拟玻璃高光（零额外合成层）；`ImageFilter.blur` 仅对按下/焦点单键可选启用。每个键用 `RepaintBoundary` 隔离重绘。glass 只用单层 `BoxShadow`；soft 风格需要亮影 + 暗影两条（合成开销翻倍），实现时按页键数评估，超过阈值时降级为渐变模拟，不叠加多层模糊。
 
 ### 双阴影风险
 
@@ -191,8 +200,38 @@ boxShadow: <BoxShadow>[
 - 十六进制输入非法值被拦住，`index.json` 不出现坏数据。
 - 6 套内置预设行为不变（回归）。
 
+## 追加需求：第二种浮起效果（软拟态 / Neumorphism，2026-11-18 09:19）
+
+参考图归档：`screenshots/reference_neumorphic_float.png`。浅灰白**同色系不透明**界面：顶部大圆角卡片凸起，内部「09:21」显示屏是**内凹**；中间细长卡片里嵌一条内凹的粉红渐变进度条；底部两张竖向胶囊卡片（58% / 51%）底半部内凹。全图无边框、无透明、无发光描边，只靠左上亮影 + 右下暗影表达高度，圆角较大。
+
+### 与玻璃浮起是两套光影模型，不能共用参数
+
+| 维度 | `glass` 玻璃浮起 | `soft` 软拟态浮起 |
+|---|---|---|
+| 填充 | 半透明，透出页面底色 | 不透明，与底色同色系 |
+| 层次手段 | 厚玻璃边 + 顶左高光/底右暗边 + 外阴影 | 亮影 + 暗影两条外阴影 |
+| 内凹 | 无 | 有（屏、进度条、底部区块） |
+| 按下反馈 | 高度降低、缩小 | 凸起切换成内凹 |
+| 背景模糊 | 可选 | 不需要（优势：零模糊开销） |
+
+### 实现要点（已拍板）
+
+- 凸起用两条 `BoxShadow`：亮影 `offset(-d,-d)` + 暗影 `offset(d,d)`，同 blur。列表顺序按「亮影先、暗影后」实现，真机截图若亮影被覆盖则交换顺序。
+- **亮影必须按底色明度自适应**：现有面板是深色（如 `#0B1017`），直接画白亮影会突兀甚至看不见。写成纯函数 `neumorphicShadows(Color bg)`：底色相对亮度 ≤ 0.5 时，亮影 = 底色提亮 12–18% 且 alpha 0.5–0.7、暗影 = 黑 alpha 0.35–0.5；浅底时亮影 = 白 alpha 0.7–0.9、暗影 = 黑 alpha 0.12–0.20。自定义皮肤设成浅色后这条自动生效。
+- **内凹没有原生 `BoxShadow.inset`**：默认用反向 `LinearGradient`（顶暗底亮）模拟，零额外合成层；`CustomPainter` 画真实内阴影只作为可选精修，百键页禁用。按下态就是把两条外阴影换成内凹渐变，不必真画 inset shadow。
+- **同色系约束**：软拟态要求键帽色与页面底色明度接近。自定义皮肤选 `soft` 时把 `keyColor` 约束到 `bgColor` 亮度 ±8% 以内（保留色相），或提供「同色系」一键生成；否则双阴影不成立。这与「皮肤自定义色彩」一节联动。
+- 与图标透明通道联动：软拟态没有透底链，但纯色界面里图标四角的不透明方块边界最显眼，仍依赖 ① 先完成混合通道分流；图标自带投影时在 `soft` 下把键帽阴影减半。
+- 交互：常态凸起 → 按下切内凹 → 松手 250 ms 回弹，复用 `_glow`。`PanelSkin.glow` 的发光与软拟态柔和光影冲突，选中 `soft` 时自动降到很低或关闭，由风格开关覆盖，不要求用户另外设置。
+
+### 验收清单追加
+
+- `off / glass / soft` 三态切换截图各自正确，默认 `off` 与现有界面一致。
+- 深色底与浅色自定义底两种情况下，亮影与暗影都可见且不刺眼。
+- 按下时凸起转内凹、松手回弹；`glow` 不破坏软拟态观感。
+- 混合图标页无方形底片边界；百键页帧率无明显下降（两条阴影的合成开销已评估）。
+
 ## 当前工程状态
 
 - `lib/`：本轮及上一轮均未改动。更早被中断的蒙板草稿已全部撤回（`macro_panel_screen.dart`、`macro_panel_manage_screen.dart`、`macro_library.dart` 从归档恢复，新建 `icon_mask.dart` 已删除），与归档 md5 一致。
 - 手机 `/sdcard/Download/MacroDeck-ETS2-locked.zip`：已推送，用户已导入；手机仍是旧 APK。
-- 归档仓库新增：本文件 + 两张参考截图（`screenshots/reference_material_elevation.png`、`screenshots/reference_glass_buttons.png`）。
+- 归档仓库新增：本文件 + 三张参考截图（`screenshots/reference_material_elevation.png`、`screenshots/reference_glass_buttons.png`、`screenshots/reference_neumorphic_float.png`）。
