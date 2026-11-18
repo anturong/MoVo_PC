@@ -75,6 +75,8 @@ flutter:
     # profiles/ 既是社区共建源、也是发布快照本身，改这里等于改仓库里的源档案。
     - profiles/华为-KANT-350C.md
     - profiles/坚果-H70.md
+    # 「连接主机」页 MacroDeck 入口卡的缩略图（用户提供的面板实拍，1920×859）。
+    - assets/images/macrodeck_thumb.jpg
 
   fonts:
     - family: JiangChengYuanTi

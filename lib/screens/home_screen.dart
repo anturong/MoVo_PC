@@ -882,21 +882,37 @@ class _HomeScreenState extends State<HomeScreen> {
                         openBtKeyboard(context, initialMode: mode);
                       },
                     ),
+                  // 第五卡（2026-11-18 用户要求）：MacroDeck 与其它四卡显示方式
+                  // 统一成同款 2×2 网格卡，缩略图用面板实拍（assets/images/…）。
+                  // 独立页、独立链路：读便携包 zip 渲染按钮，点击复用主页 WS 的
+                  // key 消息（PC 端零改动），与 InputMode 四模式无关。
+                  _HostCategoryCard(
+                    title: 'MacroDeck',
+                    desc: '导入面板 zip，把按键变成手机触控键',
+                    preview: Image.asset(
+                      'assets/images/macrodeck_thumb.jpg',
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      height: double.infinity,
+                      errorBuilder:
+                          (_, __, ___) => const Center(
+                        child: Icon(
+                          Icons.dashboard_customize,
+                          color: Color(0xFF4ECCA3),
+                          size: 30,
+                        ),
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(ctx).pop();
+                      openMacroPanel(
+                        context,
+                        onKey: _sendKey,
+                        onLaunch: _sendLaunch,
+                      );
+                    },
+                  ),
                 ],
-              ),
-              // 第五卡（1.31.0）：MacroDeck 自定义面板入口，跨整行。
-              // 与四卡 InputMode 无关：独立页、独立链路，读便携包 zip 渲染按钮，
-              // 点击复用主页 WS 的 key 消息（PC 端零改动）。
-              const SizedBox(height: 10),
-              _MacroDeckEntryCard(
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  openMacroPanel(
-                    context,
-                    onKey: _sendKey,
-                    onLaunch: _sendLaunch,
-                  );
-                },
               ),
             ],
           ),
@@ -1115,70 +1131,6 @@ class _HostCategoryCard extends StatelessWidget {
                   height: 1.25,
                 ),
               ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// 第五卡：MacroDeck 自定义面板入口（跨整行，区别于 2×2 的四模式卡）。
-class _MacroDeckEntryCard extends StatelessWidget {
-  const _MacroDeckEntryCard({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xFF1E2A2A),
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF4ECCA3).withAlpha(30),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.dashboard_customize,
-                  color: Color(0xFF4ECCA3),
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      'MacroDeck',
-                      style: TextStyle(
-                        color: Color(0xFFE7EBEF),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      '导入面板 zip，把按键变成手机触控键',
-                      style: TextStyle(
-                        color: Color(0xFF6F7A83),
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Icon(Icons.chevron_right, color: Colors.white38),
             ],
           ),
         ),

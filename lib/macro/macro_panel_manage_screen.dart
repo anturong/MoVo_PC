@@ -224,11 +224,13 @@ class _MacroPanelManageScreenState extends State<MacroPanelManageScreen> {
                         ),
                       )
                       : GridView.count(
-                        crossAxisCount: 2,
-                        padding: const EdgeInsets.all(14),
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: 1.5,
+                        // 2026-11-18 用户要求「用小卡片，能看清样式就可以」：
+                        // 2 列大卡占空间太多，改 3 列紧凑小卡，一屏能看更多面板。
+                        crossAxisCount: 3,
+                        padding: const EdgeInsets.all(10),
+                        mainAxisSpacing: 10,
+                        crossAxisSpacing: 10,
+                        childAspectRatio: 2.7,
                         children: <Widget>[
                           for (final LibraryEntry e in pageEntries)
                             _PanelCard(
@@ -304,41 +306,42 @@ class _PanelCard extends StatelessWidget {
     final MacroLoadedPanel? loaded = library.load(entry.id);
     return Material(
       color: isCurrent ? const Color(0xFF1E3530) : const Color(0xFF222B33),
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(11),
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(11),
         onTap: onTap,
         child: Stack(
           children: <Widget>[
             Padding(
-              padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
+              padding: const EdgeInsets.fromLTRB(7, 7, 7, 6),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  // 小卡缩略图：只放第一行按钮，占满卡片剩余高度（卡片已压扁）。
                   Expanded(
                     child: Container(
                       width: double.infinity,
-                      padding: const EdgeInsets.all(6),
+                      padding: const EdgeInsets.all(4),
                       decoration: BoxDecoration(
                         color: const Color(0xFF181F26),
-                        borderRadius: BorderRadius.circular(9),
+                        borderRadius: BorderRadius.circular(7),
                       ),
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: BorderRadius.circular(5),
                         child:
                             loaded == null
                                 ? const Center(
                                   child: Icon(
                                     Icons.broken_image_outlined,
                                     color: Colors.white30,
-                                    size: 22,
+                                    size: 16,
                                   ),
                                 )
                                 : _PanelThumb(loaded: loaded),
                       ),
                     ),
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 5),
                   Row(
                     children: <Widget>[
                       Expanded(
@@ -348,19 +351,19 @@ class _PanelCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Color(0xFFE7EBEF),
-                            fontSize: 13,
+                            fontSize: 11,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
                       ),
                       if (isCurrent)
                         const Padding(
-                          padding: EdgeInsets.only(left: 4),
+                          padding: EdgeInsets.only(left: 3),
                           child: Text(
                             '当前',
                             style: TextStyle(
                               color: Color(0xFF4ECCA3),
-                              fontSize: 11,
+                              fontSize: 9,
                             ),
                           ),
                         ),
@@ -373,28 +376,28 @@ class _PanelCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: Color(0xFF6F7A83),
-                      fontSize: 10,
-                      height: 1.25,
+                      fontSize: 9,
+                      height: 1.15,
                     ),
                   ),
                 ],
               ),
             ),
             Positioned(
-              top: 4,
-              right: 4,
+              top: 3,
+              right: 3,
               child: InkWell(
                 onTap: onRemove,
                 child: Container(
-                  width: 24,
-                  height: 24,
+                  width: 19,
+                  height: 19,
                   decoration: const BoxDecoration(
                     color: Color(0x99333B44),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
                     Icons.close,
-                    size: 15,
+                    size: 12,
                     color: Colors.white70,
                   ),
                 ),
@@ -407,7 +410,8 @@ class _PanelCard extends StatelessWidget {
   }
 }
 
-/// 头部缩略预览：把面板真实按钮图标按网格缩小拼出来，每套面板各不相同。
+/// 头部缩略预览：小卡只显示第一行按钮，能看出这套面板的样式即可。
+/// 原来铺满整卡的 GridView 在 3 列小卡（40px 高）里会把图标挤没。
 class _PanelThumb extends StatelessWidget {
   const _PanelThumb({required this.loaded});
 
@@ -417,14 +421,16 @@ class _PanelThumb extends StatelessWidget {
   Widget build(BuildContext context) {
     final MacroPanel p = loaded.panel;
     final int cols = p.columns.clamp(1, 8);
-    final List<MacroWidget> ws = p.widgets;
-    return GridView.count(
-      crossAxisCount: cols,
-      physics: const NeverScrollableScrollPhysics(),
-      childAspectRatio: 1,
+    // 只取第一行：够认出样式，且高度可控。
+    final List<MacroWidget> firstRow =
+        p.widgets.take(cols).toList(growable: false);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (final MacroWidget w in ws)
-          Padding(padding: const EdgeInsets.all(1.5), child: _thumbCell(w)),
+        for (final MacroWidget w in firstRow)
+          Expanded(
+            child: Padding(padding: const EdgeInsets.all(1.5), child: _thumbCell(w)),
+          ),
       ],
     );
   }

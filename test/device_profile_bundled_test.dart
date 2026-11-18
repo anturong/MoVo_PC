@@ -115,13 +115,24 @@ void main() {
       }
     }
 
-    // 有序比对：pubspec 声明 == 硬编码期望 == 代码常量，顺序也必须一致。
-    expect(declared, _kExpectedBundledAssets,
-        reason: 'pubspec 的 assets 声明必须有序且恰好是两份真实档案');
-    expect(declared.where((String k) => k.contains('TEMPLATE')), isEmpty,
+    // 档案断言只看 profiles/ 前缀：assets 段还含 UI 缩略图等非档案资源
+    // （如 assets/images/macrodeck_thumb.jpg），不能把整段当成档案列表。
+    final List<String> declaredProfiles = declared
+        .where((String k) => k.startsWith('profiles/'))
+        .toList(growable: false);
+
+    // 有序比对：pubspec 档案声明 == 硬编码期望 == 代码常量，顺序也必须一致。
+    expect(declaredProfiles, _kExpectedBundledAssets,
+        reason: 'pubspec 的 profiles/ 声明必须有序且恰好是两份真实档案');
+    expect(declaredProfiles.where((String k) => k.contains('TEMPLATE')), isEmpty,
         reason: '空白社区模板不打包');
     expect(DeviceProfileStore.kBundledAssets, _kExpectedBundledAssets,
         reason: '代码常量必须与 pubspec 声明、真实文件一致且顺序相同');
+    // UI 缩略图资源也要随 APK 发布，否则「连接主机」页第五卡预览空白。
+    expect(declared, contains('assets/images/macrodeck_thumb.jpg'),
+        reason: 'MacroDeck 入口卡缩略图必须打包');
+    expect(File('assets/images/macrodeck_thumb.jpg').existsSync(), isTrue,
+        reason: 'MacroDeck 缩略图文件必须真实存在');
     for (final String key in _kExpectedBundledAssets) {
       expect(File(key).existsSync(), isTrue, reason: '$key 必须真实存在');
       expect(File(key).readAsStringSync(), contains('brand:'),
