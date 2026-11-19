@@ -2061,8 +2061,16 @@ class _SettingsSheet extends StatefulWidget {
 
 class _SettingsSheetState extends State<_SettingsSheet>
     with SingleTickerProviderStateMixin {
+
   late final TabController _tabCtrl = TabController(length: 3, vsync: this);
-  late final PageController _groupCtrl;
+  // 芯片横滑条（2026-11-20 修正清单）：连续滚动替代整页翻，宽度由内容决定，
+  // 两端渐隐遮罩提示可滑；圆点页数 = 滚动范围/视口宽。
+  final ScrollController _chipCtrl = ScrollController();
+  final GlobalKey _selKey = GlobalKey();
+  bool _chipInitialized = false;
+  bool _chipCanScroll = false;
+  int _chipPages = 1;
+  int _chipActive = 0;
   late List<PanelSkin> _customs;
   late String _panelId = widget.currentPanelId;
   late String _skinId = widget.currentSkinId;
@@ -2165,14 +2173,8 @@ class _SettingsSheetState extends State<_SettingsSheet>
       _shadowAngle % 360,
     );
   }
-  int _page = 0;
-
-  /// 平铺卡片流（2026-11-19 用户定稿）：18 个预设色块在前、自定义皮肤卡
-  /// 跟在尾部，每页 3 张连续翻页，没有分组标题、没有「＋新建」卡 —— 创建
-  /// 入口就是下方常驻的编辑面板（点「保存并选用」自动追加到尾部）。
-  static const int _cardsPerPage = 3;
-  int get _cardCount => kPanelSkins.length + _customs.length;
-  int get _pageCount => (_cardCount + _cardsPerPage - 1) ~/ _cardsPerPage;
+  // 芯片条：预设+自定义同级连续横滑，没有分组标题、没有「＋新建」卡 ——
+  // 创建入口就是下方常驻的编辑面板（点「保存」自动追加到尾部）。
 
   /// 抽屉当前皮肤（含自定义）：抽屉自身的底色/卡底色/强调色都从它派生。
   /// 编辑草稿存在时优先用草稿 —— 抽屉配色跟着实时变（2026-11-19）。
@@ -2193,43 +2195,60 @@ class _SettingsSheetState extends State<_SettingsSheet>
     for (final LibraryEntry e in widget.entries) {
       _loadedPanels[e.id] = widget.library.load(e.id);
     }
-    // 初始页：当前皮肤卡平铺序列的第几页就停在哪页。
-    int idx = kPanelSkins.indexWhere((PanelSkin s) => s.id == widget.currentSkinId);
-    if (idx < 0) {
-      final int ci = _customs.indexWhere((PanelSkin s) => s.id == widget.currentSkinId);
-      idx = ci < 0
-          ? kPanelSkins.indexWhere((PanelSkin s) => s.id == 'default')
-          : kPanelSkins.length + ci;
-    }
-    _page = (idx < 0 ? 0 : idx ~/ _cardsPerPage).clamp(0, _pageCount - 1);
-    _groupCtrl = PageController(initialPage: _page, viewportFraction: 0.92);
+    _chipCtrl.addListener(_syncChipMetrics);
   }
 
   @override
   void dispose() {
     _tabCtrl.dispose();
-    _groupCtrl.dispose();
+    _chipCtrl.dispose();
     super.dispose();
   }
 
   void _goPage(int delta) {
-    final int next = (_page + delta) % _pageCount;
-    _groupCtrl.animateToPage(
-      next,
+    if (!_chipCtrl.hasClients) return;
+    final ScrollPosition pos = _chipCtrl.position;
+    final double max = pos.maxScrollExtent;
+    double next = pos.pixels + delta * pos.viewportDimension;
+    // 到头就绕回另一端（与旧版整页翻的循环行为一致）。
+    if (next > max) next = 0;
+    if (next < 0) next = max;
+    _chipCtrl.animateTo(
+      next.clamp(0.0, max),
       duration: const Duration(milliseconds: 260),
       curve: Curves.easeOut,
     );
   }
 
-  /// 保存后跳到尾部页：新皮肤卡追加在平铺序列末尾，用户要立刻看到它。
+  /// 保存后跳到尾部：新皮肤卡追加在芯片序列末尾，用户要立刻看到它。
   void _jumpToTail() {
-    final int last = _pageCount - 1;
-    if (last < 0) return;
-    _groupCtrl.animateToPage(
-      last,
+    if (!_chipCtrl.hasClients) return;
+    _chipCtrl.animateTo(
+      _chipCtrl.position.maxScrollExtent,
       duration: const Duration(milliseconds: 260),
       curve: Curves.easeOut,
     );
+  }
+
+  /// 依滚动位置同步圆点（页数=滚动范围/视口宽上取整）与渐隐开关。
+  void _syncChipMetrics() {
+    if (!mounted || !_chipCtrl.hasClients) return;
+    final ScrollPosition pos = _chipCtrl.position;
+    final bool can = pos.maxScrollExtent > 1;
+    final int pages = can
+        ? ((pos.maxScrollExtent + pos.viewportDimension) / pos.viewportDimension)
+              .ceil()
+        : 1;
+    final int active = can
+        ? (pos.pixels / pos.viewportDimension).round().clamp(0, pages - 1)
+        : 0;
+    if (can != _chipCanScroll || pages != _chipPages || active != _chipActive) {
+      setState(() {
+        _chipCanScroll = can;
+        _chipPages = pages;
+        _chipActive = active;
+      });
+    }
   }
 
   /// 内联展开皮肤编辑器（2026-11-19 用户：「这个不要点进去，直接展开到
@@ -2262,95 +2281,94 @@ class _SettingsSheetState extends State<_SettingsSheet>
     widget.onSkin(skin);
   }
 
-  /// 平铺卡片流第 [index] 张卡：预设色块 / 自定义皮肤卡（✏️ 就地编辑）/「＋新建」。
-  Widget _flatCard(int index) {
-    if (index < kPanelSkins.length) {
-      final PanelSkin s = kPanelSkins[index];
-      return _ShadeBlock(skin: s, selected: s.id == _skinId);
-    }
-    final int ci = index - kPanelSkins.length;
-    if (ci < _customs.length) {
-      final PanelSkin s = _customs[ci];
-      final bool sel = s.id == _skinId;
-      // 细条形态：名字 + 三色带（底/键/发光）+ ✏️，全部一行排完。
-      return Material(
-        color: s.background,
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => _pickSkin(s),
-          child: Container(
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: sel ? s.glowC : Colors.white12,
-                width: sel ? 2 : 1,
-              ),
-              borderRadius: BorderRadius.circular(8),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    s.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: sel ? s.glowC : Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
-                  child: SizedBox(
-                    width: 27,
-                    height: 10,
-                    child: Row(
-                      children: <Widget>[
-                        Expanded(child: ColoredBox(color: s.background)),
-                        Expanded(child: ColoredBox(color: s.key)),
-                        Expanded(child: ColoredBox(color: s.glowC)),
-                      ],
-                    ),
-                  ),
-                ),
-                InkWell(
-                  onTap: () => _expandEditor(s),
-                  child: const Padding(
-                    padding: EdgeInsets.all(3),
-                    child: Icon(Icons.edit, size: 11, color: Colors.white70),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-    // 「＋新建」卡已删（2026-11-19 用户定稿）：创建入口 = 下方常驻编辑面板。
-    return const SizedBox.shrink();
+  /// 箭头槽位：与芯片行同高（44），图标垂直居中。
+  Widget _chipArrow(IconData icon, VoidCallback onTap, String tip) {
+    return SizedBox(
+      width: 32,
+      height: 44,
+      child: IconButton(
+        onPressed: onTap,
+        padding: EdgeInsets.zero,
+        icon: Icon(icon, color: Colors.white70, size: 20),
+        tooltip: tip,
+      ),
+    );
   }
 
-  /// 平铺一页：3 张同级卡片撑满页高。
-  Widget _flatPage(int page) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+  /// 芯片条：所有皮肤（预设+自定义）一张横滑列表，芯片宽度由内容决定；
+  /// 可滑时两端加渐隐遮罩（dstIn），提示「往两边还有」。
+  Widget _chipStrip() {
+    final List<Widget> chips = <Widget>[
+      for (final PanelSkin s in kPanelSkins)
+        _SkinChip(
+          key: s.id == _skinId ? _selKey : null,
+          skin: s,
+          label: s.name.split(' · ').last,
+          selected: s.id == _skinId,
+          onTap: () => _pickSkin(s),
+        ),
+      for (final PanelSkin s in _customs)
+        _SkinChip(
+          key: s.id == _skinId ? _selKey : null,
+          skin: s,
+          label: s.name,
+          selected: s.id == _skinId,
+          onTap: () => _pickSkin(s),
+          onEdit: () => _expandEditor(s),
+        ),
+    ];
+    final Widget strip = SingleChildScrollView(
+      controller: _chipCtrl,
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          for (int i = 0; i < _cardsPerPage; i++) ...<Widget>[
+          for (int i = 0; i < chips.length; i++) ...<Widget>[
             if (i > 0) const SizedBox(width: 8),
-            Expanded(child: _flatCard(page * _cardsPerPage + i)),
+            chips[i],
           ],
         ],
       ),
+    );
+    return SizedBox(
+      height: 44,
+      child: _chipCanScroll
+          ? ShaderMask(
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (Rect bounds) => const LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: <Color>[
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
+                ],
+                stops: <double>[0, 0.04, 0.96, 1],
+              ).createShader(bounds),
+              child: strip,
+            )
+          : strip,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    // 首帧把芯片条滚到当前选中皮肤（此时才知道视口宽度），并同步圆点。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!_chipInitialized &&
+          _chipCtrl.hasClients &&
+          _selKey.currentContext != null) {
+        _chipInitialized = true;
+        Scrollable.ensureVisible(
+          _selKey.currentContext!,
+          duration: const Duration(milliseconds: 1),
+        );
+      }
+      _syncChipMetrics();
+    });
     // 左侧抽屉（2107 形态）+ 顶部三分页 Tab（2026-11-18 用户定稿：太长→分页）。
     // 每页只显示自己的功能段，页面内部各自滚动；8px 栅格、44/96 两种可点高度。
     final double w = MediaQuery.of(context).size.width * 0.55;
@@ -2465,54 +2483,33 @@ class _SettingsSheetState extends State<_SettingsSheet>
                 ListView(
                   padding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
                   children: <Widget>[
+                    // 芯片行（2026-11-20 修正清单）：44 高胶囊芯片统一样式、
+                    // 宽度由内容决定，连续横滑 + 两端渐隐遮罩；箭头与芯片行
+                    // 垂直居中（同高 44 的槽位）。
                     Row(
                       children: <Widget>[
-                        IconButton(
-                          onPressed: () => _goPage(-1),
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(width: 40, height: 26),
-                          icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 22),
-                          tooltip: '上一页',
-                        ),
-                        Expanded(
-                          child: SizedBox(
-                            // 高度压到 22（2026-11-19 用户：「还是高，三分之一
-                            // 就够用了」）——细色条形态，文字/色带横排。
-                            height: 22,
-                            child: PageView.builder(
-                              controller: _groupCtrl,
-                              itemCount: _pageCount,
-                              // 有箭头翻页就禁掉横向滑动，避免和抽屉竖向滚动打架
-                              //（用户 2026-11-18「有这个翻页就别划动了」）。
-                              physics: const NeverScrollableScrollPhysics(),
-                              onPageChanged: (int i) => setState(() => _page = i),
-                              itemBuilder: (BuildContext _, int g) => _flatPage(g),
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                          onPressed: () => _goPage(1),
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(width: 40, height: 26),
-                          icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 22),
-                          tooltip: '下一页',
-                        ),
+                        _chipArrow(Icons.chevron_left, () => _goPage(-1), '上一页'),
+                        const SizedBox(width: 4),
+                        Expanded(child: _chipStrip()),
+                        const SizedBox(width: 4),
+                        _chipArrow(Icons.chevron_right, () => _goPage(1), '下一页'),
                       ],
                     ),
                     const SizedBox(height: 8),
+                    // 分页圆点：统一 8px，激活态只变长、不变高。
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
-                        for (int g = 0; g < _pageCount; g++) ...<Widget>[
+                        for (int g = 0; g < _chipPages; g++) ...<Widget>[
                           if (g > 0) const SizedBox(width: 6),
                           Container(
-                            width: _page == g ? 16 : 6,
-                            height: 6,
+                            width: _chipActive == g ? 18 : 8,
+                            height: 8,
                             decoration: BoxDecoration(
-                              color: _page == g ? const Color(0xFF4ECCA3) : Colors.white24,
-                              borderRadius: BorderRadius.circular(3),
+                              color: _chipActive == g
+                                  ? const Color(0xFF4ECCA3)
+                                  : Colors.white24,
+                              borderRadius: BorderRadius.circular(4),
                             ),
                           ),
                         ],
@@ -2566,10 +2563,12 @@ class _SettingsSheetState extends State<_SettingsSheet>
                               setState(() => _skinId = fb.id);
                               widget.onSkin(fb);
                             }
-                            if (_page >= _pageCount) {
-                              setState(() => _page = _pageCount - 1);
-                              _groupCtrl.jumpToPage(_page.clamp(0, _pageCount - 1));
+                            if (_chipCtrl.hasClients &&
+                                _chipCtrl.offset >
+                                    _chipCtrl.position.maxScrollExtent) {
+                              _chipCtrl.jumpTo(_chipCtrl.position.maxScrollExtent);
                             }
+                            _syncChipMetrics();
                           },
                         ),
                       ),
@@ -3074,44 +3073,78 @@ class _PanelCard extends StatelessWidget {
 }
 
 /// 单档色块：整块是底色预览，点按即选；选中时发光描边 + 角标勾。
-class _ShadeBlock extends StatelessWidget {
-  const _ShadeBlock({required this.skin, required this.selected});
+/// 皮肤芯片（2026-11-20 修正清单「芯片统一样式」）：预设/自定义同款 ——
+/// 44 高胶囊、宽度由内容决定、名字+三色带；选中态发光色描边；
+/// 自定义芯片带 ✏️ 就地编辑。
+class _SkinChip extends StatelessWidget {
+  const _SkinChip({
+    super.key,
+    required this.skin,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.onEdit,
+  });
 
   final PanelSkin skin;
+  final String label;
   final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
-    // 细色条形态（2026-11-19 用户：「三分之一就够用了」）：22px 高，
-    // 名字左置、选中勾右置，一行排完。
     return Material(
       color: skin.background,
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: BorderRadius.circular(22),
       child: InkWell(
-        borderRadius: BorderRadius.circular(8),
-        onTap: () => Navigator.of(context).pop(skin),
+        borderRadius: BorderRadius.circular(22),
+        onTap: onTap,
         child: Container(
+          height: 44,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
           decoration: BoxDecoration(
             border: Border.all(
               color: selected ? skin.glowC : Colors.white12,
               width: selected ? 2 : 1,
             ),
-            borderRadius: BorderRadius.circular(8),
+            borderRadius: BorderRadius.circular(22),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Text(
-                skin.name.split(' · ').last,
+                label,
                 style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.85),
-                  fontSize: 10,
+                  color: selected
+                      ? skin.glowC
+                      : Colors.white.withValues(alpha: 0.88),
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              const Spacer(),
-              if (selected)
-                const Icon(Icons.check_circle, color: Colors.white, size: 13),
+              const SizedBox(width: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: SizedBox(
+                  width: 30,
+                  height: 12,
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(child: ColoredBox(color: skin.key)),
+                      Expanded(child: ColoredBox(color: skin.glowC)),
+                    ],
+                  ),
+                ),
+              ),
+              if (onEdit != null)
+                InkWell(
+                  onTap: onEdit,
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(Icons.edit, size: 14, color: Colors.white70),
+                  ),
+                ),
             ],
           ),
         ),
@@ -3304,9 +3337,9 @@ class _HsvPainter extends CustomPainter {
       old.h != h || old.s != s || old.v != v;
 }
 
-/// 自定义皮肤编辑器：左列三个色位（页面底色 / 键帽色 / 发光色）+ HSV 取色面
-/// + ARGB hex 精调 + 按下缩放/发光，实时预览。
-/// 不引第三方取色包；非法 hex 拦住不写坏数据。
+/// 自定义皮肤编辑器：三列色位网格（140 标签 / 52 色块 / flex 取色面）
+/// + 按下缩放/发光，实时预览。ARGB hex 精调已删（2026-11-20 用户：「红色的
+/// 不要了」）。
 ///
 /// 2026-11-19 用户要求「不要点进去，直接展开到当前面板」：编辑器现在支持
 /// [inline] 内联模式——不再 push 二级页，而是直接嵌在设置抽屉的「皮肤」
@@ -3341,24 +3374,17 @@ class _SkinEditorState extends State<_SkinEditor> {
   PanelSkin? _lastNotified;
   late String _id;
   late TextEditingController _name;
-  late TextEditingController _hex;
   late int _bg, _key, _glow;
   late double _pressedScale;
   late bool _glowOn;
   int _editing = 0; // 0=底色 1=键色 2=发光色
-  String? _hexError;
 
   int get _current => <int>[_bg, _key, _glow][_editing];
   set _current(int v) {
     if (_editing == 0) _bg = v;
     if (_editing == 1) _key = v;
     if (_editing == 2) _glow = v;
-    _hex.text = _toHex(v);
-    _hexError = null;
   }
-
-  static String _toHex(int v) =>
-      v.toRadixString(16).toUpperCase().padLeft(8, '0');
 
   @override
   void initState() {
@@ -3371,86 +3397,59 @@ class _SkinEditorState extends State<_SkinEditor> {
     _glow = e?.glowColor ?? 0xFF4ECCA3;
     _pressedScale = e?.pressedScale ?? 0.92;
     _glowOn = e?.glow ?? true;
-    _hex = TextEditingController(text: _toHex(_bg));
   }
 
   @override
   void dispose() {
     _name.dispose();
-    _hex.dispose();
     super.dispose();
   }
 
-  void _applyHex(String text) {
-    final String h = text.trim().replaceFirst('#', '');
-    if (h.length != 8) {
-      setState(() => _hexError = '需 8 位 ARGB');
-      return;
-    }
-    final int? v = int.tryParse(h, radix: 16);
-    if (v == null) {
-      setState(() => _hexError = '十六进制无效');
-      return;
-    }
-    setState(() {
-      _current = v;
-      _hexError = null;
-    });
+  /// 色位按钮：44 高、选中＝强调色描边（放进 52 的行里垂直居中）。
+  Widget _slotButton(int i) {
+    final bool selected = _editing == i;
+    return GestureDetector(
+      onTap: () => setState(() => _editing = i),
+      child: Container(
+        height: 44,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected
+              ? const Color(0xFF4ECCA3).withValues(alpha: 0.16)
+              : const Color(0xFF1A232C),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: selected ? const Color(0xFF4ECCA3) : Colors.white24,
+          ),
+        ),
+        child: Text(
+          <String>['页面底色', '键帽色', '发光色'][i],
+          style: TextStyle(
+            color: selected ? const Color(0xFF4ECCA3) : Colors.white70,
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
   }
 
-  /// 左列一行：色位按钮（选中＝强调色描边）+ 该色位当前色块。
-  Widget _slotRow(int i) {
-    final int v = <int>[_bg, _key, _glow][i];
-    final bool selected = _editing == i;
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: GestureDetector(
-            onTap: () => setState(() {
-              _editing = i;
-              _hex.text = _toHex(_current);
-              _hexError = null;
-            }),
-            child: Container(
-              height: 44,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: selected
-                    ? const Color(0xFF4ECCA3).withValues(alpha: 0.16)
-                    : const Color(0xFF1A232C),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: selected ? const Color(0xFF4ECCA3) : Colors.white24,
-                ),
-              ),
-              child: Text(
-                <String>['页面底色', '键帽色', '发光色'][i],
-                style: TextStyle(
-                  color: selected ? const Color(0xFF4ECCA3) : Colors.white70,
-                  fontSize: 12,
-                ),
-              ),
-            ),
+  /// 当前色块：52×52（2026-11-20 修正清单）。
+  Widget _swatchBox(int v) {
+    return Container(
+      width: 52,
+      height: 52,
+      decoration: BoxDecoration(
+        color: Color(v),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white24),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.3),
+            blurRadius: 6,
+            offset: const Offset(0, 2),
           ),
-        ),
-        const SizedBox(width: 10),
-        Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: Color(v),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: Colors.white24),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
-                blurRadius: 6,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -3492,8 +3491,13 @@ class _SkinEditorState extends State<_SkinEditor> {
                 child: TextField(
                   controller: _name,
                   onChanged: (_) => setState(() {}),
-                  style: const TextStyle(color: Colors.white),
-                  decoration: const InputDecoration(isDense: true),
+                  style: const TextStyle(color: Colors.white, fontSize: 15),
+                  // 去掉贯穿式下划线（2026-11-20 修正清单）：卡片本身就是
+                  // 分区容器，行间距代替分隔线。
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                  ),
                 ),
               ),
               const SizedBox(width: 8),
@@ -3520,59 +3524,72 @@ class _SkinEditorState extends State<_SkinEditor> {
           // 颜色编辑（2026-11-19 用户给出的参考样式）：左列三行「色位按钮 +
           // 当前色块」，右侧一块 HSV 取色面（横轴饱和度、纵轴明度，右缘色相条）。
           // 比原来的 12 色板 + RGBA 滑杆更接近专业取色器，也少占两行高度。
+          // 三列网格（2026-11-20 修正清单）：140 标签 / 52 色块 / flex 取色
+          // 面，gap 16、行高统一 52（标签 44 行内垂直居中），取色面跨满 3 行
+          // 且左缘严格落在色块列之后。
           SizedBox(
-            height: 156,
+            height: 188, // 3×52 + 2×16
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                Expanded(
-                  flex: 5,
+                SizedBox(
+                  width: 140,
                   child: Column(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
-                      for (int i = 0; i < 3; i++) _slotRow(i),
+                      for (int i = 0; i < 3; i++) ...<Widget>[
+                        if (i > 0) const SizedBox(height: 16),
+                        SizedBox(
+                          height: 52,
+                          child: Center(child: _slotButton(i)),
+                        ),
+                      ],
                     ],
                   ),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 16),
+                SizedBox(
+                  width: 52,
+                  child: Column(
+                    children: <Widget>[
+                      for (int i = 0; i < 3; i++) ...<Widget>[
+                        if (i > 0) const SizedBox(height: 16),
+                        _swatchBox(<int>[_bg, _key, _glow][i]),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
                 Expanded(
-                  flex: 6,
                   child: _HsvPicker(
                     color: Color(_current),
                     onChanged: (Color c) => setState(() {
                       // 皮肤色恒不透明：A 通道固定 FF，避免把面板底色调成半透明。
                       _current = 0xFF000000 | (c.toARGB32() & 0x00FFFFFF);
-                      _hex.text = _toHex(_current);
-                      _hexError = null;
                     }),
                   ),
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _hex,
-            style: const TextStyle(color: Colors.white, fontFamily: 'monospace', fontSize: 13),
-            decoration: InputDecoration(
-              isDense: true,
-              labelText: 'ARGB 十六进制（回车应用）',
-              labelStyle: const TextStyle(color: Colors.white54, fontSize: 12),
-              errorText: _hexError,
-            ),
-            onSubmitted: _applyHex,
-          ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 16),
           Row(
             children: <Widget>[
               const Text('按下缩放', style: TextStyle(color: Colors.white70, fontSize: 12)),
               Expanded(child: Slider(value: _pressedScale, min: 0.8, max: 1.0, onChanged: (double v) => setState(() => _pressedScale = v))),
             ],
           ),
-          SwitchListTile(
-            title: const Text('按下发光', style: TextStyle(color: Colors.white70, fontSize: 13)),
-            value: _glowOn,
-            onChanged: (bool v) => setState(() => _glowOn = v),
+          // 开关贴右缘，与滑杆行共用同一条左缘线（SwitchListTile 自带内缩
+          // 会错位，2026-11-20 修正清单）。
+          Row(
+            children: <Widget>[
+              const Text('按下发光', style: TextStyle(color: Colors.white70, fontSize: 12)),
+              const Spacer(),
+              Switch(
+                value: _glowOn,
+                activeColor: const Color(0xFF4ECCA3),
+                onChanged: (bool v) => setState(() => _glowOn = v),
+              ),
+            ],
           ),
         ];
     // 内联模式（2026-11-19 用户要求「不要点进去，直接展开到当前面板」；
