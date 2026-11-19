@@ -25,6 +25,13 @@ class LibraryEntry {
   /// 与隐藏页同 philosophy：zip 原样不动，只是加载时不再出现（2026-11-19）。
   final Map<String, List<String>> removedKeys;
 
+  /// 动态壁纸自动切换的记忆（2026-11-19 用户：「如果有软拟态这种自动切换！
+  /// 移除动态壁纸后可恢复」）：设壁纸时若浮起风格是软拟态（会压掉视频），
+  /// 自动切到玻璃透底并在这里记下原风格与作用范围（folderId，''=面板级）；
+  /// 移除壁纸时恢复。手动改过浮起风格即清空（用户接管，不再自动恢复）。
+  String autoFloatPrev;
+  String autoFloatScope;
+
   /// 浮起风格（面板默认）与每页覆盖：folderId -> style 的 wire 值。
   FloatStyle floatStyle;
   final Map<String, String> pageFloatStyles;
@@ -75,6 +82,8 @@ class LibraryEntry {
     List<String> hiddenPages = const <String>[],
     Map<String, String> pageSkins = const <String, String>{},
     Map<String, List<String>> removedKeys = const <String, List<String>>{},
+    this.autoFloatPrev = '',
+    this.autoFloatScope = '',
     this.floatStyle = FloatStyle.off,
     Map<String, String> pageFloatStyles = const <String, String>{},
     this.glassFrame = false,
@@ -139,6 +148,10 @@ class LibraryEntry {
     if (hiddenPages.isNotEmpty) 'hiddenPages': hiddenPages,
     if (pageSkins.isNotEmpty) 'pageSkins': pageSkins,
     if (removedKeys.isNotEmpty) 'removedKeys': removedKeys,
+    if (autoFloatPrev.isNotEmpty) ...<String, dynamic>{
+      'autoFloatPrev': autoFloatPrev,
+      'autoFloatScope': autoFloatScope,
+    },
     'floatStyle': floatStyle.wire,
     if (pageFloatStyles.isNotEmpty) 'pageFloatStyles': pageFloatStyles,
     'glassFrame': glassFrame,
@@ -252,6 +265,8 @@ class LibraryEntry {
           hidden.map((dynamic e) => e.toString()).toList(growable: false),
       pageSkins: perPage,
       removedKeys: perRemoved,
+      autoFloatPrev: (j['autoFloatPrev'] ?? '').toString(),
+      autoFloatScope: (j['autoFloatScope'] ?? '').toString(),
       floatStyle: floatStyle,
       pageFloatStyles: perFloat,
       glassFrame: j['glassFrame'] is bool ? j['glassFrame'] as bool : false,
@@ -496,6 +511,64 @@ class MacroLibrary {
 
   /// 设视频壁纸：folderId 为空设面板默认，否则只设这一页。
   /// [fileName] 是 wallpapers 目录下的相对文件名，空串表示移除。
+  /// 清掉该面板所有页级视频壁纸覆盖，让面板级 [bgVideo] 全局生效
+  /// （2026-11-19 用户：「动态壁纸可用在全局」）。
+  void clearPageBgVideos(String id) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (e.pageBgVideos.isNotEmpty) {
+        e.pageBgVideos.clear();
+        _save(list, currentId());
+      }
+      return;
+    }
+  }
+
+  /// 记录「软拟态自动切换」的原风格（wire）与范围（folderId，''=面板级）。
+  void setAutoFloatPrev(String id, String prevWire, String scopeFolderId) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      e.autoFloatPrev = prevWire;
+      e.autoFloatScope = scopeFolderId;
+      _save(list, currentId());
+      return;
+    }
+  }
+
+  /// 取出并清空自动切换记忆。返回 [原风格 wire, 范围 folderId]；
+  /// 原风格为空串 = 没有待恢复的切换。
+  List<String> takeAutoFloatPrev(String id) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      final String prev = e.autoFloatPrev;
+      final String scope = e.autoFloatScope;
+      if (prev.isNotEmpty || scope.isNotEmpty) {
+        e.autoFloatPrev = '';
+        e.autoFloatScope = '';
+        _save(list, currentId());
+      }
+      return <String>[prev, scope];
+    }
+    return const <String>['', ''];
+  }
+
+  /// 用户手动改浮起风格：清掉待恢复记忆（接管后不再自动恢复）。
+  void clearAutoFloat(String id) {
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      if (e.autoFloatPrev.isNotEmpty || e.autoFloatScope.isNotEmpty) {
+        e.autoFloatPrev = '';
+        e.autoFloatScope = '';
+        _save(list, currentId());
+      }
+      return;
+    }
+  }
+
   void setBgVideo(String id, String? folderId, String fileName) {
     final List<LibraryEntry> list = entries();
     for (final LibraryEntry e in list) {

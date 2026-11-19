@@ -356,6 +356,8 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
         },
         onFloat: (FloatStyle st) {
           lib.setFloatStyle(entry.id, perPage ? folderId : null, st);
+          // 手动接管浮起风格：清掉壁纸自动切换的待恢复记忆。
+          lib.clearAutoFloat(entry.id);
           setState(() => _entry = lib.currentEntry());
           _toast('浮起：${st.label}');
         },
@@ -465,11 +467,26 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
       }
       final String dest = '${lib.wallpapersDir.path}/$name';
       await File(src).copy(dest);
-      final String? folderId = _currentFolderId;
-      final bool perPage = (_loaded?.pageCount ?? 1) > 1 && folderId != null;
-      lib.setBgVideo(entry.id, perPage ? folderId : null, name);
+      // 全局应用（2026-11-19 用户：「动态壁纸可用在全局」）：写面板级并清
+      // 各页覆盖，所有页统一用这一张。
+      lib.setBgVideo(entry.id, null, name);
+      lib.clearPageBgVideos(entry.id);
+      // 软拟态自动切换：软拟态会压掉视频（互斥），自动切到玻璃透底并记下
+      // 原风格；移除壁纸时由 _clearWallpaper 恢复。优先页级覆盖，其次面板级。
+      if (_floatStyle == FloatStyle.soft) {
+        final String? folderId = _currentFolderId;
+        final bool pageOwn =
+            folderId != null &&
+            lib.currentEntry()?.pageFloatStyles[folderId] != null;
+        lib.setAutoFloatPrev(
+          entry.id,
+          FloatStyle.soft.wire,
+          pageOwn ? folderId : '',
+        );
+        lib.setFloatStyle(entry.id, pageOwn ? folderId : null, FloatStyle.glass);
+      }
       setState(() => _entry = lib.currentEntry());
-      _toast('壁纸已设置：${res.files.first.name}');
+      _toast('壁纸已设置（全局）：${res.files.first.name}');
     } catch (e) {
       _toast('壁纸设置失败：$e');
     }
@@ -480,11 +497,18 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     final MacroLibrary? lib = _library;
     final LibraryEntry? entry = _entry;
     if (lib == null || entry == null) return;
-    final String? folderId = _currentFolderId;
-    final bool perPage = (_loaded?.pageCount ?? 1) > 1 && folderId != null;
-    lib.setBgVideo(entry.id, perPage ? folderId : null, '');
+    lib.setBgVideo(entry.id, null, '');
+    lib.clearPageBgVideos(entry.id);
+    // 恢复设壁纸时的自动切换：原风格 + 原范围（页级或面板级）。
+    final List<String> prev = lib.takeAutoFloatPrev(entry.id);
+    if (prev[0].isNotEmpty) {
+      final String? scope = prev[1].isEmpty ? null : prev[1];
+      lib.setFloatStyle(entry.id, scope, FloatStyle.fromString(prev[0]));
+    }
     setState(() => _entry = lib.currentEntry());
-    _toast('已清除壁纸');
+    _toast(prev[0].isNotEmpty
+        ? '已清除壁纸，浮起风格恢复为${FloatStyle.fromString(prev[0]).label}'
+        : '已清除壁纸');
   }
 
   /// 抽屉「导入 zip」：系统选择器挑 zip → 入库 → 重载当前。
@@ -2580,7 +2604,7 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       _sliderRow('浓度', _shadowOpacity, 0, 100, '%',
                         (double v) { setState(() => _shadowOpacity = v); _pushShadow(); }),
                     ],
-                    _sectionSub('视频壁纸', hint: 'MP4/WebM 循环静音播放，铺在页面最下层（软拟态时关闭）'),
+                    _sectionSub('视频壁纸', hint: 'MP4/WebM 全局循环静音播放；软拟态自动切玻璃，移除后恢复'),
                     Row(
                       children: <Widget>[
                         Expanded(child: _optionTile(false, '＋ 选择视频', () => widget.onPickWallpaper())),
