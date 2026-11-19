@@ -456,15 +456,33 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     final LibraryEntry? entry = _entry;
     if (lib == null || entry == null) return;
     try {
-      // 用系统原生的「视频」类型（MIME video/*）。不能走 FileType.custom：
-      // file_picker 8.x 在 Android 上对 webm/mkv/mov 等扩展名没有 MIME 映射，
-      // SAF 选择器会列不出文件或直接报错（2026-11-19 用户「导入 mp4 失败」）。
-      final FilePickerResult? res = await FilePicker.platform.pickFiles(
-        type: FileType.video,
-      );
-      if (res == null || res.files.isEmpty || !mounted) return;
-      final String src = res.files.first.path ?? '';
-      if (src.isEmpty) return;
+      // 内置选择面板（2026-11-19 用户：「选择时应当自动过滤出支持的格式。
+      // 现在进入选择没有返回？」）：查系统媒体库只列视频文件，自带 ✕ 返回。
+      // 媒体库拿不到（权限拒/查询失败）时回退系统选择器。
+      String? picked;
+      final List<Map<String, dynamic>> videos = await _listDeviceVideos();
+      if (!mounted) return;
+      if (videos.isNotEmpty) {
+        picked = await showGeneralDialog<String>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: '选择视频',
+          pageBuilder: (BuildContext ctx, _, __) => Center(
+            child: Material(
+              type: MaterialType.transparency,
+              child: _VideoChooser(videos: videos),
+            ),
+          ),
+        );
+      } else {
+        // 回退：系统原生「视频」类型（MIME video/*）。
+        final FilePickerResult? res = await FilePicker.platform.pickFiles(
+          type: FileType.video,
+        );
+        picked = (res == null || res.files.isEmpty) ? null : res.files.first.path;
+      }
+      if (!mounted || picked == null || picked.isEmpty) return;
+      final String src = picked;
       final String ext0 = src.split('.').last.toLowerCase();
       final String ext = <String>['mp4', 'webm', 'mov', 'mkv'].contains(ext0)
           ? ext0
@@ -494,9 +512,57 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
         lib.setFloatStyle(entry.id, pageOwn ? folderId : null, FloatStyle.glass);
       }
       setState(() => _entry = lib.currentEntry());
-      _toast('壁纸已设置（全局）：${res.files.first.name}');
+      _toast('壁纸已设置（全局）：${src.split('/').last}');
     } catch (e) {
       _toast('壁纸设置失败：$e');
+    }
+  }
+
+  /// movo/media 原生通道：申请媒体读取权限并列出系统媒体库全部视频。
+  /// 失败/被拒返回空列表（调用方回退系统选择器）。
+  Future<List<Map<String, dynamic>>> _listDeviceVideos() async {
+    try {
+      const MethodChannel ch = MethodChannel('movo/media');
+      final bool ok =
+          await ch.invokeMethod<bool>('requestVideoPerm') ?? false;
+      if (!ok) return const <Map<String, dynamic>>[];
+      final List<dynamic> raw =
+          await ch.invokeMethod<List<dynamic>>('listVideos') ??
+              const <dynamic>[];
+      return raw
+          .whereType<Map>()
+          .map((Map m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  /// 列出设备上的 zip 文件（导入 zip 的内置选择数据源）。
+  /// zip 是非媒体文件：A13+ 需要「所有文件访问」——首次空列表时跳授权页，
+  /// 用户回来后自动重查一次；仍空则由调用方回退系统选择器。
+  Future<List<Map<String, dynamic>>> _listDeviceZips() async {
+    try {
+      const MethodChannel ch = MethodChannel('movo/media');
+      List<dynamic> raw = <dynamic>[];
+      final bool mediaOk =
+          await ch.invokeMethod<bool>('requestVideoPerm') ?? false;
+      if (mediaOk) {
+        raw = await ch.invokeMethod<List<dynamic>>('listZips') ?? <dynamic>[];
+      }
+      if (raw.isEmpty) {
+        final bool granted =
+            await ch.invokeMethod<bool>('requestAllFiles') ?? false;
+        if (granted) {
+          raw = await ch.invokeMethod<List<dynamic>>('listZips') ?? <dynamic>[];
+        }
+      }
+      return raw
+          .whereType<Map>()
+          .map((Map m) => Map<String, dynamic>.from(m))
+          .toList();
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
     }
   }
 
@@ -524,14 +590,47 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     final MacroLibrary? lib = _library;
     if (lib == null || !mounted) return;
     try {
-      final FilePickerResult? res = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: <String>['zip'],
-      );
-      if (res == null || res.files.isEmpty || !mounted) return;
-      final String path = res.files.single.path ?? '';
-      if (path.isEmpty) return;
-      final LibraryEntry entry = lib.importZip(path);
+      // 内置 zip 选择（2026-11-19 用户：「导入 zip 也是同理，原来的太差了」）：
+      // 媒体库列 zip 文件 + 原生搬运（分区存储下 Dart 直接读会被拒）。
+      // 拿不到列表或搬运失败时回退系统选择器。
+      String? picked;
+      final List<Map<String, dynamic>> zips = await _listDeviceZips();
+      if (!mounted) return;
+      if (zips.isNotEmpty) {
+        picked = await showGeneralDialog<String>(
+          context: context,
+          barrierDismissible: true,
+          barrierLabel: '选择 zip',
+          pageBuilder: (BuildContext ctx, _, __) => Center(
+            child: Material(
+              type: MaterialType.transparency,
+              child: _ZipChooser(zips: zips),
+            ),
+          ),
+        );
+        if (!mounted) return;
+        if (picked != null) {
+          final String? staged = await const MethodChannel('movo/media')
+              .invokeMethod<String>('stageZip', <String, dynamic>{'path': picked});
+          if (!mounted) return;
+          if (staged == null) {
+            _toast('该文件受系统保护，请改用系统选择器导入');
+            picked = null;
+          } else {
+            picked = staged; // cache 里保留原文件名，zipName 展示不受影响
+          }
+        }
+      }
+      if (picked == null || picked.isEmpty) {
+        final FilePickerResult? res = await FilePicker.platform.pickFiles(
+          type: FileType.custom,
+          allowedExtensions: <String>['zip'],
+        );
+        if (res == null || res.files.isEmpty || !mounted) return;
+        picked = res.files.single.path;
+        if (picked == null || picked.isEmpty) return;
+      }
+      final LibraryEntry entry = lib.importZip(picked);
       // 导入即设为当前（否则 importZip 只登记、current 仍是旧包：抽屉里点完
       // 面板变了，一重启又退回上一个包——2026-11-18 真机实测）。
       lib.setCurrent(entry.id);
@@ -3827,5 +3926,195 @@ class _Look {
     final int z = (p.length > 1 ? (int.tryParse(p[1]) ?? 0) : 0).clamp(0, 20);
     final String c = p.length > 2 ? p[2].trim() : '';
     return _Look(s, z, c);
+  }
+}
+
+/// 内置视频选择面板（2026-11-19）：只列系统媒体库里的视频文件——
+/// 「选择时应当自动过滤出支持的格式。现在进入选择没有返回？」的解法：
+/// 不再进系统 DocumentsUI，自己的卡片自带 ✕ 返回，点行即选。
+class _VideoChooser extends StatelessWidget {
+  const _VideoChooser({required this.videos});
+
+  final List<Map<String, dynamic>> videos;
+
+  static String _fmtSize(dynamic bytes) {
+    final double b = (bytes is num ? bytes : 0).toDouble();
+    if (b >= 1024 * 1024 * 1024) return '${(b / 1024 / 1024 / 1024).toStringAsFixed(1)}GB';
+    if (b >= 1024 * 1024) return '${(b / 1024 / 1024).toStringAsFixed(1)}MB';
+    return '${(b / 1024).toStringAsFixed(0)}KB';
+  }
+
+  static String _fmtDuration(dynamic ms) {
+    final int m = ((ms is num ? ms : 0) / 60000).floor();
+    final int s = (((ms is num ? ms : 0) % 60000) / 1000).round();
+    return '$m:${s.toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: MediaQuery.of(context).size.width * 0.62,
+      constraints: const BoxConstraints(maxHeight: 520),
+      decoration: BoxDecoration(
+        color: const Color(0xFF131A22),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0x554ECCA3)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // 头部：标题 + ✕ 返回（用户：系统选择器「没有返回」）。
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+            child: Row(
+              children: <Widget>[
+                const Text(
+                  '选择视频壁纸',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                  tooltip: '返回',
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Colors.white12),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: videos.length,
+              itemBuilder: (BuildContext _, int i) {
+                final Map<String, dynamic> v = videos[i];
+                return InkWell(
+                  onTap: () => Navigator.of(context).pop(v['path'] as String),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.videocam, color: Color(0xFF4ECCA3), size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            (v['name'] ?? '').toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${_fmtDuration(v['duration'])} · ${_fmtSize(v['size'])}',
+                          style: const TextStyle(color: Colors.white38, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 内置 zip 选择面板（2026-11-19 用户：「导入 zip 也是同理，原来的太差了」）：
+/// 只列媒体库里的 zip、自带 ✕ 返回；点行回传原始路径（由原生 stageZip 搬运）。
+class _ZipChooser extends StatelessWidget {
+  const _ZipChooser({required this.zips});
+
+  final List<Map<String, dynamic>> zips;
+
+  static String _fmtSize(dynamic bytes) {
+    final double b = (bytes is num ? bytes : 0).toDouble();
+    if (b >= 1024 * 1024 * 1024) return '${(b / 1024 / 1024 / 1024).toStringAsFixed(1)}GB';
+    if (b >= 1024 * 1024) return '${(b / 1024 / 1024).toStringAsFixed(1)}MB';
+    return '${(b / 1024).toStringAsFixed(0)}KB';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: MediaQuery.of(context).size.width * 0.62,
+      constraints: const BoxConstraints(maxHeight: 520),
+      decoration: BoxDecoration(
+        color: const Color(0xFF131A22),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0x554ECCA3)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 4, 6),
+            child: Row(
+              children: <Widget>[
+                const Text(
+                  '选择面板 zip',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const Spacer(),
+                IconButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                  tooltip: '返回',
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: Colors.white12),
+          Flexible(
+            child: ListView.builder(
+              shrinkWrap: true,
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: zips.length,
+              itemBuilder: (BuildContext _, int i) {
+                final Map<String, dynamic> z = zips[i];
+                return InkWell(
+                  onTap: () => Navigator.of(context).pop(z['path'] as String),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    child: Row(
+                      children: <Widget>[
+                        const Icon(Icons.folder_zip, color: Color(0xFF4ECCA3), size: 20),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            (z['name'] ?? '').toString(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          _fmtSize(z['size']),
+                          style: const TextStyle(color: Colors.white38, fontSize: 11),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
