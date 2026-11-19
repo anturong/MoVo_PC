@@ -159,9 +159,14 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     return l.allPages[i].folderId;
   }
 
+  /// 皮肤编辑草稿：抽屉打开期间编辑器实时回传的皮肤（未保存）。
+  /// 存在时面板整体（顶栏/侧栏/键帽配色）即时换装，关抽屉即还原。
+  PanelSkin? _draftSkin;
+
   /// 皮肤按「当前这一页」取：本页单独设过用它，否则回退面板默认。
-  /// 含自定义皮肤（库顶层 customSkins）。
+  /// 含自定义皮肤（库顶层 customSkins）；编辑草稿优先于一切。
   PanelSkin get _skin {
+    if (_draftSkin != null) return _draftSkin!;
     final LibraryEntry? e = _entry;
     if (e == null) return kPanelSkins.first;
     final List<PanelSkin> customs = _library?.customSkins() ?? const <PanelSkin>[];
@@ -370,6 +375,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
         },
         onPickWallpaper: _pickWallpaper,
         onClearWallpaper: _clearWallpaper,
+        onPreviewSkin: (PanelSkin? d) => setState(() => _draftSkin = d),
         shadow: _shadowForPage(folderId),
         onShadow: (bool on, int dist, int blur, int opacity, int angle) {
           lib.setShadow(
@@ -422,6 +428,8 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
         child: child,
       ),
     );
+    // 关抽屉：丢弃未保存的编辑草稿，回到已保存的皮肤（草稿只在编辑时可见）。
+    if (mounted) setState(() => _draftSkin = null);
     if (!mounted) return;
     if (result is LibraryEntry && result.id != entry.id) {
       lib.setCurrent(result.id);
@@ -782,7 +790,12 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     final PanelSkin skin = _skin;
     final FloatStyle float = _floatStyle;
     // 视频壁纸优先；软拟态与视频壁纸互斥（soft 优先，动效自动关闭）。
-    final File? wallpaper = float == FloatStyle.soft ? null : _wallpaperFile;
+    // 编辑皮肤草稿期间暂停视频壁纸：页面底色/键帽色的改动要直接可见，
+    // 否则视频把皮肤配色整个盖住（2026-11-19 用户「预览直接在主界面」）。
+    final File? wallpaper =
+        _draftSkin != null || float == FloatStyle.soft
+            ? null
+            : _wallpaperFile;
     final bool hasDynamic = wallpaper != null;
     // 玻璃 + 视频叠加时加一层轻压暗 scrim，保文字可读。
     final bool needScrim = hasDynamic && float == FloatStyle.glass;
@@ -1214,6 +1227,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
           pages: l.allPages,
           current: _pageIndex,
           entry: _entry,
+          customs: _library?.customSkins() ?? const <PanelSkin>[],
           scale: s,
           onTap: _goPage,
         ),
@@ -1233,6 +1247,7 @@ class _PageRail extends StatelessWidget {
     required this.pages,
     required this.current,
     required this.entry,
+    required this.customs,
     required this.scale,
     required this.onTap,
   });
@@ -1240,6 +1255,10 @@ class _PageRail extends StatelessWidget {
   final List<MacroPanel> pages;
   final int current;
   final LibraryEntry? entry;
+
+  /// 库里的自定义皮肤：侧栏取色必须走 WithCustom 链路，否则自定义皮肤页
+  /// 会回退到预设第一档（淡绿），和顶栏/键区不同色系（2026-11-19 用户实测）。
+  final List<PanelSkin> customs;
   final double scale;
   final ValueChanged<int> onTap;
 
@@ -1247,8 +1266,9 @@ class _PageRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final double w = (108 * scale).clamp(92.0, 120.0);
     final double rowH = (30 * scale).clamp(24.0, 34.0);
-    final PanelSkin cur = entry?.skinForPage(
+    final PanelSkin cur = entry?.skinForPageWithCustom(
           pages.isEmpty ? null : pages[current.clamp(0, pages.length - 1)].folderId,
+          customs,
         ) ??
         kPanelSkins.first;
     return Container(
@@ -1268,7 +1288,8 @@ class _PageRail extends StatelessWidget {
           final MacroPanel p = pages[i];
           final bool on = i == current;
           final Color dot =
-              (entry?.skinForPage(p.folderId).glowC ?? cur.glowC);
+              (entry?.skinForPageWithCustom(p.folderId, customs).glowC ??
+                  cur.glowC);
           return GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => onTap(i),
@@ -1868,6 +1889,7 @@ class _MacroKeyState extends State<_MacroKey>
 class _SettingsSheet extends StatefulWidget {
   const _SettingsSheet({
     required this.entries,
+    this.onPreviewSkin,
     required this.currentPanelId,
     required this.currentSkinId,
     required this.library,
@@ -1931,6 +1953,9 @@ class _SettingsSheet extends StatefulWidget {
   final VoidCallback onPickWallpaper;
   final VoidCallback onClearWallpaper;
 
+  /// 皮肤编辑实时预览：草稿皮肤（null=清除草稿，回到已保存的皮肤）。
+  final void Function(PanelSkin? skin)? onPreviewSkin;
+
   @override
   State<_SettingsSheet> createState() => _SettingsSheetState();
 }
@@ -1942,6 +1967,7 @@ class _SettingsSheetState extends State<_SettingsSheet>
   late List<PanelSkin> _customs;
   late String _panelId = widget.currentPanelId;
   late String _skinId = widget.currentSkinId;
+  PanelSkin? _draftSkin; // 编辑中的草稿皮肤（实时预览用），保存/切换即清
   late FloatStyle _float = widget.floatStyle;
   late bool _mask = widget.iconMasked;
   late bool _frame = widget.glassFrame;
@@ -2050,8 +2076,9 @@ class _SettingsSheetState extends State<_SettingsSheet>
   int get _pageCount => (_cardCount + _cardsPerPage - 1) ~/ _cardsPerPage;
 
   /// 抽屉当前皮肤（含自定义）：抽屉自身的底色/卡底色/强调色都从它派生。
+  /// 编辑草稿存在时优先用草稿 —— 抽屉配色跟着实时变（2026-11-19）。
   PanelSkin get _skin =>
-      skinByIdWithCustom(_skinId, widget.library.customSkins());
+      _draftSkin ?? skinByIdWithCustom(_skinId, widget.library.customSkins());
 
   /// 抽屉配色（用户 2026-11-18：「这几个应当和皮肤色彩一样」）：
   /// 同一个色相压暗到深色档 —— 既保证白字可读，又不会出现
@@ -2110,7 +2137,11 @@ class _SettingsSheetState extends State<_SettingsSheet>
   /// 当前面板」）——不再 push 二级页，直接嵌在「皮肤」页里就地改。
   /// 传 null = 新建；传皮肤 = 编辑该套。
   void _expandEditor(PanelSkin? existing) {
-    setState(() => _editingSkinId = existing?.id ?? '');
+    setState(() {
+      _editingSkinId = existing?.id ?? '';
+      _draftSkin = null; // 切换编辑对象，旧草稿作废
+    });
+    widget.onPreviewSkin?.call(null);
   }
 
   /// 当前正在内联编辑的皮肤（新建返回 null）。
@@ -2124,7 +2155,11 @@ class _SettingsSheetState extends State<_SettingsSheet>
   }
 
   void _pickSkin(PanelSkin skin) {
-    setState(() => _skinId = skin.id);
+    setState(() {
+      _skinId = skin.id;
+      _draftSkin = null; // 选了正式皮肤，草稿作废
+    });
+    widget.onPreviewSkin?.call(null);
     widget.onSkin(skin);
   }
 
@@ -2360,13 +2395,19 @@ class _SettingsSheetState extends State<_SettingsSheet>
                           library: widget.library,
                           existing: _editingSkin,
                           inline: true,
+                          onPreview: (PanelSkin draft) {
+                            setState(() => _draftSkin = draft);
+                            widget.onPreviewSkin?.call(draft);
+                          },
                           onDone: (PanelSkin? skin) {
                             setState(() {
                               // 保存后编辑器停在「编辑该皮肤」态；删除/清空回新建态。
                               _editingSkinId = skin?.id;
                               _customs = widget.library.customSkins();
                               if (skin != null) _skinId = skin.id;
+                              _draftSkin = null; // 草稿转正/作废
                             });
+                            widget.onPreviewSkin?.call(null);
                             // 保存后立即应用（父级负责按页持久化并刷新面板），
                             // 新皮肤卡已追加到平铺尾部，轮播跟着跳过去看它
                             //（2026-11-19 用户：「保存后加进尾部」）。
@@ -3223,6 +3264,7 @@ class _SkinEditor extends StatefulWidget {
     this.existing,
     this.inline = false,
     this.onDone,
+    this.onPreview,
   });
 
   final MacroLibrary library;
@@ -3234,11 +3276,16 @@ class _SkinEditor extends StatefulWidget {
   /// 内联模式的结果回调：保存=回传皮肤，删除/取消=回传 null。
   final void Function(PanelSkin? skin)? onDone;
 
+  /// 实时预览（2026-11-19 用户：「预览直接在主界面啊」）：每改一处就把
+  /// 草稿皮肤回传，抽屉/面板立即换装，保存前就能看到真实效果。
+  final void Function(PanelSkin skin)? onPreview;
+
   @override
   State<_SkinEditor> createState() => _SkinEditorState();
 }
 
 class _SkinEditorState extends State<_SkinEditor> {
+  PanelSkin? _lastNotified;
   late String _id;
   late TextEditingController _name;
   late TextEditingController _hex;
@@ -3354,23 +3401,67 @@ class _SkinEditorState extends State<_SkinEditor> {
     );
   }
 
+  PanelSkin _draftFromState() => PanelSkin(
+    id: _id, name: _name.text.isEmpty ? '我的皮肤' : _name.text,
+    bgColor: _bg, keyColor: _key, glowColor: _glow,
+    pressedScale: _pressedScale, glow: _glowOn,
+  );
+
+  static bool _sameDraft(PanelSkin a, PanelSkin b) =>
+      a.background == b.background &&
+      a.key == b.key &&
+      a.glowC == b.glowC &&
+      a.name == b.name &&
+      a.pressedScale == b.pressedScale &&
+      a.glow == b.glow;
+
   @override
   Widget build(BuildContext context) {
-    final PanelSkin preview = PanelSkin(
-      id: _id, name: _name.text.isEmpty ? '我的皮肤' : _name.text,
-      bgColor: _bg, keyColor: _key, glowColor: _glow,
-      pressedScale: _pressedScale, glow: _glowOn,
-    );
-    final Widget body = ListView(
-        padding: const EdgeInsets.all(16),
-        children: <Widget>[
+    // 实时预览：本帧构造出的草稿与上次不同（改了颜色/名字/滑杆）就回传。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.onPreview == null) return;
+      final PanelSkin cur = _draftFromState();
+      if (_lastNotified != null && _sameDraft(_lastNotified!, cur)) return;
+      _lastNotified = cur;
+      widget.onPreview!.call(cur);
+    });
+    final List<Widget> bodyChildren = <Widget>[
           // 编辑器内预览块已删（2026-11-19 用户：「预览直接在主界面啊」）——
           // 抽屉是半透明叠加，身后的真实面板就是实时预览，再画一个静态假
           // 键帽纯属多余。
-          TextField(
-            controller: _name,
-            style: const TextStyle(color: Colors.white),
-            decoration: const InputDecoration(labelText: '皮肤名称', labelStyle: TextStyle(color: Colors.white54)),
+          // 名称 + 保存 + 删除压到一行（2026-11-19 用户：「保存和删除完全可
+          // 压到一行」），编辑器整体更紧凑。
+          Row(
+            children: <Widget>[
+              Expanded(
+                // 「皮肤名称」标签也删（2026-11-19 用户：「直接用那几个字」）：
+                // 输入框里直接就是皮肤名字本身。
+                child: TextField(
+                  controller: _name,
+                  onChanged: (_) => setState(() {}),
+                  style: const TextStyle(color: Colors.white),
+                  decoration: const InputDecoration(isDense: true),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: () => _save(_draftFromState()),
+                icon: const Icon(Icons.save, size: 18),
+                label: const Text('保存', style: TextStyle(fontSize: 13)),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4ECCA3),
+                  foregroundColor: Colors.black87,
+                  minimumSize: const Size(0, 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                ),
+              ),
+              if (widget.existing != null)
+                IconButton(
+                  onPressed: _deleteSkin,
+                  tooltip: '删除',
+                  icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+                ),
+            ],
           ),
           const SizedBox(height: 12),
           // 颜色编辑（2026-11-19 用户给出的参考样式）：左列三行「色位按钮 +
@@ -3430,34 +3521,14 @@ class _SkinEditorState extends State<_SkinEditor> {
             value: _glowOn,
             onChanged: (bool v) => setState(() => _glowOn = v),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: ElevatedButton.icon(
-                  onPressed: () => _save(preview),
-                  icon: const Icon(Icons.save),
-                  label: const Text('保存并选用'),
-                  style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF4ECCA3), foregroundColor: Colors.black87),
-                ),
-              ),
-              if (widget.existing != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: OutlinedButton(
-                    onPressed: _deleteSkin,
-                    child: const Text('删除', style: TextStyle(color: Colors.redAccent)),
-                  ),
-                ),
-            ],
-          ),
-        ],
-    );
-    // 内联模式（2026-11-19 用户要求「不要点进去，直接展开到当前面板」）：
-    // 不再推二级页，直接作为抽屉里的一块卡片展开，右侧面板始终可见。
+        ];
+    // 内联模式（2026-11-19 用户要求「不要点进去，直接展开到当前面板」；
+    // 后续追加：「编辑『我的皮肤』」标题太占位无用→删；整块融入外层滚动，
+    // 与轮播统一上下划，不再有内嵌二级滚动）。
     if (widget.inline) {
       return Container(
-        margin: const EdgeInsets.only(top: 10),
+        margin: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: const Color(0xFF131A22),
           borderRadius: BorderRadius.circular(12),
@@ -3466,34 +3537,9 @@ class _SkinEditorState extends State<_SkinEditor> {
           ),
         ),
         child: Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 4, 0),
-              child: Row(
-                children: <Widget>[
-                  Text(
-                    widget.existing == null
-                        ? '新建自定义皮肤'
-                        : '编辑「${widget.existing!.name}」',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const Spacer(),
-                  // 收起按钮已删（2026-11-19 用户定稿）：编辑面板常驻皮肤页下方，
-                  // 「保存并选用」即自动建卡追加到轮播尾部，轮播里不再设「＋新建」卡。
-                ],
-              ),
-            ),
-            // 高度封顶：抽屉本身一整页高，编辑器不能把「自定义皮肤」按钮顶出屏。
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 320),
-              child: body,
-            ),
-          ],
+          children: bodyChildren,
         ),
       );
     }
@@ -3507,7 +3553,10 @@ class _SkinEditorState extends State<_SkinEditor> {
         ),
         iconTheme: const IconThemeData(color: Colors.white70),
       ),
-      body: body,
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: bodyChildren,
+      ),
     );
   }
 
