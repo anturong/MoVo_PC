@@ -2285,7 +2285,10 @@ class _SettingsSheetState extends State<_SettingsSheet>
                         ),
                         Expanded(
                           child: SizedBox(
-                            height: 84,
+                            // 高度压到 52（2026-11-19 用户红框：「占比太高了」
+                            // 「红色高度不就可以」）——卡片矮块化，接近预设
+                            // 色块原始的 48px 设计，编辑面板常驻后页面更紧凑。
+                            height: 52,
                             child: PageView.builder(
                               controller: _groupCtrl,
                               itemCount: _pageCount,
@@ -2945,7 +2948,7 @@ class _SkinTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Container(
-          padding: EdgeInsets.all(compact ? 8 : 12),
+          padding: EdgeInsets.all(compact ? 6 : 12),
           decoration: BoxDecoration(
             border: Border.all(
               color: selected ? skin.glowC : Colors.white12,
@@ -2982,7 +2985,7 @@ class _SkinTile extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              SizedBox(height: compact ? 5 : 8),
               if (!compact)
                 Text(
                   '>_',
@@ -3337,29 +3340,9 @@ class _SkinEditorState extends State<_SkinEditor> {
     final Widget body = ListView(
         padding: const EdgeInsets.all(16),
         children: <Widget>[
-          // 实时预览：一格真实键帽（取当前页浮起风格近似，这里用静态玻璃预览）。
-          Container(
-            height: 90,
-            decoration: BoxDecoration(
-              color: preview.background,
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Center(
-              child: Container(
-                width: 70, height: 60,
-                decoration: BoxDecoration(
-                  color: glassFill(preview.key),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: preview.glowC, width: 1.5),
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(color: Colors.black.withValues(alpha: 0.28), blurRadius: 12, offset: const Offset(0, 4)),
-                  ],
-                ),
-                child: Icon(Icons.dashboard_customize, color: preview.glowC, size: 26),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
+          // 编辑器内预览块已删（2026-11-19 用户：「预览直接在主界面啊」）——
+          // 抽屉是半透明叠加，身后的真实面板就是实时预览，再画一个静态假
+          // 键帽纯属多余。
           TextField(
             controller: _name,
             style: const TextStyle(color: Colors.white),
