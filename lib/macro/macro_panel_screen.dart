@@ -637,6 +637,21 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     _toast('按键震动：${MacroHaptics.vibration ? '开' : '关'}');
   }
 
+  /// 长按 2 秒移除键位：本地记名单（zip 不动），本页立即少这一键。
+  /// 无效键（如目标页被隐藏的「返回」跳页键）就用这个手势清掉。
+  void _removeKey(String? folderId, MacroWidget w) {
+    final MacroLibrary? lib = _library;
+    final LibraryEntry? entry = _entry;
+    if (lib == null || entry == null) return;
+    lib.removeKey(entry.id, folderId ?? '', w.id);
+    setState(() {
+      _entry = lib.currentEntry();
+      _loaded = lib.load(entry.id);
+    });
+    if (MacroHaptics.vibration) MacroHaptics.strong();
+    _toast('已移除：${w.label.isEmpty ? '该键位' : w.label}');
+  }
+
   /// 按钮点击：短按动作 → key 消息；多态按钮同时推进状态。
   Future<void> _onTap(MacroWidget w) async {
     final MacroAction? a = w.shortPressAction;
@@ -1137,6 +1152,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
                 },
                 isAnimatedIcon: (String? guid) => p.isAnimated(guid),
                 onTap: () => _onTap(w),
+                onRemoveKey: () => _removeKey(p.folderId, w),
                 skin: skin,
                 floatStyle: _floatStyle,
                 iconMasked: _maskForPage(p.folderId),
@@ -1389,6 +1405,9 @@ class _MacroKey extends StatefulWidget {
   final File? Function(String? guid) resolveIcon;
   final bool Function(String? guid) isAnimatedIcon;
   final VoidCallback onTap;
+
+  /// 长按 2 秒进度走满后回调（父级落盘移除该键）。不传 = 长按无删除行为。
+  final VoidCallback? onRemoveKey;
   final PanelSkin skin;
   final FloatStyle floatStyle;
   final bool iconMasked;
@@ -1419,6 +1438,7 @@ class _MacroKey extends StatefulWidget {
     required this.resolveIcon,
     required this.isAnimatedIcon,
     required this.onTap,
+    required this.onRemoveKey,
     required this.skin,
     this.floatStyle = FloatStyle.off,
     this.iconMasked = true,
@@ -1434,14 +1454,54 @@ class _MacroKey extends StatefulWidget {
   State<_MacroKey> createState() => _MacroKeyState();
 }
 
-class _MacroKeyState extends State<_MacroKey> {
+class _MacroKeyState extends State<_MacroKey>
+    with SingleTickerProviderStateMixin {
   bool _pressed = false;
   bool _glow = false; // 松手后的余辉标记（约 250ms）
   Timer? _glowTimer;
 
+  // ── 长按删除（2026-11-19 用户：「长按2秒应当出现一个删除进度条。
+  // 时间到自动移除」）──
+  late final AnimationController _rmCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2000),
+  );
+  bool _removing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _rmCtrl.addStatusListener((AnimationStatus st) {
+      if (st != AnimationStatus.completed) return;
+      // 2 秒进度走满：落盘移除并收掉进度条。
+      widget.onRemoveKey?.call();
+      if (mounted) {
+        setState(() {
+          _removing = false;
+          _pressed = false;
+        });
+      }
+      _rmCtrl.value = 0;
+    });
+  }
+
+  void _removeStart() {
+    if (widget.onRemoveKey == null || _removing) return;
+    setState(() => _removing = true);
+    _rmCtrl.forward(from: 0);
+  }
+
+  void _removeCancel() {
+    if (!_removing) return;
+    _rmCtrl.stop();
+    _rmCtrl.value = 0;
+    setState(() => _removing = false);
+  }
+
   @override
   void dispose() {
     _glowTimer?.cancel();
+    _rmCtrl.dispose();
     super.dispose();
   }
 
@@ -1561,7 +1621,13 @@ class _MacroKeyState extends State<_MacroKey> {
       onTapUp: (_) => _onUp(),
       onTapCancel: () => _onUp(),
       onTap: widget.onTap,
-      child: AnimatedScale(
+      onLongPressStart: (_) => _removeStart(),
+      onLongPressEnd: (_) => _removeCancel(),
+      onLongPressCancel: _removeCancel,
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: <Widget>[
+          AnimatedScale(
         scale: _pressed ? skin.pressedScale : 1.0,
         duration: const Duration(milliseconds: 90),
         curve: Curves.easeOut,
@@ -1731,6 +1797,40 @@ class _MacroKeyState extends State<_MacroKey> {
             },
           ),
         ),
+      ),
+        // 长按删除进度条：红色细条从左往右走满 2 秒即移除；键面同步压暗。
+        if (_removing) ...<Widget>[
+          const Positioned.fill(
+            child: IgnorePointer(
+              child: ColoredBox(color: Color(0x22000000)),
+            ),
+          ),
+          Positioned(
+            left: 10,
+            right: 10,
+            bottom: 8,
+            child: IgnorePointer(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: SizedBox(
+                  height: 5,
+                  child: AnimatedBuilder(
+                    animation: _rmCtrl,
+                    builder: (BuildContext _, Widget? __) =>
+                        LinearProgressIndicator(
+                          value: _rmCtrl.value,
+                          backgroundColor: Colors.black54,
+                          valueColor: const AlwaysStoppedAnimation<Color>(
+                            Color(0xFFE5484D),
+                          ),
+                        ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ],
       ),
     );
   }

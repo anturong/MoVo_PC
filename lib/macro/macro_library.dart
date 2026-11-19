@@ -21,6 +21,10 @@ class LibraryEntry {
   /// 每页各自一套皮肤：folderId -> skinId。没记过的页回退到 [skinId]（面板默认）。
   final Map<String, String> pageSkins;
 
+  /// 本机移除的键位：folderId -> 该页被长按 2 秒移除的 widgetId 列表。
+  /// 与隐藏页同 philosophy：zip 原样不动，只是加载时不再出现（2026-11-19）。
+  final Map<String, List<String>> removedKeys;
+
   /// 浮起风格（面板默认）与每页覆盖：folderId -> style 的 wire 值。
   FloatStyle floatStyle;
   final Map<String, String> pageFloatStyles;
@@ -70,6 +74,7 @@ class LibraryEntry {
     this.skinId = 'default',
     List<String> hiddenPages = const <String>[],
     Map<String, String> pageSkins = const <String, String>{},
+    Map<String, List<String>> removedKeys = const <String, List<String>>{},
     this.floatStyle = FloatStyle.off,
     Map<String, String> pageFloatStyles = const <String, String>{},
     this.glassFrame = false,
@@ -89,6 +94,10 @@ class LibraryEntry {
     this.zipName = '',
   }) : hiddenPages = List<String>.of(hiddenPages),
        pageSkins = Map<String, String>.of(pageSkins),
+       removedKeys = <String, List<String>>{
+         for (final MapEntry<String, List<String>> e in removedKeys.entries)
+           e.key: List<String>.of(e.value),
+       },
        pageFloatStyles = Map<String, String>.of(pageFloatStyles),
        pageGlassFrames = Map<String, String>.of(pageGlassFrames),
        pageBgVideos = Map<String, String>.of(pageBgVideos),
@@ -129,6 +138,7 @@ class LibraryEntry {
     'skinId': skinId,
     if (hiddenPages.isNotEmpty) 'hiddenPages': hiddenPages,
     if (pageSkins.isNotEmpty) 'pageSkins': pageSkins,
+    if (removedKeys.isNotEmpty) 'removedKeys': removedKeys,
     'floatStyle': floatStyle.wire,
     if (pageFloatStyles.isNotEmpty) 'pageFloatStyles': pageFloatStyles,
     'glassFrame': glassFrame,
@@ -221,6 +231,17 @@ class LibraryEntry {
         if (k.toString().isNotEmpty) perLook[k.toString()] = v.toString();
       });
     }
+    final Map<String, List<String>> perRemoved = <String, List<String>>{};
+    if (j['removedKeys'] is Map) {
+      (j['removedKeys'] as Map<dynamic, dynamic>).forEach((
+        dynamic k,
+        dynamic v,
+      ) {
+        if (k.toString().isEmpty || v is! List) return;
+        perRemoved[k.toString()] =
+            v.map((dynamic e) => e.toString()).toList(growable: false);
+      });
+    }
     return LibraryEntry(
       id: id.isEmpty ? DateTime.now().microsecondsSinceEpoch.toString() : id,
       name: (j['name'] ?? '未命名面板').toString(),
@@ -230,6 +251,7 @@ class LibraryEntry {
       hiddenPages:
           hidden.map((dynamic e) => e.toString()).toList(growable: false),
       pageSkins: perPage,
+      removedKeys: perRemoved,
       floatStyle: floatStyle,
       pageFloatStyles: perFloat,
       glassFrame: j['glassFrame'] is bool ? j['glassFrame'] as bool : false,
@@ -629,23 +651,41 @@ class MacroLibrary {
   /// 从库里加载某面板（不重复解压）。目录缺失返回 null。
   ///
   /// 已删（隐藏）的页在这里过滤掉：zip 原样保留，只是加载时不出现。
+  /// 页内的「长按移除键位」（[removedKeys]）也在这里剥离，同样不动 zip。
   MacroLoadedPanel? load(String id) {
     final Directory d = Directory('${_panels.path}/$id');
     if (!d.existsSync()) return null;
     try {
       final MacroLoadedPanel loaded = const MacroZipLoader().loadFromDir(d.path);
       final Set<String> hidden = hiddenPagesOf(id);
-      if (hidden.isEmpty) return loaded;
       final List<MacroPanel> visible =
           loaded.allPages
               .where((MacroPanel p) => !hidden.contains(p.folderId))
               .toList(growable: false);
+      // 键级移除：长按 2 秒删掉的键从各页剥离。
+      final List<MacroPanel> stripped = visible.map((MacroPanel p) {
+        final Set<String> rm = removedKeysOf(id, p.folderId);
+        if (rm.isEmpty) return p;
+        final List<MacroWidget> keep =
+            p.widgets.where((MacroWidget w) => !rm.contains(w.id)).toList();
+        if (keep.length == p.widgets.length) return p;
+        return MacroPanel(
+          id: p.id,
+          name: p.name,
+          rows: p.rows,
+          columns: p.columns,
+          widgets: List<MacroWidget>.unmodifiable(keep),
+          iconPaths: p.iconPaths,
+          folderId: p.folderId,
+          animatedIcons: p.animatedIcons,
+        );
+      }).toList(growable: false);
       // 兜底：万一全被隐藏（异常数据），别让面板整块消失。
-      if (visible.isEmpty) return loaded;
+      if (stripped.isEmpty) return loaded;
       return MacroLoadedPanel(
-        panel: visible.first,
+        panel: stripped.first,
         rootDir: loaded.rootDir,
-        pages: visible,
+        pages: stripped,
       );
     } catch (_) {
       return null;
@@ -658,6 +698,28 @@ class MacroLibrary {
       if (e.id == id) return e.hiddenPages.toSet();
     }
     return const <String>{};
+  }
+
+  /// 某页被本机移除的键位（widgetId 集合）。
+  Set<String> removedKeysOf(String id, String folderId) {
+    for (final LibraryEntry e in entries()) {
+      if (e.id == id) return (e.removedKeys[folderId] ?? const <String>[]).toSet();
+    }
+    return const <String>{};
+  }
+
+  /// 移除一个键位（长按 2 秒自动删除的落盘动作）。zip 不动，本地记名单。
+  void removeKey(String id, String folderId, String widgetId) {
+    if (folderId.isEmpty || widgetId.isEmpty) return;
+    final List<LibraryEntry> list = entries();
+    for (final LibraryEntry e in list) {
+      if (e.id != id) continue;
+      final List<String> list4page =
+          e.removedKeys.putIfAbsent(folderId, () => <String>[]);
+      if (!list4page.contains(widgetId)) list4page.add(widgetId);
+      _save(list, currentId());
+      break;
+    }
   }
 
   /// 隐藏一页（本地行为，不改 zip）。返回隐藏后剩下的页数。
