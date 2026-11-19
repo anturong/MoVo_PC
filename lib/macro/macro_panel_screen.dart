@@ -446,14 +446,19 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
     final LibraryEntry? entry = _entry;
     if (lib == null || entry == null) return;
     try {
+      // 用系统原生的「视频」类型（MIME video/*）。不能走 FileType.custom：
+      // file_picker 8.x 在 Android 上对 webm/mkv/mov 等扩展名没有 MIME 映射，
+      // SAF 选择器会列不出文件或直接报错（2026-11-19 用户「导入 mp4 失败」）。
       final FilePickerResult? res = await FilePicker.platform.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: <String>['mp4', 'webm', 'mov', 'mkv'],
+        type: FileType.video,
       );
       if (res == null || res.files.isEmpty || !mounted) return;
       final String src = res.files.first.path ?? '';
       if (src.isEmpty) return;
-      final String ext = src.split('.').last.toLowerCase();
+      final String ext0 = src.split('.').last.toLowerCase();
+      final String ext = <String>['mp4', 'webm', 'mov', 'mkv'].contains(ext0)
+          ? ext0
+          : 'mp4';
       final String name = 'wp_${DateTime.now().microsecondsSinceEpoch}.$ext';
       if (!lib.wallpapersDir.existsSync()) {
         lib.wallpapersDir.createSync(recursive: true);
