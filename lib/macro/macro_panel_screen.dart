@@ -1913,11 +1913,11 @@ class _SettingsSheetState extends State<_SettingsSheet>
   }
   int _page = 0;
 
-  /// 平铺卡片流（2026-11-19 用户定稿：「全部平铺连续翻」「保存后加进尾部」）：
-  /// 18 个预设色块在前、自定义皮肤卡跟在尾部、最后固定一张「＋新建」，
-  /// 每页 3 张连续翻页，没有分组标题；保存的新皮肤追加到尾部并自动跳过去。
+  /// 平铺卡片流（2026-11-19 用户定稿）：18 个预设色块在前、自定义皮肤卡
+  /// 跟在尾部，每页 3 张连续翻页，没有分组标题、没有「＋新建」卡 —— 创建
+  /// 入口就是下方常驻的编辑面板（点「保存并选用」自动追加到尾部）。
   static const int _cardsPerPage = 3;
-  int get _cardCount => kPanelSkins.length + _customs.length + 1;
+  int get _cardCount => kPanelSkins.length + _customs.length;
   int get _pageCount => (_cardCount + _cardsPerPage - 1) ~/ _cardsPerPage;
 
   /// 抽屉当前皮肤（含自定义）：抽屉自身的底色/卡底色/强调色都从它派生。
@@ -2035,29 +2035,8 @@ class _SettingsSheetState extends State<_SettingsSheet>
         ],
       );
     }
-    if (index >= _cardCount) return const SizedBox.shrink();
-    // 尾部固定的「＋新建」卡。
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: () => _expandEditor(null),
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border.all(color: Colors.white24),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: const Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: <Widget>[
-              Icon(Icons.add_circle_outline, size: 20, color: Colors.white54),
-              SizedBox(height: 4),
-              Text('新建', style: TextStyle(color: Colors.white54, fontSize: 12)),
-            ],
-          ),
-        ),
-      ),
-    );
+    // 「＋新建」卡已删（2026-11-19 用户定稿）：创建入口 = 下方常驻编辑面板。
+    return const SizedBox.shrink();
   }
 
   /// 平铺一页：3 张同级卡片撑满页高。
@@ -2238,16 +2217,21 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       ],
                     ),
                     const SizedBox(height: 12),
-                    if (_editingSkinId != null)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                        child: _SkinEditor(
+                    // 编辑面板常驻（2026-11-19 用户定稿：「没有新建，我的图就是
+                    // 直接展开状态」）：默认新建态，点卡上 ✏️ 载入对应皮肤。
+                    // ValueKey 保证新建/编辑切换时编辑器整体重建（内部状态按
+                    // existing 重新初始化，不会串味）。
+                    Padding(
+                      key: ValueKey<String?>(_editingSkinId),
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                      child: _SkinEditor(
                           library: widget.library,
                           existing: _editingSkin,
                           inline: true,
                           onDone: (PanelSkin? skin) {
                             setState(() {
-                              _editingSkinId = null;
+                              // 保存后编辑器停在「编辑该皮肤」态；删除/清空回新建态。
+                              _editingSkinId = skin?.id;
                               _customs = widget.library.customSkins();
                               if (skin != null) _skinId = skin.id;
                             });
@@ -2595,13 +2579,15 @@ class _SettingsSheetState extends State<_SettingsSheet>
           '角度',
           _shadowAngle.toDouble(),
           0,
-          355,
+          360,
           '°',
           (double v) {
-            setState(() => _shadowAngle = normalizeAngle(v.round()));
+            // 本地保留 0..360（拖到最右显示 360°，滑块不跳回）；落盘时
+            // _pushShadow 里 % 360 归一（360≡0，同一方向）。
+            setState(() => _shadowAngle = v.round());
             _pushShadow();
           },
-          divisions: 71,
+          divisions: 72,
         ),
         Padding(
           padding: const EdgeInsets.only(bottom: 4),
@@ -3385,15 +3371,8 @@ class _SkinEditorState extends State<_SkinEditor> {
                     ),
                   ),
                   const Spacer(),
-                  IconButton(
-                    onPressed: () => widget.onDone?.call(null),
-                    icon: const Icon(
-                      Icons.expand_less,
-                      color: Colors.white54,
-                      size: 20,
-                    ),
-                    tooltip: '收起',
-                  ),
+                  // 收起按钮已删（2026-11-19 用户定稿）：编辑面板常驻皮肤页下方，
+                  // 「保存并选用」即自动建卡追加到轮播尾部，轮播里不再设「＋新建」卡。
                 ],
               ),
             ),
