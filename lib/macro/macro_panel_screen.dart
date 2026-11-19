@@ -2172,31 +2172,62 @@ class _SettingsSheetState extends State<_SettingsSheet>
     final int ci = index - kPanelSkins.length;
     if (ci < _customs.length) {
       final PanelSkin s = _customs[ci];
-      return Stack(
-        clipBehavior: Clip.none,
-        children: <Widget>[
-          _SkinTile(
-            skin: s,
-            selected: s.id == _skinId,
-            onTap: () => _pickSkin(s),
-            compact: true,
-          ),
-          Positioned(
-            top: 2,
-            right: 2,
-            child: InkWell(
-              onTap: () => _expandEditor(s),
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: const BoxDecoration(
-                  color: Color(0xAA000000),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(Icons.edit, size: 12, color: Colors.white70),
+      final bool sel = s.id == _skinId;
+      // 细条形态：名字 + 三色带（底/键/发光）+ ✏️，全部一行排完。
+      return Material(
+        color: s.background,
+        borderRadius: BorderRadius.circular(8),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => _pickSkin(s),
+          child: Container(
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: sel ? s.glowC : Colors.white12,
+                width: sel ? 2 : 1,
               ),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    s.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: sel ? s.glowC : Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(3),
+                  child: SizedBox(
+                    width: 27,
+                    height: 10,
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(child: ColoredBox(color: s.background)),
+                        Expanded(child: ColoredBox(color: s.key)),
+                        Expanded(child: ColoredBox(color: s.glowC)),
+                      ],
+                    ),
+                  ),
+                ),
+                InkWell(
+                  onTap: () => _expandEditor(s),
+                  child: const Padding(
+                    padding: EdgeInsets.all(3),
+                    child: Icon(Icons.edit, size: 11, color: Colors.white70),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       );
     }
     // 「＋新建」卡已删（2026-11-19 用户定稿）：创建入口 = 下方常驻编辑面板。
@@ -2339,15 +2370,17 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       children: <Widget>[
                         IconButton(
                           onPressed: () => _goPage(-1),
-                          icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 28),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(width: 40, height: 26),
+                          icon: const Icon(Icons.chevron_left, color: Colors.white70, size: 22),
                           tooltip: '上一页',
                         ),
                         Expanded(
                           child: SizedBox(
-                            // 高度压到 52（2026-11-19 用户红框：「占比太高了」
-                            // 「红色高度不就可以」）——卡片矮块化，接近预设
-                            // 色块原始的 48px 设计，编辑面板常驻后页面更紧凑。
-                            height: 52,
+                            // 高度压到 22（2026-11-19 用户：「还是高，三分之一
+                            // 就够用了」）——细色条形态，文字/色带横排。
+                            height: 22,
                             child: PageView.builder(
                               controller: _groupCtrl,
                               itemCount: _pageCount,
@@ -2361,7 +2394,10 @@ class _SettingsSheetState extends State<_SettingsSheet>
                         ),
                         IconButton(
                           onPressed: () => _goPage(1),
-                          icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 28),
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(width: 40, height: 26),
+                          icon: const Icon(Icons.chevron_right, color: Colors.white70, size: 22),
                           tooltip: '下一页',
                         ),
                       ],
@@ -2947,119 +2983,36 @@ class _ShadeBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 细色条形态（2026-11-19 用户：「三分之一就够用了」）：22px 高，
+    // 名字左置、选中勾右置，一行排完。
     return Material(
       color: skin.background,
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(8),
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(8),
         onTap: () => Navigator.of(context).pop(skin),
         child: Container(
-          // 高度随轮播页撑满（Row stretch），平铺模式卡片与自定义卡同高。
           decoration: BoxDecoration(
             border: Border.all(
               color: selected ? skin.glowC : Colors.white12,
               width: selected ? 2 : 1,
             ),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(8),
           ),
-          padding: const EdgeInsets.all(8),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.end,
-            crossAxisAlignment: CrossAxisAlignment.start,
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Row(
             children: <Widget>[
-              if (selected)
-                const Icon(Icons.check_circle, color: Colors.white, size: 18)
-              else
-                const SizedBox(height: 18),
-              const Spacer(),
               Text(
                 skin.name.split(' · ').last,
                 style: TextStyle(
                   color: Colors.white.withValues(alpha: 0.85),
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SkinTile extends StatelessWidget {
-  const _SkinTile({
-    required this.skin,
-    required this.selected,
-    required this.onTap,
-    this.compact = false,
-  });
-
-  final PanelSkin skin;
-  final bool selected;
-  final VoidCallback onTap;
-
-  /// 紧凑模式（「我的皮肤」组页内使用）：高度与预设色块对齐（约 58px），
-  /// 收窄内边距并去掉底部 '>_' 装饰，避免 Column 溢出被裁。
-  final bool compact;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: skin.background,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Container(
-          padding: EdgeInsets.all(compact ? 6 : 12),
-          decoration: BoxDecoration(
-            border: Border.all(
-              color: selected ? skin.glowC : Colors.white12,
-              width: selected ? 2 : 1,
-            ),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                skin.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected ? skin.glowC : Colors.white,
-                  fontSize: 13,
+                  fontSize: 10,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               const Spacer(),
-              // 色带预览（底色 → 按键色 → 发光色），照参考主题卡。
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: SizedBox(
-                  height: 20,
-                  width: double.infinity,
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(child: Container(color: skin.background)),
-                      Expanded(child: Container(color: skin.key)),
-                      Expanded(child: Container(color: skin.glowC)),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(height: compact ? 5 : 8),
-              if (!compact)
-                Text(
-                  '>_',
-                  style: TextStyle(
-                    color: selected ? skin.glowC : Colors.white38,
-                    fontSize: 13,
-                    fontFamily: 'monospace',
-                  ),
-                ),
+              if (selected)
+                const Icon(Icons.check_circle, color: Colors.white, size: 13),
             ],
           ),
         ),
@@ -3067,6 +3020,7 @@ class _SkinTile extends StatelessWidget {
     );
   }
 }
+
 
 /// HSV 取色面：横向饱和度、纵向明度，右缘一条色相竖条（截图参考样式）。
 ///
