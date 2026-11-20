@@ -77,13 +77,9 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "listZips" -> {
-                        // zip 是非媒体文件：A13+ 必须持有「所有文件访问」，
-                        // 只有 READ_MEDIA_VIDEO 时 MediaStore 根本不返回行。
-                        if (!hasAllFiles()) {
-                            result.success(emptyList<Map<String, Any>>())
-                        } else {
-                            result.success(listZips())
-                        }
+                        // 2141：不再用 hasAllFiles() 当前置门（厂商 ROM 误报会
+                        // 直接返回空）；listZips 内部 File API 直扫 + MediaStore 兜底。
+                        result.success(listZips())
                     }
                     "requestAllFiles" -> requestAllFiles(result)
                     // 把选中的 zip 原生搬运到 cache（保留原文件名）：
@@ -414,24 +410,30 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun listZips(): List<Map<String, Any>> {
+        // 2141 诊断：把每一步打到 logcat，定位 A16 平板上返回空的根因。
+        android.util.Log.d("MoVoZip", "listZips enter hasAllFiles=${hasAllFiles()}")
         // 2140：Android 16 上 MediaStore.Files 按 DATA 过滤返回空（真机 vivo 平板
-        // 实测，shell 能查到行、应用查不到），所以持有「所有文件访问」时直接用
-        // File API 扫常用目录（Download/Documents/DCIM 各两层），MediaStore 只作
-        // 兜底。挂载点用 Environment.getExternalStorageDirectory()，别写死路径。
-        if (hasAllFiles()) {
+        // 实测，shell 能查到行、应用查不到），所以直接用 File API 扫常用目录；
+        // 不依赖 hasAllFiles() 前置判断——部分厂商 ROM 上该 API 误报，直接扫、扫到即用。
+        run {
             val out = mutableListOf<Map<String, Any>>()
             try {
                 val root = android.os.Environment.getExternalStorageDirectory()
+                android.util.Log.d("MoVoZip", "root=${root.absolutePath} canRead=${root.canRead()}")
                 val dirs = listOf("Download", "Documents", "DCIM", "MoVo")
                 for (d in dirs) {
                     val dir = java.io.File(root, d)
+                    val before = out.size
                     scanZips(dir, 0, out)
+                    android.util.Log.d("MoVoZip", "dir=$d exists=${dir.exists()}+${out.size - before}")
                 }
+                android.util.Log.d("MoVoZip", "fileScan total=${out.size}")
                 if (out.isNotEmpty()) {
-                    out.sortByDescending { it["mtime"] as Long }
+                    out.sortByDescending { (it["mtime"] as? Long) ?: 0L }
                     return out
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.e("MoVoZip", "fileScan err=${e.message}", e)
             }
         }
         val out = mutableListOf<Map<String, Any>>()
