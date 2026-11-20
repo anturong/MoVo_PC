@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../bt/key_sound.dart';
+import '../services/app_log.dart';
 import '../services/orientation.dart';
 import '../screens/home_screen.dart' show hostCategorySheetOpener, hostConnectOpener;
 import '../services/pad_bridge.dart';
@@ -547,21 +548,26 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
       List<dynamic> raw = <dynamic>[];
       final bool mediaOk =
           await ch.invokeMethod<bool>('requestVideoPerm') ?? false;
+      AppLog.log('D', 'Media', 'listDeviceZips requestVideoPerm=$mediaOk');
       if (mediaOk) {
         raw = await ch.invokeMethod<List<dynamic>>('listZips') ?? <dynamic>[];
       }
+      AppLog.log('D', 'Media', 'listDeviceZips 首轮 listZips=${raw.length}');
       if (raw.isEmpty) {
         final bool granted =
             await ch.invokeMethod<bool>('requestAllFiles') ?? false;
-        if (granted) {
-          raw = await ch.invokeMethod<List<dynamic>>('listZips') ?? <dynamic>[];
-        }
+        AppLog.log('D', 'Media', 'listDeviceZips requestAllFiles=$granted');
+        // 2142：不再因权限 API 返回 false 就放弃重查——原生侧 listZips 已不依赖
+        // 权限门，这里无条件再查一次，避免 ROM 误报把功能自断。
+        raw = await ch.invokeMethod<List<dynamic>>('listZips') ?? <dynamic>[];
+        AppLog.log('D', 'Media', 'listDeviceZips 重查 listZips=${raw.length}');
       }
       return raw
           .whereType<Map>()
           .map((Map m) => Map<String, dynamic>.from(m))
           .toList();
-    } catch (_) {
+    } catch (e) {
+      AppLog.error('Media', e);
       return const <Map<String, dynamic>>[];
     }
   }
@@ -595,6 +601,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
       // 拿不到列表或搬运失败时回退系统选择器。
       String? picked;
       final List<Map<String, dynamic>> zips = await _listDeviceZips();
+      AppLog.log('I', 'Import', '导入 zip：内置列表返回 ${zips.length} 个');
       if (!mounted) return;
       if (zips.isNotEmpty) {
         picked = await showGeneralDialog<String>(
@@ -614,14 +621,17 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
               .invokeMethod<String>('stageZip', <String, dynamic>{'path': picked});
           if (!mounted) return;
           if (staged == null) {
+            AppLog.log('W', 'Import', 'stageZip 失败，回退系统选择器 picked=$picked');
             _toast('该文件受系统保护，请改用系统选择器导入');
             picked = null;
           } else {
+            AppLog.log('I', 'Import', 'stageZip 成功 -> $staged');
             picked = staged; // cache 里保留原文件名，zipName 展示不受影响
           }
         }
       }
       if (picked == null || picked.isEmpty) {
+        AppLog.log('I', 'Import', '走系统文件选择器');
         final FilePickerResult? res = await FilePicker.platform.pickFiles(
           type: FileType.custom,
           allowedExtensions: <String>['zip'],

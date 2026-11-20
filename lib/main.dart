@@ -4,9 +4,13 @@ import 'bt/bt_keyboard_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/qr_scanner_screen.dart';
 import 'services/orientation.dart';
+import 'services/runtime_log.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // 2142：先装运行日志（落盘 10 天滚动 + 全局异常捕获），越早越好——
+  // 启动阶段抛的异常也要能被记录下来。
+  RuntimeLog.install();
   // 冷启动先锁竖屏：手持横屏时首页不会先闪一帧横屏再转回来。
   // 键盘页 BtKeyboardScreen 会在自己的 initState 里改锁横屏。
   lockPortraitOnly();

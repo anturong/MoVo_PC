@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../services/app_log.dart';
 import '../services/orientation.dart';
+import '../services/runtime_log.dart';
 import '../version.dart';
 
 class DebugScreen extends StatefulWidget {
@@ -14,6 +15,9 @@ class DebugScreen extends StatefulWidget {
 
 class _DebugScreenState extends State<DebugScreen> {
   String _logs = '';
+  // 0 = 落盘日志（10 天滚动，全面）；1 = 本次内存日志。
+  int _source = 0;
+  bool _loading = false;
 
   @override
   void initState() {
@@ -29,16 +33,42 @@ class _DebugScreenState extends State<DebugScreen> {
     super.dispose();
   }
 
-  void _refresh() {
+  Future<void> _refresh() async {
+    setState(() => _loading = true);
+    final String text = _source == 0
+        ? await AppLog.readDisk(maxLines: 3000)
+        : AppLog.text;
+    if (!mounted) return;
     setState(() {
-      final text = AppLog.text;
       _logs = text.isEmpty ? '日志为空' : text;
+      _loading = false;
     });
   }
 
-  void _clear() {
-    AppLog.clear();
+  void _switchSource(int source) {
+    setState(() => _source = source);
     _refresh();
+  }
+
+  Future<void> _clear() async {
+    AppLog.clear();
+    if (_source == 0) await RuntimeLog.clearDisk();
+    _refresh();
+  }
+
+  Widget _sourceChip(String label, int source) {
+    final bool active = _source == source;
+    return SizedBox(
+      height: 40,
+      child: TextButton(
+        onPressed: () => _switchSource(source),
+        style: TextButton.styleFrom(
+          foregroundColor: active ? const Color(0xFF4ECCA3) : Colors.white54,
+          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+        ),
+        child: Text(label),
+      ),
+    );
   }
 
   void _copy() {
@@ -78,6 +108,15 @@ class _DebugScreenState extends State<DebugScreen> {
             onPressed: _clear,
           ),
         ],
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(40),
+          child: Row(
+            children: [
+              _sourceChip('落盘（10天）', 0),
+              _sourceChip('本次内存', 1),
+            ],
+          ),
+        ),
       ),
       body: Stack(
         children: [
@@ -96,13 +135,15 @@ class _DebugScreenState extends State<DebugScreen> {
               ),
             ),
           ),
+          if (_loading)
+            const Center(child: CircularProgressIndicator(color: Color(0xFF4ECCA3))),
           Positioned(
             left: 0,
             right: 0,
             bottom: 4,
             child: Center(
               child: Text(
-                'v${AppVersion.version}',
+                'v${AppVersion.version} · ${_source == 0 ? "落盘/10天" : "内存/本次"}',
                 style: const TextStyle(
                   fontSize: 10,
                   color: Color(0xFF555555),

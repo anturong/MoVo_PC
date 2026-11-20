@@ -63,29 +63,64 @@ class MainActivity : FlutterActivity() {
         // 持屏通道：面板/键盘当遥控器用时不能自动熄屏——熄屏会把 WSS 挂起，
         // 回到面板时看着「已连接」其实按键全丢（用户 2026-11-18 实测）。
         // FLAG_KEEP_SCREEN_ON 不需要 WAKE_LOCK 权限，窗口不可见即自动失效。
-        // 视频媒体库通道：内置视频选择面板用（查 MediaStore 只列视频文件，
-        // 替代系统 DocumentsUI——那边不认自定义扩展、也没有明确的返回钮）。
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "movo/media")
+        // 运行日志通道：Dart 侧 AppLog 与全局异常经此写入落盘文件（10 天滚动）。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "movo/log")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "append" -> {
+                        val level = call.argument<String>("level") ?: "I"
+                        val tag = call.argument<String>("tag") ?: "Dart"
+                        val msg = call.argument<String>("msg") ?: ""
+                        MoVoLog.fromDart(level, tag, msg)
+                        result.success(null)
+                    }
+                    "read" -> result.success(MoVoLog.read(call.argument<Int>("maxLines") ?: 2000))
+                    "clear" -> {
+                        MoVoLog.clear()
+                        result.success(null)
+                    }
+                    "exportPath" -> result.success(MoVoLog.exportPath())
+                    else -> result.notImplemented()
+                }
+            }
+        // 视频媒体库通道：内置视频选择面板用（查 MediaStore 只列视频文件，
+        // 替代系统 DocumentsUI——那边不认自定义扩展、也没有明确的返回钮）。
+        // 2142 重构：所有 handler 统一走 guardedMedia { }，异常不外泄、每步记 MoVoLog。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "movo/media")
+            .setMethodCallHandler { call, result ->
+                val t0 = System.currentTimeMillis()
+                when (call.method) {
                     "requestVideoPerm" -> requestVideoPerm(result)
-                    "listVideos" -> {
-                        if (!hasVideoPerm()) {
-                            result.success(emptyList<Map<String, Any>>())
+                    "listVideos" -> guardedMedia("listVideos", result) {
+                        val has = hasVideoPerm()
+                        MoVoLog.d("MoVoMedia", "listVideos hasVideoPerm=$has")
+                        if (!has) {
+                            MoVoLog.w("MoVoMedia", "listVideos 权限缺失，返回空（调用方回退系统选择器）")
+                            emptyList<Map<String, Any>>()
                         } else {
-                            result.success(listVideos())
+                            val list = listVideos()
+                            MoVoLog.i("MoVoMedia", "listVideos 返回 ${list.size} 条，耗时 ${System.currentTimeMillis() - t0}ms")
+                            list
                         }
                     }
-                    "listZips" -> {
-                        // 2141：不再用 hasAllFiles() 当前置门（厂商 ROM 误报会
-                        // 直接返回空）；listZips 内部 File API 直扫 + MediaStore 兜底。
-                        result.success(listZips())
+                    "listZips" -> guardedMedia("listZips", result) {
+                        // 2141/2142：不用任何权限 API 当前置门（厂商 ROM 误报曾致整条
+                        // 功能自断）；listZips 内部 File API 直扫 + MediaStore 兜底。
+                        val list = listZips()
+                        MoVoLog.i("MoVoMedia", "listZips 返回 ${list.size} 条，耗时 ${System.currentTimeMillis() - t0}ms")
+                        list
                     }
                     "requestAllFiles" -> requestAllFiles(result)
                     // 把选中的 zip 原生搬运到 cache（保留原文件名）：
                     // A13+ 分区存储下 Dart 端 File 读其他应用的非媒体文件会被拒，
                     // 原生端先走 File，被拒再走 MediaStore 流。
-                    "stageZip" -> result.success(stageZip(call.argument<String>("path") ?: ""))
+                    "stageZip" -> guardedMedia("stageZip", result) {
+                        val path = call.argument<String>("path") ?: ""
+                        MoVoLog.d("MoVoMedia", "stageZip path=$path")
+                        val staged = stageZip(path)
+                        MoVoLog.i("MoVoMedia", "stageZip ${if (staged == null) "失败" else "成功 -> $staged"}，耗时 ${System.currentTimeMillis() - t0}ms")
+                        staged
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -269,16 +304,18 @@ class MainActivity : FlutterActivity() {
         if (requestCode == REQ_ALLFILES) {
             val pending = pendingMedia
             pendingMedia = null
-            pending?.success(hasAllFiles())
+            val granted = hasAllFiles()
+            MoVoLog.i("MoVoMedia", "REQ_ALLFILES 结果 granted=$granted（注意：部分 ROM 会误报）")
+            pending?.success(granted)
             return
         }
         if (requestCode == REQ_MEDIA) {
             val pending = pendingMedia
             pendingMedia = null
-            pending?.success(
-                grantResults.isNotEmpty() &&
-                    grantResults[0] == PackageManager.PERMISSION_GRANTED
-            )
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            MoVoLog.i("MoVoMedia", "REQ_MEDIA 结果 granted=$granted")
+            pending?.success(granted)
             return
         }
         if (requestCode != REQ_MIC) return
@@ -331,6 +368,30 @@ class MainActivity : FlutterActivity() {
         return "services=[${services.joinToString(",")}] imes=[${imes.joinToString(",")}] secure=$secure"
     }
 
+    /**
+     * 2142 兜底阶梯的统一守卫：handler 内部任何异常都在这里收口，
+     * 记一条带机型信息的日志后给调用方一个安全的空值，绝不把异常抛回 Dart
+     * （抛回去会让整条 import 流程走进 catch、静默回退系统选择器，现场无法还原）。
+     */
+    private inline fun <reified T> guardedMedia(
+        method: String,
+        result: MethodChannel.Result,
+        block: () -> T,
+    ) {
+        try {
+            result.success(block())
+        } catch (e: Exception) {
+            MoVoLog.e("MoVoMedia", "$method 未捕获异常（brand=${Build.BRAND} sdk=${Build.VERSION.SDK_INT}）", e)
+            val fallback: Any? = when (T::class) {
+                List::class -> emptyList<Any>()
+                String::class -> null
+                Boolean::class -> false
+                else -> null
+            }
+            result.success(fallback)
+        }
+    }
+
     private fun hasAllFiles(): Boolean =
         android.os.Environment.isExternalStorageManager()
 
@@ -373,8 +434,25 @@ class MainActivity : FlutterActivity() {
         requestPermissions(arrayOf(perm), REQ_MEDIA)
     }
 
-    /** 系统媒体库里的全部视频：按加入时间倒序，路径/名称/大小/时长。 */
+    /**
+     * 系统媒体库里的全部视频：按加入时间倒序，路径/名称/大小/时长。
+     * 兜底阶梯：MediaStore 查询（主）→ File API 直扫常用目录（备）。
+     * 与 zip 同源思路——部分 ROM 的 MediaStore 查询返回空但文件确实在。
+     * 任一层异常都记录后继续，绝不因单点失败让整条功能自断。
+     */
     private fun listVideos(): List<Map<String, Any>> {
+        val primary = queryVideosMediaStore()
+        if (primary.isNotEmpty()) {
+            MoVoLog.i("MoVoMedia", "listVideos 主路径(MediaStore)命中 ${primary.size} 条")
+            return primary
+        }
+        MoVoLog.w("MoVoMedia", "listVideos 主路径为空，降级 File API 直扫视频目录")
+        val fallback = scanVideoFiles()
+        MoVoLog.i("MoVoMedia", "listVideos 备用路径(File)返回 ${fallback.size} 条")
+        return fallback
+    }
+
+    private fun queryVideosMediaStore(): List<Map<String, Any>> {
         val out = mutableListOf<Map<String, Any>>()
         val proj = arrayOf(
             MediaStore.Video.Media.DISPLAY_NAME,
@@ -388,55 +466,88 @@ class MainActivity : FlutterActivity() {
                 proj, null, null,
                 "${MediaStore.Video.Media.DATE_ADDED} DESC",
             )?.use { c ->
-                val iName = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-                val iData = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
-                val iSize = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-                val iDur = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+                val iName = c.getColumnIndex(MediaStore.Video.Media.DISPLAY_NAME)
+                val iData = c.getColumnIndex(MediaStore.Video.Media.DATA)
+                val iSize = c.getColumnIndex(MediaStore.Video.Media.SIZE)
+                val iDur = c.getColumnIndex(MediaStore.Video.Media.DURATION)
                 while (c.moveToNext()) {
-                    val path = c.getString(iData) ?: continue
+                    val path = if (iData >= 0) (c.getString(iData) ?: "") else ""
                     if (path.isEmpty()) continue
                     out.add(mapOf(
                         "path" to path,
-                        "name" to (c.getString(iName) ?: path.substringAfterLast('/')),
-                        "size" to c.getLong(iSize),
-                        "duration" to c.getLong(iDur),
+                        "name" to if (iName >= 0) (c.getString(iName) ?: path.substringAfterLast('/')) else path.substringAfterLast('/'),
+                        "size" to if (iSize >= 0) c.getLong(iSize) else 0L,
+                        "duration" to if (iDur >= 0) c.getLong(iDur) else 0L,
                     ))
                 }
             }
-        } catch (_: Exception) {
-            // 查询失败返回已收集的部分，空列表由 Dart 侧回退系统选择器。
+        } catch (e: Exception) {
+            MoVoLog.w("MoVoMedia", "queryVideosMediaStore 异常: ${e.message}", e)
         }
         return out
     }
 
-    private fun listZips(): List<Map<String, Any>> {
-        // 2141 诊断：把每一步打到 logcat，定位 A16 平板上返回空的根因。
-        android.util.Log.d("MoVoZip", "listZips enter hasAllFiles=${hasAllFiles()}")
-        // 2140：Android 16 上 MediaStore.Files 按 DATA 过滤返回空（真机 vivo 平板
-        // 实测，shell 能查到行、应用查不到），所以直接用 File API 扫常用目录；
-        // 不依赖 hasAllFiles() 前置判断——部分厂商 ROM 上该 API 误报，直接扫、扫到即用。
-        run {
-            val out = mutableListOf<Map<String, Any>>()
-            try {
-                val root = android.os.Environment.getExternalStorageDirectory()
-                android.util.Log.d("MoVoZip", "root=${root.absolutePath} canRead=${root.canRead()}")
-                val dirs = listOf("Download", "Documents", "DCIM", "MoVo")
-                for (d in dirs) {
-                    val dir = java.io.File(root, d)
-                    val before = out.size
-                    scanZips(dir, 0, out)
-                    android.util.Log.d("MoVoZip", "dir=$d exists=${dir.exists()}+${out.size - before}")
-                }
-                android.util.Log.d("MoVoZip", "fileScan total=${out.size}")
-                if (out.isNotEmpty()) {
-                    out.sortByDescending { (it["mtime"] as? Long) ?: 0L }
-                    return out
-                }
-            } catch (e: Exception) {
-                android.util.Log.e("MoVoZip", "fileScan err=${e.message}", e)
-            }
-        }
+    /** 备用：File API 直扫 Download/Movies/DCIM 两层，按扩展名识别视频。 */
+    private fun scanVideoFiles(): List<Map<String, Any>> {
         val out = mutableListOf<Map<String, Any>>()
+        val exts = setOf("mp4", "webm", "mkv", "mov", "3gp")
+        try {
+            val root = android.os.Environment.getExternalStorageDirectory()
+            for (d in listOf("Download", "Movies", "DCIM")) {
+                scanFilesByExt(java.io.File(root, d), 0, exts, out) { f ->
+                    mapOf(
+                        "path" to f.absolutePath,
+                        "name" to f.name,
+                        "size" to f.length(),
+                        "duration" to 0L,
+                        "mtime" to f.lastModified(),
+                    )
+                }
+            }
+            out.sortByDescending { (it["mtime"] as? Long) ?: 0L }
+        } catch (e: Exception) {
+            MoVoLog.w("MoVoMedia", "scanVideoFiles 异常: ${e.message}", e)
+        }
+        return out
+    }
+
+    /**
+     * 列出 zip：兜底阶梯 = File API 直扫（主）→ MediaStore.Files 查询（备）。
+     * 2141 根因：不能用 hasAllFiles()/isExternalStorageManager() 当前置门——
+     * 厂商 ROM 上该 API 会误报 false，让整条功能自断。这里彻底不问权限，
+     * 直接扫、扫到即用；只有两层都空才返回空列表（Dart 侧回退系统选择器）。
+     */
+    private fun listZips(): List<Map<String, Any>> {
+        // 主路径：File API 直扫常用目录。
+        val primary = mutableListOf<Map<String, Any>>()
+        try {
+            val root = android.os.Environment.getExternalStorageDirectory()
+            MoVoLog.d("MoVoZip", "fileScan root=${root.absolutePath} canRead=${root.canRead()} hasAllFiles=${hasAllFiles()}")
+            for (d in listOf("Download", "Documents", "DCIM", "MoVo")) {
+                val dir = java.io.File(root, d)
+                val before = primary.size
+                scanFilesByExt(dir, 0, setOf("zip"), primary) { f ->
+                    mapOf(
+                        "path" to f.absolutePath,
+                        "name" to f.name,
+                        "size" to f.length(),
+                        "mtime" to f.lastModified(),
+                    )
+                }
+                MoVoLog.d("MoVoZip", "dir=$d exists=${dir.exists()} +${primary.size - before}")
+            }
+            if (primary.isNotEmpty()) {
+                primary.sortByDescending { (it["mtime"] as? Long) ?: 0L }
+                MoVoLog.i("MoVoZip", "主路径(File)命中 ${primary.size} 个 zip")
+                return primary
+            }
+            MoVoLog.w("MoVoZip", "主路径(File)为空，降级 MediaStore.Files 查询")
+        } catch (e: Exception) {
+            MoVoLog.e("MoVoZip", "fileScan 异常: ${e.message}", e)
+        }
+
+        // 备用路径：MediaStore.Files 查询（部分机型 File API 被分区存储挡住时）。
+        val fallback = mutableListOf<Map<String, Any>>()
         try {
             val collection = MediaStore.Files.getContentUri("external")
             val proj = arrayOf(
@@ -450,26 +561,34 @@ class MainActivity : FlutterActivity() {
                 arrayOf("%.zip"),
                 "${MediaStore.Files.FileColumns.DATE_ADDED} DESC",
             )?.use { c ->
-                val iName = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DISPLAY_NAME)
-                val iData = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.DATA)
-                val iSize = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns.SIZE)
+                val iName = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
+                val iData = c.getColumnIndex(MediaStore.Files.FileColumns.DATA)
+                val iSize = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE)
                 while (c.moveToNext()) {
-                    val path = c.getString(iData) ?: continue
+                    val path = if (iData >= 0) (c.getString(iData) ?: "") else ""
                     if (path.isEmpty()) continue
-                    out.add(mapOf(
+                    fallback.add(mapOf(
                         "path" to path,
-                        "name" to (c.getString(iName) ?: path.substringAfterLast('/')),
-                        "size" to c.getLong(iSize),
+                        "name" to if (iName >= 0) (c.getString(iName) ?: path.substringAfterLast('/')) else path.substringAfterLast('/'),
+                        "size" to if (iSize >= 0) c.getLong(iSize) else 0L,
                     ))
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            MoVoLog.w("MoVoZip", "MediaStore 兜底异常: ${e.message}", e)
         }
-        return out
+        MoVoLog.i("MoVoZip", "备用路径(MediaStore)返回 ${fallback.size} 个 zip")
+        return fallback
     }
 
-    /** 递归扫 zip（限两层深），条目含 mtime 供排序。 */
-    private fun scanZips(dir: java.io.File, depth: Int, out: MutableList<Map<String, Any>>) {
+    /** 递归扫指定扩展名的文件（限两层深），mapper 由调用方构造条目。 */
+    private fun scanFilesByExt(
+        dir: java.io.File,
+        depth: Int,
+        exts: Set<String>,
+        out: MutableList<Map<String, Any>>,
+        mapper: (java.io.File) -> Map<String, Any>,
+    ) {
         if (depth > 2) return
         val files = try {
             dir.listFiles() ?: return
@@ -478,29 +597,38 @@ class MainActivity : FlutterActivity() {
         }
         for (f in files) {
             if (f.isDirectory) {
-                scanZips(f, depth + 1, out)
-            } else if (f.name.endsWith(".zip", ignoreCase = true) && f.length() > 0) {
-                out.add(mapOf(
-                    "path" to f.absolutePath,
-                    "name" to f.name,
-                    "size" to f.length(),
-                    "mtime" to f.lastModified(),
-                ))
+                scanFilesByExt(f, depth + 1, exts, out, mapper)
+            } else if (f.length() > 0 && exts.any { f.name.endsWith(".$it", ignoreCase = true) }) {
+                out.add(mapper(f))
             }
         }
     }
 
-    /** 原生搬运 zip 到 cache（保留原文件名）；返回暂存路径，失败返回 null。 */
+    /**
+     * 原生搬运 zip 到 cache（保留原文件名）；兜底阶梯：
+     * ① File 直读（分区存储可直读时最快）→ ② MediaStore 按 DATA 查 ID 取流 →
+     * ③ 直接把传入 path 当 content:// Uri 开流（系统选择器返回的常是 Uri）。
+     * 全失败才返回 null（Dart 提示改用系统选择器）。
+     */
     private fun stageZip(path: String): String? {
         if (path.isEmpty()) return null
-        val dest = java.io.File(cacheDir, path.substringAfterLast('/'))
+        val name = path.substringAfterLast('/').substringBefore('?')
+        val dest = java.io.File(cacheDir, name.ifEmpty { "staged.zip" })
+
+        // ① File 直读
         try {
             java.io.File(path).inputStream().use { input ->
                 dest.outputStream().use { output -> input.copyTo(output) }
             }
-            return dest.absolutePath
-        } catch (_: Exception) {
+            if (dest.length() > 0) {
+                MoVoLog.i("MoVoMedia", "stageZip 层① File直读成功 size=${dest.length()}")
+                return dest.absolutePath
+            }
+        } catch (e: Exception) {
+            MoVoLog.d("MoVoMedia", "stageZip 层① File直读失败: ${e.message}")
         }
+
+        // ② MediaStore 按 DATA 查 ID 取流
         try {
             val collection = MediaStore.Files.getContentUri("external")
             contentResolver.query(
@@ -515,11 +643,33 @@ class MainActivity : FlutterActivity() {
                     contentResolver.openInputStream(uri)?.use { input ->
                         dest.outputStream().use { output -> input.copyTo(output) }
                     }
+                    if (dest.length() > 0) {
+                        MoVoLog.i("MoVoMedia", "stageZip 层② MediaStore流成功 size=${dest.length()}")
+                        return dest.absolutePath
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            MoVoLog.d("MoVoMedia", "stageZip 层② MediaStore流失败: ${e.message}")
+        }
+
+        // ③ 传入 path 本身是 content:// Uri（系统选择器/外部 App 分享场景）
+        try {
+            if (path.startsWith("content://")) {
+                val uri = android.net.Uri.parse(path)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (dest.length() > 0) {
+                    MoVoLog.i("MoVoMedia", "stageZip 层③ 直接Uri流成功 size=${dest.length()}")
                     return dest.absolutePath
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            MoVoLog.d("MoVoMedia", "stageZip 层③ 直接Uri流失败: ${e.message}")
         }
+
+        MoVoLog.w("MoVoMedia", "stageZip 三层全失败 path=$path")
         return null
     }
 

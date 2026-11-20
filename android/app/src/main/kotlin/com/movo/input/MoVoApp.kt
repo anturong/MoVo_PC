@@ -16,6 +16,8 @@ import android.util.Log
 class MoVoApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        // 2142：落盘运行日志先初始化（10 天滚动），后续所有关键路径经 MoVoLog 记录。
+        MoVoLog.init(this)
         Log.d("MoVoHid", "MoVoApp.onCreate，兜底检查 HID 常驻服务")
         try {
             HidKeepAliveService.ensureRunning(this)
