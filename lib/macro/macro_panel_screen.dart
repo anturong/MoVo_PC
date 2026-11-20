@@ -2117,8 +2117,12 @@ class _SettingsSheetState extends State<_SettingsSheet>
   late int _labelSizePx = widget.labelSizePx;
   late String _labelColor = widget.labelColor;
 
-  /// 内联皮肤编辑器的展开目标：null=收起；''=新建；否则是自定义皮肤 id。
+  /// 内联皮肤编辑器的展开目标：null/''=新建；否则是自定义皮肤 id。
   String? _editingSkinId;
+
+  /// 每次切换/保存后自增，强制重建编辑器。否则连续两次「新建」的 ValueKey
+  /// 相同，第二套会沿用第一套的 uuid 覆盖它（2026-11-20「只能保存一个」）。
+  int _editorEpoch = 0;
 
   void _pushLook() =>
       widget.onLook(_iconScale, _labelSizePx, _labelColor);
@@ -2287,6 +2291,7 @@ class _SettingsSheetState extends State<_SettingsSheet>
   void _expandEditor(PanelSkin? existing) {
     setState(() {
       _editingSkinId = existing?.id ?? '';
+      _editorEpoch++;
       _draftSkin = null; // 切换编辑对象，旧草稿作废
     });
     widget.onPreviewSkin?.call(null);
@@ -2562,7 +2567,9 @@ class _SettingsSheetState extends State<_SettingsSheet>
                     // ValueKey 保证新建/编辑切换时编辑器整体重建（内部状态按
                     // existing 重新初始化，不会串味）。
                     Padding(
-                      key: ValueKey<String?>(_editingSkinId),
+                      key: ValueKey<String>(
+                        '${_editingSkinId ?? ''}@$_editorEpoch',
+                      ),
                       padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                       child: _SkinEditor(
                           library: widget.library,
@@ -2574,8 +2581,12 @@ class _SettingsSheetState extends State<_SettingsSheet>
                           },
                           onDone: (PanelSkin? skin) {
                             setState(() {
-                              // 保存后编辑器停在「编辑该皮肤」态；删除/清空回新建态。
-                              _editingSkinId = skin?.id;
+                              // 保存/删除后都回到「新建草稿」态：想再存一套直接
+                              // 改色按保存即可；改旧的点芯片上的 ✏️ 载入。
+                              // 旧版保存后停在编辑态，第二次保存就覆盖了同一套
+                              //（2026-11-20 用户：「现在自定义只能保存一个了」）。
+                              _editingSkinId = '';
+                              _editorEpoch++; // 强制换 uuid，绝不复用刚存的 id
                               _customs = widget.library.customSkins();
                               if (skin != null) _skinId = skin.id;
                               _draftSkin = null; // 草稿转正/作废
@@ -3113,10 +3124,12 @@ class _PanelCard extends StatelessWidget {
   }
 }
 
-/// 单档色块：整块是底色预览，点按即选；选中时发光描边 + 角标勾。
 /// 皮肤芯片（2026-11-20 修正清单「芯片统一样式」）：预设/自定义同款 ——
-/// 44 高胶囊、宽度由内容决定、名字+三色带；选中态发光色描边；
+/// 44 高胶囊、宽度由内容决定、名字 + 键区缩略图；选中态发光色描边；
 /// 自定义芯片带 ✏️ 就地编辑。
+///
+/// 旧版只画两色细带，浅底色上根本看不出这套皮肤铺到界面是什么样；现在
+/// 缩略图直接用皮肤的 底色/键色/发光色 画一小块键区，选哪套一眼可见。
 class _SkinChip extends StatelessWidget {
   const _SkinChip({
     super.key,
@@ -3133,8 +3146,74 @@ class _SkinChip extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onEdit;
 
+  /// 40×26 的「界面缩略图」：底色铺满，2×3 小键帽取键色，其中一个键用
+  /// 发光色高亮——三色同时出现，且呈现的是铺到面板上的样子而非色条。
+  Widget _preview() {
+    final bool light =
+        ThemeData.estimateBrightnessForColor(skin.background) ==
+        Brightness.light;
+    return Container(
+      width: 40,
+      height: 26,
+      decoration: BoxDecoration(
+        color: skin.background,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: light ? Colors.black26 : Colors.white24,
+          width: 0.8,
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(3),
+        child: Column(
+          children: <Widget>[
+            for (int r = 0; r < 2; r++) ...<Widget>[
+              Expanded(
+                child: Row(
+                  children: <Widget>[
+                    for (int c = 0; c < 3; c++) ...<Widget>[
+                      Expanded(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(
+                            horizontal: 1.2,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                r == 0 && c == 1
+                                    ? Color.lerp(
+                                      skin.glowC,
+                                      skin.key,
+                                      0.35,
+                                    )
+                                    : skin.key,
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    // 莫兰迪浅色档是浅底，白字会糊成一片（用户截图反馈）；按底色亮度切字色。
+    final bool light =
+        ThemeData.estimateBrightnessForColor(skin.background) ==
+        Brightness.light;
+    final Color textColor =
+        selected
+            ? (light
+                ? Color.lerp(skin.glowC, Colors.black, 0.55)!
+                : skin.glowC)
+            : (light ? Colors.black87 : Colors.white.withValues(alpha: 0.88));
     return Material(
       color: skin.background,
       borderRadius: BorderRadius.circular(22),
@@ -3143,7 +3222,7 @@ class _SkinChip extends StatelessWidget {
         onTap: onTap,
         child: Container(
           height: 44,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 11),
           decoration: BoxDecoration(
             border: Border.all(
               color: selected ? skin.glowC : Colors.white12,
@@ -3157,33 +3236,23 @@ class _SkinChip extends StatelessWidget {
               Text(
                 label,
                 style: TextStyle(
-                  color: selected
-                      ? skin.glowC
-                      : Colors.white.withValues(alpha: 0.88),
+                  color: textColor,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              const SizedBox(width: 8),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: SizedBox(
-                  width: 30,
-                  height: 12,
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(child: ColoredBox(color: skin.key)),
-                      Expanded(child: ColoredBox(color: skin.glowC)),
-                    ],
-                  ),
-                ),
-              ),
+              const SizedBox(width: 6),
+              _preview(),
               if (onEdit != null)
                 InkWell(
                   onTap: onEdit,
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(Icons.edit, size: 14, color: Colors.white70),
+                  child: Padding(
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.edit,
+                      size: 14,
+                      color: light ? Colors.black54 : Colors.white70,
+                    ),
                   ),
                 ),
             ],
