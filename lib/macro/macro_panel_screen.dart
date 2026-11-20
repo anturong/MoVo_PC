@@ -604,7 +604,7 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
       AppLog.log('I', 'Import', '导入 zip：内置列表返回 ${zips.length} 个');
       if (!mounted) return;
       if (zips.isNotEmpty) {
-        picked = await showGeneralDialog<String>(
+        final String? chosen = await showGeneralDialog<String>(
           context: context,
           barrierDismissible: true,
           barrierLabel: '选择 zip',
@@ -616,18 +616,23 @@ class _MacroPanelScreenState extends State<MacroPanelScreen>
           ),
         );
         if (!mounted) return;
-        if (picked != null) {
-          final String? staged = await const MethodChannel('movo/media')
-              .invokeMethod<String>('stageZip', <String, dynamic>{'path': picked});
-          if (!mounted) return;
-          if (staged == null) {
-            AppLog.log('W', 'Import', 'stageZip 失败，回退系统选择器 picked=$picked');
-            _toast('该文件受系统保护，请改用系统选择器导入');
-            picked = null;
-          } else {
-            AppLog.log('I', 'Import', 'stageZip 成功 -> $staged');
-            picked = staged; // cache 里保留原文件名，zipName 展示不受影响
-          }
+        if (chosen == null) {
+          // 用户主动点 ✕ / 点背景取消 ≠ 内置列表不可用。直接结束本次导入，
+          // 绝不能回退系统选择器（2026-11-20 真机报「取消后出了系统面板」）。
+          AppLog.log('I', 'Import', '用户在内置 zip 面板取消，结束导入，不回退系统选择器');
+          return;
+        }
+        picked = chosen;
+        final String? staged = await const MethodChannel('movo/media')
+            .invokeMethod<String>('stageZip', <String, dynamic>{'path': picked});
+        if (!mounted) return;
+        if (staged == null) {
+          AppLog.log('W', 'Import', 'stageZip 失败，回退系统选择器 picked=$picked');
+          _toast('该文件受系统保护，请改用系统选择器导入');
+          picked = null;
+        } else {
+          AppLog.log('I', 'Import', 'stageZip 成功 -> $staged');
+          picked = staged; // cache 里保留原文件名，zipName 展示不受影响
         }
       }
       if (picked == null || picked.isEmpty) {
@@ -2082,6 +2087,10 @@ class _SettingsSheetState extends State<_SettingsSheet>
   int _chipPages = 1;
   int _chipActive = 0;
   late List<PanelSkin> _customs;
+  /// 面板卡列表的可变副本（2026-11-20：widget.entries 是打开抽屉时的快照，
+  /// library.entries() 每次读索引都生成新对象；删除后必须同步这个副本，
+  /// 否则 setState 重建抽屉卡片仍在，表现为「删除不马上刷新」）。
+  List<LibraryEntry> _entries = const <LibraryEntry>[];
   late String _panelId = widget.currentPanelId;
   late String _skinId = widget.currentSkinId;
   PanelSkin? _draftSkin; // 编辑中的草稿皮肤（实时预览用），保存/切换即清
@@ -2202,7 +2211,8 @@ class _SettingsSheetState extends State<_SettingsSheet>
   void initState() {
     super.initState();
     _customs = widget.library.customSkins();
-    for (final LibraryEntry e in widget.entries) {
+    _entries = List<LibraryEntry>.from(widget.entries);
+    for (final LibraryEntry e in _entries) {
       _loadedPanels[e.id] = widget.library.load(e.id);
     }
     _chipCtrl.addListener(_syncChipMetrics);
@@ -2446,10 +2456,10 @@ class _SettingsSheetState extends State<_SettingsSheet>
                 ListView(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                   children: <Widget>[
-                    Text('切换面板 · 共 ${widget.entries.length} 个（皮肤随面板各自保留）',
+                    Text('切换面板 · 共 ${_entries.length} 个（皮肤随面板各自保留）',
                         style: const TextStyle(color: Colors.white54, fontSize: 12)),
                     const SizedBox(height: 8),
-                    for (final LibraryEntry e in widget.entries) ...<Widget>[
+                    for (final LibraryEntry e in _entries) ...<Widget>[
                       _PanelCard(
                         entry: e,
                         loaded: _loadedPanels[e.id],
@@ -2462,13 +2472,19 @@ class _SettingsSheetState extends State<_SettingsSheet>
                             ? null
                             : () {
                                 widget.library.remove(e.id);
+                                // 同步本地快照并立即重建：卡片当场消失、计数当场减一，
+                                // 不等关抽屉再开（2026-11-20「删除不马上刷新」）。
+                                setState(() {
+                                  _entries.removeWhere(
+                                      (LibraryEntry x) => x.id == e.id);
+                                  _loadedPanels.remove(e.id);
+                                });
                                 widget.onDeletePanel(e);
-                                setState(() {});
                               },
                       ),
                       const SizedBox(height: 8),
                     ],
-                    if (widget.entries.isEmpty)
+                    if (_entries.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 24),
                         child: Center(
