@@ -2074,6 +2074,16 @@ class _SettingsSheet extends StatefulWidget {
   State<_SettingsSheet> createState() => _SettingsSheetState();
 }
 
+/// 设置抽屉宽度（逻辑 px）：按屏高分档，替代旧版固定屏宽 55%。
+/// 小屏手机横屏 (~360-420dp) 收窄给面板留视野；平板横屏 (~826dp) 不撑散；
+/// 大屏比例再降并设上限，避免超宽拉伸；下限保证三列色编区放得下。
+/// 顶层公开纯函数便于单测覆盖各档边界。
+double settingsSheetWidthFor(double width, double height) {
+  if (height <= 500) return (width * 0.44).clamp(380.0, 450.0).toDouble();
+  if (height <= 900) return (width * 0.46).clamp(460.0, 600.0).toDouble();
+  return (width * 0.40).clamp(500.0, 680.0).toDouble();
+}
+
 class _SettingsSheetState extends State<_SettingsSheet>
     with SingleTickerProviderStateMixin {
 
@@ -2391,7 +2401,12 @@ class _SettingsSheetState extends State<_SettingsSheet>
     });
     // 左侧抽屉（2107 形态）+ 顶部三分页 Tab（2026-11-18 用户定稿：太长→分页）。
     // 每页只显示自己的功能段，页面内部各自滚动；8px 栅格、44/96 两种可点高度。
-    final double w = MediaQuery.of(context).size.width * 0.55;
+    // 宽度按逻辑屏高分档（2026-11-20 用户：「大小屏体验不一样，小屏太大、大屏不适配」）：
+    // 旧版固定屏宽 55% 在平板上太宽（内容撑散）、手机横屏上又占去大半视野。
+    // 逻辑高度：手机横屏 ~360-420dp、平板横屏 ~826dp（density=400→dpr=2.5）。
+    // 收窄后有上限，大屏不再无限拉伸；下限保证三列色编区（140/52/flex）放得下。
+    final Size mq = MediaQuery.of(context).size;
+    final double w = settingsSheetWidthFor(mq.width, mq.height);
     return Container(
       width: w,
       height: double.infinity,
