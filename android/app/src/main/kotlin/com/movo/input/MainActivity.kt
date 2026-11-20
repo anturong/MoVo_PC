@@ -414,6 +414,26 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun listZips(): List<Map<String, Any>> {
+        // 2140：Android 16 上 MediaStore.Files 按 DATA 过滤返回空（真机 vivo 平板
+        // 实测，shell 能查到行、应用查不到），所以持有「所有文件访问」时直接用
+        // File API 扫常用目录（Download/Documents/DCIM 各两层），MediaStore 只作
+        // 兜底。挂载点用 Environment.getExternalStorageDirectory()，别写死路径。
+        if (hasAllFiles()) {
+            val out = mutableListOf<Map<String, Any>>()
+            try {
+                val root = android.os.Environment.getExternalStorageDirectory()
+                val dirs = listOf("Download", "Documents", "DCIM", "MoVo")
+                for (d in dirs) {
+                    val dir = java.io.File(root, d)
+                    scanZips(dir, 0, out)
+                }
+                if (out.isNotEmpty()) {
+                    out.sortByDescending { it["mtime"] as Long }
+                    return out
+                }
+            } catch (_: Exception) {
+            }
+        }
         val out = mutableListOf<Map<String, Any>>()
         try {
             val collection = MediaStore.Files.getContentUri("external")
@@ -444,6 +464,28 @@ class MainActivity : FlutterActivity() {
         } catch (_: Exception) {
         }
         return out
+    }
+
+    /** 递归扫 zip（限两层深），条目含 mtime 供排序。 */
+    private fun scanZips(dir: java.io.File, depth: Int, out: MutableList<Map<String, Any>>) {
+        if (depth > 2) return
+        val files = try {
+            dir.listFiles() ?: return
+        } catch (_: Exception) {
+            return
+        }
+        for (f in files) {
+            if (f.isDirectory) {
+                scanZips(f, depth + 1, out)
+            } else if (f.name.endsWith(".zip", ignoreCase = true) && f.length() > 0) {
+                out.add(mapOf(
+                    "path" to f.absolutePath,
+                    "name" to f.name,
+                    "size" to f.length(),
+                    "mtime" to f.lastModified(),
+                ))
+            }
+        }
     }
 
     /** 原生搬运 zip 到 cache（保留原文件名）；返回暂存路径，失败返回 null。 */
