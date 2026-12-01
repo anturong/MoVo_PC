@@ -43,16 +43,17 @@ void main() {
     messenger.setMockMethodCallHandler(SystemChannels.platform, null);
   });
 
-  Future<void> pumpPcScreen(WidgetTester tester) async {
+  Future<void> pumpScreen(WidgetTester tester,
+      {InputMode mode = InputMode.pcKeyboard}) async {
     tester.view.physicalSize = const Size(1600, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
-      const MaterialApp(
+      MaterialApp(
         home: BtKeyboardScreen(
           initialPadOpen: false,
           alreadyStarted: true,
-          initialMode: InputMode.pcKeyboard,
+          initialMode: mode,
         ),
       ),
     );
@@ -92,7 +93,7 @@ void main() {
 
   testWidgets('PC 模式点 CAPS → 宿主推 caps:false 后灯仍然亮',
       (WidgetTester tester) async {
-    await pumpPcScreen(tester);
+    await pumpScreen(tester);
 
     final Color dark = capLabelColor(tester);
     await tester.tap(find.text('CAPS'));
@@ -114,7 +115,7 @@ void main() {
 
   testWidgets('PC 模式点 NUM / SCR：宿主推送后同样保持本地状态',
       (WidgetTester tester) async {
-    await pumpPcScreen(tester);
+    await pumpScreen(tester);
 
     Color colorOf(String label) =>
         tester.widget<Text>(find.text(label)).style!.color!;
@@ -132,6 +133,32 @@ void main() {
     await pushHostState(tester, caps: false, num: false, scroll: false);
     expect(colorOf('NUM'), numLit);
     expect(colorOf('SCR'), scrLit);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV 模式按 Caps Lock 键帽 → 灯翻亮，宿主连续 false 不抹掉，真变化才纠正',
+      (WidgetTester tester) async {
+    await pumpScreen(tester, mode: InputMode.tvKeyboard);
+    expect(find.text('Caps Lock'), findsOneWidget,
+        reason: 'TV 布局的 Caps 键帽标签是 Caps Lock（不是 Caps）');
+
+    final Color dark = capLabelColor(tester);
+    await tester.tap(find.text('Caps Lock'));
+    await tester.pump();
+    final Color lit = capLabelColor(tester);
+    expect(lit, isNot(dark), reason: 'TV 键帽按下必须本机先翻灯');
+
+    // 连续两次相同 false：不得抹掉本地灯。
+    await pushHostState(tester, caps: false, num: false, scroll: false);
+    await pushHostState(tester, caps: false, num: false, scroll: false);
+    expect(capLabelColor(tester), lit);
+
+    // 主机真回传 true（与旧值不同）→ 纠正为亮；再回 false → 纠正为灭。
+    await pushHostState(tester, caps: true, num: false, scroll: false);
+    expect(capLabelColor(tester), lit);
+    await pushHostState(tester, caps: false, num: false, scroll: false);
+    expect(capLabelColor(tester), dark,
+        reason: '主机值真的变化时要按主机值纠正');
     expect(tester.takeException(), isNull);
   });
 }

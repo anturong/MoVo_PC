@@ -333,8 +333,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         if (!mounted) return;
         setState(() {
           // 先拿新旧值比对、把主机已确认的锁键 pending 清掉，再覆盖 _state。
+          final bool oldCaps = _state['caps'] == true;
+          final bool oldNum = _state['num'] == true;
+          final bool oldScroll = _state['scroll'] == true;
           _confirmLocksFromHost(s);
           _state = s;
+          // 主机只有在**值真的变了**时才纠正本地灯；连续相同的 false
+          // （TV 主机大多不回 LED / PC 无 HID）绝不能把本地翻的灯抹掉。
+          if ((s['caps'] == true) != oldCaps) _localCaps = s['caps'] == true;
+          if ((s['num'] == true) != oldNum) _localNum = s['num'] == true;
+          if ((s['scroll'] == true) != oldScroll) {
+            _localScroll = s['scroll'] == true;
+          }
           if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
           if (s['legacySource'] is String) {
             _legacySource = s['legacySource'] as String;
@@ -816,10 +826,26 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       setState(() => _fnLatch = !_fnLatch);
       return;
     }
-    // PC/飞行：Caps 键帽也翻本地灯（宿主不回 LED，不翻就像没按）。
-    if (_wssOnly && k.label == 'Caps') {
-      final bool before = _localCaps ?? _state['caps'] == true;
-      setState(() => _localCaps = !before);
+    // 锁键：按 HID 动作码识别并本机先翻灯，不依赖键帽标签。
+    // TV 布局标签是 'Caps Lock'（旧判断 `label == 'Caps'` 永远不成立），
+    // 且 TV 主机大多不回 Caps LED；PC 布局则根本没有 Caps 键帽。
+    final String? lockKey = lockStateKeyOf(k.action?.code ?? -1);
+    if (lockKey != null) {
+      final bool before = switch (lockKey) {
+        'caps' => _localCaps ?? _state['caps'] == true,
+        'num' => _localNum ?? _state['num'] == true,
+        _ => _localScroll ?? _state['scroll'] == true,
+      };
+      setState(() {
+        switch (lockKey) {
+          case 'caps':
+            _localCaps = !before;
+          case 'num':
+            _localNum = !before;
+          default:
+            _localScroll = !before;
+        }
+      });
     }
     if (k.modifier != null) {
       final int m = k.modifier!;
@@ -996,14 +1022,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         ? (wssOnline ? 'MoVo PC' : '未连接设备')
         : (_state['device']?.toString() ?? '');
     final bool connected = _wssOnly ? wssOnline : st == 'connected';
-    // PC/飞行走 WSS：锁灯只认本地值，宿主推送恒 false 不能覆盖（2148 真机缺陷）。
-    final bool caps =
-        _wssOnly ? (_localCaps ?? _state['caps'] == true) : _state['caps'] == true;
-    final bool num =
-        _wssOnly ? (_localNum ?? _state['num'] == true) : _state['num'] == true;
-    final bool scr = _wssOnly
-        ? (_localScroll ?? _state['scroll'] == true)
-        : _state['scroll'] == true;
+    // 锁灯统一「本机先翻、主机回传变化才纠正」：所有模式都优先本地值。
+    // TV 主机大多不回 Caps LED、PC 走 WSS 根本没有 HID，若只看 _state 灯永远不变。
+    final bool caps = _localCaps ?? (_state['caps'] == true);
+    final bool num = _localNum ?? (_state['num'] == true);
+    final bool scr = _localScroll ?? (_state['scroll'] == true);
 
     // 照 Bluke 原版（GamepadScreen 顶部）的排法：单行、左右两组、中间留空。
     // 左边是「这是哪台设备、连没连上」，右边是「面板怎么显示」。
@@ -1663,9 +1686,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 把对应 pending 清掉（灯从「半透明」变「实心」或直接熄）。必须在 `_state`
   /// 被覆盖**之前**调用 —— 它要用旧值做比较。
   void _confirmLocksFromHost(Map<String, dynamic> next) {
-    // PC / 飞行没有蓝牙 HID，宿主永远不回 LED：拿恒 false 的推送去清 pending
-    // 只会把本地灯打灭，直接不参与。
-    if (_wssOnly) return;
+    // 只有灯值真的变了才清 pending；主机连续推相同的 false 不能动本地灯，
+    // 也不能把「点了等回」的 pending 当成已确认。
     void settle(int code, bool before, bool after) {
       if (before == after) return;
       if (_pendingLocks.remove(code)) {
@@ -1699,33 +1721,36 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 「报文未送出：还没连上主机」这类报错（点了没反应比弹错更像正常行为）。
   Future<void> _tapLock(int code) async {
     KeySound.tap();
+    final String? stateKey = lockStateKeyOf(code);
+    if (stateKey == null) return;
+    // 所有模式都先翻本地灯（TV 主机大多不回 LED，PC 没有 HID）。
+    final bool before = switch (stateKey) {
+      'caps' => _localCaps ?? _state['caps'] == true,
+      'num' => _localNum ?? _state['num'] == true,
+      _ => _localScroll ?? _state['scroll'] == true,
+    };
+    setState(() {
+      switch (stateKey) {
+        case 'caps':
+          _localCaps = !before;
+        case 'num':
+          _localNum = !before;
+        default:
+          _localScroll = !before;
+      }
+    });
     if (_wssOnly) {
-      // PC/飞行走 WSS：发 caps/num/scroll lock 键，并翻转本地锁灯。
-      // 本地值是灯的**唯一**依据（宿主推送恒 false，见 _localCaps 注释）。
+      // PC/飞行走 WSS：发 caps/num/scroll lock 键；本地值就是灯的唯一依据。
       final String? name = pcKeyNameOfLockCode(code);
-      final String? stateKey = lockStateKeyOf(code);
-      if (name == null || stateKey == null) return;
-      final bool before = switch (stateKey) {
-        'caps' => _localCaps ?? _state['caps'] == true,
-        'num' => _localNum ?? _state['num'] == true,
-        _ => _localScroll ?? _state['scroll'] == true,
-      };
-      setState(() {
-        switch (stateKey) {
-          case 'caps':
-            _localCaps = !before;
-          case 'num':
-            _localNum = !before;
-          default:
-            _localScroll = !before;
-        }
-      });
+      if (name == null) return;
       final bool ok = PadBridge.I.sendKey(name, const <String>[]);
       if (!ok && mounted) {
         _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
       }
       return;
     }
+    // TV/手柄走蓝牙 HID：pending 只负责「点了、等主机回」的半透明态，
+    // 超时或主机回传后仍以本地值为准，不回退 _state。
     _markLockPending(code);
     await _send(
       kReportKeyboard,
