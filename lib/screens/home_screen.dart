@@ -823,30 +823,40 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 初始模式进选主机页 → 键盘页直接落位该模式，不用进面板后再切。
   /// 卡片 = InputMode 四模式（产品脑图定的类别：TV / PC / 手柄 / 飞行手柄）。
   void _openHostCategorySheet(BuildContext context) {
-    final List<(InputMode, String, String, Widget)> categories = [
+    final List<({
+      InputMode mode,
+      String title,
+      String desc,
+      Widget preview,
+      String? badge
+    })> categories = [
       (
-        InputMode.tvKeyboard,
-        'TV / 投影键盘',
-        '遥控键位：方向 + 确认 + 返回',
-        const _MiniKeysPreview(pc: false),
+        mode: InputMode.tvKeyboard,
+        title: 'TV / 投影键盘',
+        desc: '遥控键位：方向 + 确认 + 返回',
+        preview: const _MiniKeysPreview(pc: false),
+        badge: null,
       ),
       (
-        InputMode.pcKeyboard,
-        'PC 键盘',
-        '真 F 行 + 导航列 + Win，键位可自定义',
-        const _MiniKeysPreview(pc: true),
+        mode: InputMode.pcKeyboard,
+        title: 'PC 键盘',
+        desc: '真 F 行 + 导航列 + Win，键位可自定义',
+        preview: const _MiniKeysPreview(pc: true),
+        badge: null,
       ),
       (
-        InputMode.gamepad,
-        '游戏手柄',
-        'Xbox 布局；PC 在线走 WSS 桥接（虚拟 X360）',
-        const _MiniPadPreview(),
+        mode: InputMode.gamepad,
+        title: '游戏手柄',
+        desc: 'Xbox 布局；PC 在线走 WSS 桥接（虚拟 X360）',
+        preview: const _MiniPadPreview(),
+        badge: '测试中',
       ),
       (
-        InputMode.flightStick,
-        '飞行手柄',
-        '摇杆轴 + 油门杆，飞行游戏键位预设',
-        const _MiniStickPreview(),
+        mode: InputMode.flightStick,
+        title: '飞行手柄',
+        desc: '摇杆轴 + 油门杆，飞行游戏键位预设',
+        preview: const _MiniStickPreview(),
+        badge: '测试中',
       ),
     ];
     showModalBottomSheet<void>(
@@ -880,19 +890,15 @@ class _HomeScreenState extends State<HomeScreen> {
                 mainAxisSpacing: 10,
                 crossAxisSpacing: 10,
                 children: <Widget>[
-                  for (final (
-                        InputMode mode,
-                        String title,
-                        String desc,
-                        Widget preview
-                      ) in categories)
+                  for (final c in categories)
                     _HostCategoryCard(
-                      title: title,
-                      desc: desc,
-                      preview: preview,
+                      title: c.title,
+                      desc: c.desc,
+                      preview: c.preview,
+                      badge: c.badge,
                       onTap: () {
                         Navigator.of(ctx).pop();
-                        openBtKeyboard(context, initialMode: mode);
+                        openBtKeyboard(context, initialMode: c.mode);
                       },
                     ),
                   // 第五卡（2026-11-18 用户要求）：MacroDeck 与其它四卡显示方式
@@ -1088,12 +1094,16 @@ class _HostCategoryCard extends StatelessWidget {
     required this.desc,
     required this.preview,
     required this.onTap,
+    this.badge,
   });
 
   final String title;
   final String desc;
   final Widget preview;
   final VoidCallback onTap;
+
+  /// 右上角小胶囊角标（如「测试中」）；null 表示不显示，不影响其它调用点。
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -1103,49 +1113,80 @@ class _HostCategoryCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF181F26),
-                    borderRadius: BorderRadius.circular(9),
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            // 有角标时顶部多留 10dp 空带，角标不压预览/标题/说明。
+            Padding(
+              padding: EdgeInsets.fromLTRB(10, badge == null ? 10 : 22, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Expanded(
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF181F26),
+                        borderRadius: BorderRadius.circular(9),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: preview,
+                      ),
+                    ),
                   ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: preview,
+                  const SizedBox(height: 6),
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFE7EBEF),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    desc,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFF6F7A83),
+                      fontSize: 10,
+                      height: 1.25,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (badge != null)
+              Positioned(
+                top: 4,
+                right: 6,
+                // 角标不抢点击：整卡仍可点。
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF9800),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      badge!,
+                      style: const TextStyle(
+                        color: Color(0xFF261700),
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                        height: 1.2,
+                      ),
+                    ),
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
-              Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFFE7EBEF),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                desc,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Color(0xFF6F7A83),
-                  fontSize: 10,
-                  height: 1.25,
-                ),
-              ),
-            ],
-          ),
+          ],
         ),
       ),
     );

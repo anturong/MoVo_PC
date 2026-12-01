@@ -95,9 +95,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: const Text('麦克风模式',
                 style: TextStyle(color: Colors.white70, fontSize: 14)),
             subtitle: const Text(
-                '开=手机当电脑麦克风，说话实时从电脑扬声器播出；'
-                '关=文字转发（打字/语音转文字发到电脑）。'
-                '需已连接，电脑扬声器勿太靠近手机以免啸叫',
+                '开=手机麦→电脑播出（电脑需装 VB-CABLE 虚拟声卡）；关=文字转发',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
           ),
 
@@ -158,27 +156,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
 
           // ── 连接链路（2026-11-16 定稿：两档、按面板各存一份、无「自动」）──
+          // 2026-11-25 用户定稿：PC 键盘只有 WSS 模式，不再摆蓝牙档位。
           _sectionTitle('连接链路'),
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.computer, color: Colors.white54),
             title: const Text('PC 键盘',
                 style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: const Text('蓝牙=直连 HID（默认）· WSS=经电脑桥接',
+            subtitle: const Text('WSS 桥接（固定）· 数据经电脑端桥接',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: ValueListenableBuilder<LinkKind>(
-              valueListenable: LinkModeStore.pcLink,
-              builder: (BuildContext ctx, LinkKind m, Widget? _) => TriSwitch(
-                labels: const <String>['蓝牙', 'WSS'],
-                index: m.index,
-                height: 36,
-                onIndexChanged: (int i) =>
-                    LinkModeStore.setPc(i == 1 ? LinkKind.wss : LinkKind.bt),
-              ),
-            ),
+            trailing: const Text('WSS',
+                style: TextStyle(fontSize: 12, color: Color(0xFF4ECCA3))),
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,

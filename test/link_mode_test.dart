@@ -6,20 +6,20 @@ import 'package:movo_input/services/pad_bridge.dart';
 import 'package:movo_input/widgets/tri_switch.dart';
 
 void main() {
-  group('连接链路三档（1.30.0 计划 ③④）', () {
+  group('连接链路（2026-11-25：TV=蓝牙，PC/飞行=WSS，手柄双链路）', () {
     tearDown(() async {
-      await LinkModeStore.setPc(LinkKind.bt);
       await LinkModeStore.setPad(LinkKind.wss);
     });
 
-    test('默认档：PC 键盘蓝牙、手柄 WSS', () {
-      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.bt);
+    test('默认档：PC 键盘固定 WSS、手柄默认 WSS', () {
+      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
       expect(LinkModeStore.forMode(InputMode.gamepad), LinkKind.wss);
     });
 
-    test('单链路面板固定：TV=蓝牙、飞行=WSS', () {
+    test('单链路面板固定：TV=蓝牙、飞行=WSS、PC=WSS', () {
       expect(LinkModeStore.forMode(InputMode.tvKeyboard), LinkKind.bt);
       expect(LinkModeStore.forMode(InputMode.flightStick), LinkKind.wss);
+      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
     });
 
     test('两档循环：蓝牙 ⇄ WSS（没有自动）', () {
@@ -33,17 +33,19 @@ void main() {
       expect(PadBridge.I.enabled, isFalse);
       await LinkModeStore.setPad(LinkKind.wss);
       expect(PadBridge.I.enabled, isTrue);
-      // PC 键盘切 WSS 不影响桥接（桥接是手柄语义）
+      // 手柄切蓝牙不影响 PC 键盘：PC 始终固定 WSS。
       await LinkModeStore.setPad(LinkKind.bt);
-      await LinkModeStore.setPc(LinkKind.wss);
       expect(PadBridge.I.enabled, isFalse);
+      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
     });
 
-    test('PC 与手柄档位互不干扰', () async {
-      await LinkModeStore.setPc(LinkKind.wss);
+    test('手柄档位不影响 PC 固定 WSS', () async {
       await LinkModeStore.setPad(LinkKind.bt);
       expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
       expect(LinkModeStore.forMode(InputMode.gamepad), LinkKind.bt);
+      await LinkModeStore.setPad(LinkKind.wss);
+      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
+      expect(LinkModeStore.forMode(InputMode.gamepad), LinkKind.wss);
     });
   });
 
