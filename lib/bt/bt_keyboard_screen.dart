@@ -112,11 +112,18 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   final KeyboardThemeController _themeCtl = KeyboardThemeController.instance;
 
   String _message = '';
+
+  /// 发送失败提示（floating SnackBar）的节流：同一句 1.2s 内只浮一次。
+  /// 未连主机时每次按键都会失败，不节流会连续 hide/show 抖动。
+  static const int _kSendToastThrottleMs = 1200;
+  DateTime _lastSendToastAt = DateTime.fromMillisecondsSinceEpoch(0);
+  String _lastSendToastText = '';
+
   /// Win 键上一次单击时间（双击判定 ≤320ms：双击 = 一次性锁定组合）。
   DateTime _lastWinTapAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// 当前面板的链路（2026-11-16 定稿：两档，按面板各存一份；
-  /// TV/飞行是固定单链路，PC 默认蓝牙、手柄默认 WSS）。
+  /// 当前面板的链路（2026-11-25 定稿：TV 固定蓝牙，PC/飞行固定 WSS，
+  /// 仅手柄双链路、默认 WSS，档位按面板存一份）。
   LinkKind _link = LinkKind.bt;
 
   List<Map<String, String>> _devices = <Map<String, String>>[];
@@ -670,18 +677,35 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       }
       final bool ok = await _hid.sendReport(id, bytes);
       if (!ok && mounted && !quiet) {
-        setState(() => _message = '报文未送出：还没连上主机');
+        // 不写 _message：那是 build 里插在顶栏与键区之间的占位 widget，
+        // 一旦从空变非空会挤压键区、整页布局跳动。走 floating SnackBar 浮层。
+        _sendToast('报文未送出：还没连上主机');
       }
     } catch (e) {
-      if (mounted && !quiet) setState(() => _message = '发送失败: $e');
+      if (mounted && !quiet) _sendToast('发送失败: $e');
     }
+  }
+
+  /// 发送失败提示：同一句 1.2s 内只浮一次，避免连续按键反复 hide/show。
+  /// 用 [_toast] 的 floating SnackBar（overlay），不参与页面布局。
+  void _sendToast(String text) {
+    final DateTime now = DateTime.now();
+    if (text == _lastSendToastText &&
+        now.difference(_lastSendToastAt).inMilliseconds <
+            _kSendToastThrottleMs) {
+      return;
+    }
+    _lastSendToastText = text;
+    _lastSendToastAt = now;
+    _toast(text);
   }
 
   /// `_lastReport` 的刷新节流：距上次 >= 100ms 才更新 ValueNotifier；
   /// 高频拖动时挂一个尾部 timer 补最后一次，保证诊断弹窗看到的是终态。
   /// 本方法不 setState：只有诊断弹窗里的 ValueListenableBuilder 会重建。
-  /// 注意措辞边界——`_send` 的**成功路径**零 setState，但发送失败（`!ok` 或异常）
-  /// 时仍会 setState 写一条错误提示，那条路径有 `mounted` 保护且极低频。
+  /// 注意措辞边界——`_send` 全路径零 setState：成功路径不刷新；
+  /// 发送失败（`!ok` 或异常）走 floating SnackBar（overlay，不占布局），
+  /// 同一句提示 1.2s 内节流，不再写 _message。
   void _noteReport(String text) {
     _lastReportText = text;
     final DateTime now = DateTime.now();
