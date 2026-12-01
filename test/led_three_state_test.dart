@@ -1,8 +1,8 @@
-// 顶栏三灯（CAPS / NUM / SCR）三态回归。
+// 顶栏三灯（CAPS / NUM / SCR）三态回归（TV/蓝牙路径）。
 //
-// 灯统一「本机先翻、主机回传变化才纠正」：点击锁键立刻半透明亮（pending），
-// 主机确认后转实心；500ms 没等到回传就撤 pending 转实心，**保持本地灯**，
-// 不回退宿主旧值（TV 主机大多不回 LED）。未连接时点灯不许弹「报文未送出」。
+// TV 以主机 LED 回传为权威：点击锁键做「乐观 pending」——立刻半透明亮，
+// 主机确认后转实心，500ms 没等到回传就回落（不谎报已生效）。
+// 未连接时点灯不许弹「报文未送出」的报错。
 //
 // 真机背景：断连后三灯曾停在主机的旧状态（假状态，见 D1）；未连接点灯会走
 // `_send` 的失败分支弹提示（体验差，见 D2）。
@@ -82,7 +82,7 @@ void main() {
     return (dot.decoration! as BoxDecoration).color!;
   }
 
-  testWidgets('未连接点 CAPS：先半透明亮（pending），500ms 后保持实心亮，不回落',
+  testWidgets('未连接点 CAPS：先半透明亮（pending），不弹报错，500ms 后回落',
       (WidgetTester tester) async {
     await pumpScreen(tester);
     // 初始：灭（20% 白）。
@@ -97,10 +97,10 @@ void main() {
     expect(find.textContaining('报文未送出'), findsNothing,
         reason: '锁键发送失败必须静默，不能弹「还没连上主机」');
 
-    // 500ms 内主机没回（未连接永远不回）→ pending 撤掉，但本地灯保持亮。
+    // 500ms 内主机没回（未连接永远不回）→ pending 撤掉，回到灭。
     await tester.pump(const Duration(milliseconds: 600));
-    expect(capsDot(tester).a, closeTo(1.0, 0.01),
-        reason: 'pending 清除后以本地灯为准，不能回退宿主旧值（灭）');
+    expect(capsDot(tester), const Color(0x33FFFFFF),
+        reason: 'TV 以主机为准：主机没认就回落到灭');
     expect(find.textContaining('报文未送出'), findsNothing);
     expect(tester.takeException(), isNull);
   });

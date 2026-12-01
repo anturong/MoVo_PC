@@ -291,8 +291,9 @@ bool isWideRune(int rune) =>
 /// 真机上 Fn 层 F1–F8 的中文图例（静音 / 音量- / 上一曲 …）表现为
 /// **整排键帽空白**（连省略号都排不下），而不是「被截断」。
 ///
-/// 现在按字符类别分三类估：全角 1.0em、空格 0.35em、拉丁/数字/ASCII 0.62em
-/// （0.62 取自 Roboto 常规字重的大写+小写平均推进，偏保守取上界）。
+/// 现在按字符类别分三类估：全角 1.0em、空格 0.35em、拉丁/数字/ASCII 0.66em
+/// （0.66 取 Roboto 半粗体大写+小写平均推进的上界，给 Home/PgUp 这类
+/// 大写混合键名留余量；字号仍由渲染层 FittedBox 兜底）。
 double legendEmWidth(String text) {
   double em = 0;
   for (final int rune in text.runes) {
@@ -301,7 +302,7 @@ double legendEmWidth(String text) {
     } else if (rune == 0x20) {
       em += 0.35;
     } else {
-      em += 0.62;
+      em += 0.66;
     }
   }
   return em;
@@ -323,7 +324,11 @@ double keycapFontSize(
   // 边框 0.8×2 + letterSpacing 0.1/字 + 抗锯齿余量。
   final double textW = math.max(1.0, keyW - math.max(2.0, u * 0.07));
   final double em = legendEmWidth(legend);
-  final double fit = em <= 0 ? u * 0.34 : textW / em;
+  // letterSpacing 是固定 0.1 逻辑像素/字，与字号无关：先从可用宽度里扣掉，
+  // 再按 em 折算字号，否则 4–6 字符的键名一开始就顶到上限、被裁最后一笔。
+  final double spacing = 0.1 * legend.runes.length;
+  final double usable = math.max(1.0, textW - spacing);
+  final double fit = em <= 0 ? u * 0.34 : usable / em;
   final double ceiling = u * (fnLayer ? 0.26 : 0.34);
   return math.min(ceiling, fit);
 }

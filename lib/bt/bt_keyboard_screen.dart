@@ -333,18 +333,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         if (!mounted) return;
         setState(() {
           // 先拿新旧值比对、把主机已确认的锁键 pending 清掉，再覆盖 _state。
-          final bool oldCaps = _state['caps'] == true;
-          final bool oldNum = _state['num'] == true;
-          final bool oldScroll = _state['scroll'] == true;
           _confirmLocksFromHost(s);
           _state = s;
-          // 主机只有在**值真的变了**时才纠正本地灯；连续相同的 false
-          // （TV 主机大多不回 LED / PC 无 HID）绝不能把本地翻的灯抹掉。
-          if ((s['caps'] == true) != oldCaps) _localCaps = s['caps'] == true;
-          if ((s['num'] == true) != oldNum) _localNum = s['num'] == true;
-          if ((s['scroll'] == true) != oldScroll) {
-            _localScroll = s['scroll'] == true;
-          }
+          // PC/飞行的本地锁灯不受宿主推送影响（两套状态完全隔离）。
           if (s['legacy'] is bool) _legacyHost = s['legacy'] as bool;
           if (s['legacySource'] is String) {
             _legacySource = s['legacySource'] as String;
@@ -826,26 +817,32 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       setState(() => _fnLatch = !_fnLatch);
       return;
     }
-    // 锁键：按 HID 动作码识别并本机先翻灯，不依赖键帽标签。
-    // TV 布局标签是 'Caps Lock'（旧判断 `label == 'Caps'` 永远不成立），
-    // 且 TV 主机大多不回 Caps LED；PC 布局则根本没有 Caps 键帽。
-    final String? lockKey = lockStateKeyOf(k.action?.code ?? -1);
+    // 锁键：按 HID 动作码识别（TV 布局标签是 'Caps Lock'，旧判断
+    // `label == 'Caps'` 永远不成立）。
+    //   PC/飞行：翻本地灯（宿主推送不参与）；
+    //   TV/手柄：只做 pending 半亮反馈，主机回传才是权威，超时自动回落。
+    final int? lockCode = k.action?.code;
+    final String? lockKey = lockStateKeyOf(lockCode ?? -1);
     if (lockKey != null) {
-      final bool before = switch (lockKey) {
-        'caps' => _localCaps ?? _state['caps'] == true,
-        'num' => _localNum ?? _state['num'] == true,
-        _ => _localScroll ?? _state['scroll'] == true,
-      };
-      setState(() {
-        switch (lockKey) {
-          case 'caps':
-            _localCaps = !before;
-          case 'num':
-            _localNum = !before;
-          default:
-            _localScroll = !before;
-        }
-      });
+      if (_wssOnly) {
+        final bool before = switch (lockKey) {
+          'caps' => _localCaps ?? _state['caps'] == true,
+          'num' => _localNum ?? _state['num'] == true,
+          _ => _localScroll ?? _state['scroll'] == true,
+        };
+        setState(() {
+          switch (lockKey) {
+            case 'caps':
+              _localCaps = !before;
+            case 'num':
+              _localNum = !before;
+            default:
+              _localScroll = !before;
+          }
+        });
+      } else if (lockCode != null) {
+        _markLockPending(lockCode);
+      }
     }
     if (k.modifier != null) {
       final int m = k.modifier!;
@@ -1022,11 +1019,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         ? (wssOnline ? 'MoVo PC' : '未连接设备')
         : (_state['device']?.toString() ?? '');
     final bool connected = _wssOnly ? wssOnline : st == 'connected';
-    // 锁灯统一「本机先翻、主机回传变化才纠正」：所有模式都优先本地值。
-    // TV 主机大多不回 Caps LED、PC 走 WSS 根本没有 HID，若只看 _state 灯永远不变。
-    final bool caps = _localCaps ?? (_state['caps'] == true);
-    final bool num = _localNum ?? (_state['num'] == true);
-    final bool scr = _localScroll ?? (_state['scroll'] == true);
+    // 两套锁灯完全独立：
+    //   PC/飞行（WSS）没有蓝牙 HID、宿主推送恒 false → 只用本地值；
+    //   TV/手柄走 HID，宿主 LED 回传才是权威 → 仍用 _state。
+    final bool caps =
+        _wssOnly ? (_localCaps ?? _state['caps'] == true) : _state['caps'] == true;
+    final bool num =
+        _wssOnly ? (_localNum ?? _state['num'] == true) : _state['num'] == true;
+    final bool scr = _wssOnly
+        ? (_localScroll ?? _state['scroll'] == true)
+        : _state['scroll'] == true;
 
     // 照 Bluke 原版（GamepadScreen 顶部）的排法：单行、左右两组、中间留空。
     // 左边是「这是哪台设备、连没连上」，右边是「面板怎么显示」。
@@ -1723,24 +1725,23 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     KeySound.tap();
     final String? stateKey = lockStateKeyOf(code);
     if (stateKey == null) return;
-    // 所有模式都先翻本地灯（TV 主机大多不回 LED，PC 没有 HID）。
-    final bool before = switch (stateKey) {
-      'caps' => _localCaps ?? _state['caps'] == true,
-      'num' => _localNum ?? _state['num'] == true,
-      _ => _localScroll ?? _state['scroll'] == true,
-    };
-    setState(() {
-      switch (stateKey) {
-        case 'caps':
-          _localCaps = !before;
-        case 'num':
-          _localNum = !before;
-        default:
-          _localScroll = !before;
-      }
-    });
     if (_wssOnly) {
-      // PC/飞行走 WSS：发 caps/num/scroll lock 键；本地值就是灯的唯一依据。
+      // PC/飞行走 WSS：本地灯是唯一依据，先翻灯再发键。
+      final bool before = switch (stateKey) {
+        'caps' => _localCaps ?? _state['caps'] == true,
+        'num' => _localNum ?? _state['num'] == true,
+        _ => _localScroll ?? _state['scroll'] == true,
+      };
+      setState(() {
+        switch (stateKey) {
+          case 'caps':
+            _localCaps = !before;
+          case 'num':
+            _localNum = !before;
+          default:
+            _localScroll = !before;
+        }
+      });
       final String? name = pcKeyNameOfLockCode(code);
       if (name == null) return;
       final bool ok = PadBridge.I.sendKey(name, const <String>[]);
@@ -1749,8 +1750,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       }
       return;
     }
-    // TV/手柄走蓝牙 HID：pending 只负责「点了、等主机回」的半透明态，
-    // 超时或主机回传后仍以本地值为准，不回退 _state。
+    // TV/手柄走蓝牙 HID：只做 pending 半亮反馈；主机 LED 回传才是权威，
+    // 超时未回自动回落（不写本地字段，两套状态不共用）。
     _markLockPending(code);
     await _send(
       kReportKeyboard,
@@ -2279,33 +2280,43 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
             if (k.sub.isNotEmpty && fnLegend == null)
-              Text(
-                k.sub,
-                style: TextStyle(
-                  color: sub,
-                  fontSize: math.max(7.0, fontSize * 0.62),
-                  height: 1,
-                  fontWeight: FontWeight.w600,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  k.sub,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    color: sub,
+                    fontSize: math.max(7.0, fontSize * 0.62),
+                    height: 1,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             if (legend.isNotEmpty)
               Padding(
                 padding: EdgeInsets.only(top: k.sub.isEmpty ? 0 : 2),
-                child: Text(
-                  legend,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: ink,
-                    // 不再有 max(8.0, …) 硬下限：字号已经按「装得下」算好，
-                    // 再抬下限就会把整串文案挤成省略号（老 Bug：Fn 层整排空白）。
-                    fontSize: fontSize,
-                    height: 1,
-                    fontWeight:
-                        k.visual == KeyVisual.accent
-                            ? FontWeight.w700
-                            : FontWeight.w600,
-                    letterSpacing: 0.1,
+                // 算出的字号只当上限，FittedBox 兜底：任何 4–6 字符键名
+                // （Home/PgUp/Delete/PrtSc…）都不会再被 ellipsis 裁掉。
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    legend,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      color: ink,
+                      // 不再有 max(8.0, …) 硬下限：字号已经按「装得下」算好，
+                      // 再抬下限就会把整串文案挤成省略号（老 Bug：Fn 层整排空白）。
+                      fontSize: fontSize,
+                      height: 1,
+                      fontWeight:
+                          k.visual == KeyVisual.accent
+                              ? FontWeight.w700
+                              : FontWeight.w600,
+                      letterSpacing: 0.1,
+                    ),
                   ),
                 ),
               ),

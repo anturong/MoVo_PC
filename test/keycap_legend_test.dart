@@ -68,10 +68,10 @@ void main() {
     // 两个中文字 = 2em；老公式算成 1.24em。
     expect(legendEmWidth('静音'), closeTo(2.0, 1e-9));
     expect(legendEmWidth('上一曲'), closeTo(3.0, 1e-9));
-    // 中文 + ASCII 混排。
-    expect(legendEmWidth('音量-'), closeTo(2.62, 1e-9));
-    // 纯拉丁仍按 0.62em/字。
-    expect(legendEmWidth('PrtSc'), closeTo(3.10, 1e-9));
+    // 中文 + ASCII 混排：2em + 0.66em（拉丁按 0.66em 估）。
+    expect(legendEmWidth('音量-'), closeTo(2.66, 1e-9));
+    // 纯拉丁按 0.66em/字（大写更宽，给 Home/PgUp 留余量）。
+    expect(legendEmWidth('PrtSc'), closeTo(3.30, 1e-9));
     expect(legendEmWidth(''), 0);
   });
 
@@ -168,6 +168,24 @@ void main() {
       expect(legendEmWidth(k.label) * size,
           lessThanOrEqualTo(_textWidth(kRealU, keyW) + 0.5),
           reason: '「${k.label}」(${k.w}u) 按估宽公式会溢出键帽');
+    }
+  });
+
+  test('PC 75% 1u 长键名（Home/PgUp/PgDn/Delete/PrtSc/Scroll）估算不溢出',
+      () {
+    // 用户真机反馈「HOME 字没显示完整」：1u 键帽里 4–6 个大写字母，
+    // 老公式按 0.62em 且没扣 letterSpacing，字号偏大被 ellipsis 裁掉。
+    // 现在 0.66em + 扣 0.1/字字距，算术上必须装得下（渲染层另有 FittedBox 兜底）。
+    for (final String label in <String>[
+      'Home', 'PgUp', 'PgDn', 'Delete', 'PrtSc', 'Scroll',
+    ]) {
+      final double keyW = _capWidth(kRealU);
+      final double size = keycapFontSize(label, kRealU, keyW);
+      final double used = legendEmWidth(label) * size + 0.1 * label.length;
+      expect(used, lessThanOrEqualTo(_textWidth(kRealU, keyW) + 0.01),
+          reason: '「$label」在 1u 键帽里按估宽会超出可用宽度');
+      expect(size, greaterThan(kKeycapMinFontSize),
+          reason: '「$label」字号不应被压到看不清');
     }
   });
 

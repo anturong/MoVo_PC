@@ -136,7 +136,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('TV 模式按 Caps Lock 键帽 → 灯翻亮，宿主连续 false 不抹掉，真变化才纠正',
+  testWidgets('TV 模式按 Caps Lock：先 pending 半亮，主机回 caps:true 转实心',
       (WidgetTester tester) async {
     await pumpScreen(tester, mode: InputMode.tvKeyboard);
     expect(find.text('Caps Lock'), findsOneWidget,
@@ -145,20 +145,31 @@ void main() {
     final Color dark = capLabelColor(tester);
     await tester.tap(find.text('Caps Lock'));
     await tester.pump();
-    final Color lit = capLabelColor(tester);
-    expect(lit, isNot(dark), reason: 'TV 键帽按下必须本机先翻灯');
+    final Color pending = capLabelColor(tester);
+    expect(pending.a, closeTo(0.8, 0.02),
+        reason: 'TV 按下锁键先呈 pending 半亮，不能直接谎报已生效');
+    expect(pending, isNot(dark));
 
-    // 连续两次相同 false：不得抹掉本地灯。
-    await pushHostState(tester, caps: false, num: false, scroll: false);
-    await pushHostState(tester, caps: false, num: false, scroll: false);
-    expect(capLabelColor(tester), lit);
-
-    // 主机真回传 true（与旧值不同）→ 纠正为亮；再回 false → 纠正为灭。
+    // 主机回传 caps=true → pending 清掉，按主机值转实心。
     await pushHostState(tester, caps: true, num: false, scroll: false);
-    expect(capLabelColor(tester), lit);
-    await pushHostState(tester, caps: false, num: false, scroll: false);
+    final Color confirmed = capLabelColor(tester);
+    expect(confirmed.a, closeTo(1.0, 0.02),
+        reason: '主机确认后转实心亮');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV 模式按 Caps Lock 后主机不回：500ms 超时回落灭（不写本地灯）',
+      (WidgetTester tester) async {
+    await pumpScreen(tester, mode: InputMode.tvKeyboard);
+    final Color dark = capLabelColor(tester);
+
+    await tester.tap(find.text('Caps Lock'));
+    await tester.pump();
+    expect(capLabelColor(tester).a, closeTo(0.8, 0.02));
+
+    await tester.pump(const Duration(milliseconds: 600));
     expect(capLabelColor(tester), dark,
-        reason: '主机值真的变化时要按主机值纠正');
+        reason: 'TV 以主机为准：超时未回必须回落，不能用本地值假装亮着');
     expect(tester.takeException(), isNull);
   });
 }
