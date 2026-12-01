@@ -163,6 +163,33 @@ class HostOverride {
   int get hashCode => Object.hash(address, legacy, nav, dpad, source);
 }
 
+/// 主机兼容三档滑块的档位映射（纯函数，单测覆盖）。
+///
+/// 0 = 自动（没有手动记忆：有档案按档案，没档案 Std）
+/// 1 = Std 手动
+/// 2 = Compat 手动
+///
+/// 手动档的来历统一记 [HostOverride.kSourceManual]，靠 legacy 值区分 1/2。
+int legacyModeIndexOf({required bool legacyHost, required String source}) {
+  if (source != HostOverride.kSourceManual) return 0;
+  return legacyHost ? 2 : 1;
+}
+
+/// 三档滑块档位 → 要写入的（legacy, manual）组合。
+///
+/// 0（自动）表示「清除手动记忆」，由调用方走 clearOverride，不在这里写值；
+/// 返回的组合仅为让档位语义单点可测。
+({bool legacy, bool manual}) legacyModeForIndex(int index) {
+  switch (index) {
+    case 0:
+      return (legacy: false, manual: false);
+    case 1:
+      return (legacy: false, manual: true);
+    default:
+      return (legacy: true, manual: true);
+  }
+}
+
 /// 整张设备级记忆表（地址 → [HostOverride]），对应原生 `device_overrides`。
 ///
 /// 是不可变值对象：所有「修改」都返回新实例，避免共享可变 map 被就地改坏。

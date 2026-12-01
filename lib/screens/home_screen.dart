@@ -306,6 +306,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _wsSub = null;
     _channel?.sink.close();
     _channel = null;
+    // 2026-11-25：手动断开同样要摘掉桥接通道，否则 PadBridge.connected
+    // 会一直是 true（假在线），PC/飞行面板顶栏与主机卡都判错。
+    PadBridge.I.attach(null);
     if (mounted) {
       setState(() {
         _connected = false;
@@ -332,6 +335,9 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
     _wsSub = null;
     _channel = null;
+    // 旧连接退场时同步摘掉桥接通道：重连握手期间 PadBridge.connected 必须
+    // 是 false，否则 PC/飞行面板会把「正在重连」误判成「已在线」。
+    PadBridge.I.attach(null);
     setState(() => _statusText = '连接中...');
     _sendDebugLog('Connecting to ${m.ip}:${m.port} ...');
 
@@ -406,6 +412,9 @@ class _HomeScreenState extends State<HomeScreen> {
   void _onDisconnected(String reason) {
     _sendDebugLog('WS disconnected: $reason');
     _stopMic(notifyPc: false);
+    // 2026-11-25 根因修复：断线只清本页 _channel 的话，PadBridge 仍握着旧
+    // 通道 → connected 永远 true，PC(WSS) 面板顶栏与主机卡都是假在线。
+    PadBridge.I.attach(null);
     if (mounted) {
       setState(() {
         _connected = false;

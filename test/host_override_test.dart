@@ -232,4 +232,49 @@ void main() {
       expect(table[kNuts]!.legacy, isTrue);
     });
   });
+
+  group('主机兼容三档滑块映射（2147）', () {
+    test('自动来源恒为 0 档（不论 legacy 值）', () {
+      expect(
+        legacyModeIndexOf(legacyHost: false, source: HostOverride.kSourceAuto),
+        0,
+      );
+      expect(
+        legacyModeIndexOf(legacyHost: true, source: HostOverride.kSourceAuto),
+        0,
+      );
+    });
+
+    test('手动 + Std = 1 档，手动 + Compat = 2 档', () {
+      expect(
+        legacyModeIndexOf(
+            legacyHost: false, source: HostOverride.kSourceManual),
+        1,
+      );
+      expect(
+        legacyModeIndexOf(
+            legacyHost: true, source: HostOverride.kSourceManual),
+        2,
+      );
+    });
+
+    test('档位 → 写入组合：0 自动不写值、1 Std 手动、2 Compat 手动', () {
+      expect(legacyModeForIndex(0), (legacy: false, manual: false));
+      expect(legacyModeForIndex(1), (legacy: false, manual: true));
+      expect(legacyModeForIndex(2), (legacy: true, manual: true));
+      // 越界按最右档处理，绝不能回落到「自动」把用户的 Compat 悄悄关掉。
+      expect(legacyModeForIndex(3), (legacy: true, manual: true));
+    });
+
+    test('来回切换：档位映射与写值语义可逆', () {
+      for (final int i in <int>[1, 2]) {
+        final ({bool legacy, bool manual}) m = legacyModeForIndex(i);
+        expect(
+          legacyModeIndexOf(
+              legacyHost: m.legacy, source: HostOverride.kSourceManual),
+          i,
+        );
+      }
+    });
+  });
 }

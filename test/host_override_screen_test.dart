@@ -14,6 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:movo_input/bt/bt_keyboard_screen.dart';
+import 'package:movo_input/widgets/tri_switch.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -181,31 +182,27 @@ void main() {
     expect(find.text('Compat·自动'), findsOneWidget);
   });
 
-  testWidgets('B4：长按 chip 弹面板，显示当前地址与来源',
+  testWidgets('B4：主机兼容是三档滑块，当前档跟状态走（Compat 手动 = 第 3 档）',
       (WidgetTester tester) async {
     overridesJson = '{"$kAddr":{"legacy":true,"source":"manual"}}';
     await pumpScreen(tester);
     await pushState(tester, stateEvent(legacy: true, legacySource: 'manual'));
 
-    await tester.longPress(find.text('Compat·手动'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('清除本机手动设置'), findsOneWidget);
-    // 面板副标题带地址，用户能确认「清的是哪台」。
-    expect(find.textContaining(kAddr), findsOneWidget);
-    expect(find.textContaining('Compat'), findsWidgets);
+    final TriSwitch sw = tester.widget<TriSwitch>(find.byType(TriSwitch).first);
+    expect(sw.labels, <String>['自动', 'Std', 'Compat'],
+        reason: '2147 用户定稿：三档直接切，不再用长按藏入口');
+    expect(sw.index, 2);
+    expect(find.text('Compat·手动'), findsOneWidget);
   });
 
-  testWidgets('B4：清除当前设备 → 调 clearOverride(当前地址)，chip 回落 Std·自动',
+  testWidgets('B4：滑块选「自动」→ 调 clearOverride(当前地址)，chip 回落 Std·自动',
       (WidgetTester tester) async {
     overridesJson = '{"$kAddr":{"legacy":true,"source":"manual"}}';
     await pumpScreen(tester);
     await pushState(tester, stateEvent(legacy: true, legacySource: 'manual'));
     calls.clear();
 
-    await tester.longPress(find.text('Compat·手动'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('清除本机手动设置'));
+    await tester.tap(find.text('自动'));
     await tester.pumpAndSettle();
 
     final List<MethodCall> clears =
@@ -216,30 +213,20 @@ void main() {
         reason: '清除后没有档案命中时要回落到 Std（安全默认）');
   });
 
-  testWidgets('B4：未连主机时长按 → 面板提示没有地址，清除项不可点',
+  testWidgets('B4：未连主机时滑块默认第 1 档（自动）',
       (WidgetTester tester) async {
     await pumpScreen(tester);
     await pushState(
       tester,
       stateEvent(state: 'registered', device: '', address: ''),
     );
-    calls.clear();
 
-    await tester.longPress(find.text('Std·自动'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('清除本机手动设置'), findsOneWidget);
-    final ListTile tile = tester.widget<ListTile>(
-      find.ancestor(
-        of: find.text('清除本机手动设置'),
-        matching: find.byType(ListTile),
-      ).first,
-    );
-    expect(tile.enabled, isFalse, reason: '没有地址就没有可清除的记忆');
-    expect(find.textContaining('先连一台主机'), findsOneWidget);
+    final TriSwitch sw = tester.widget<TriSwitch>(find.byType(TriSwitch).first);
+    expect(sw.index, 0, reason: '没有手动记忆 = 自动档');
+    expect(find.text('Std·自动'), findsOneWidget);
   });
 
-  testWidgets('B4：未连主机时点 chip → setLegacy 仍下发（仅本次生效）但不带地址',
+  testWidgets('B4：未连主机时选 Compat → setLegacy 仍下发（仅本次生效）但不带地址',
       (WidgetTester tester) async {
     await pumpScreen(tester);
     await pushState(
@@ -248,7 +235,7 @@ void main() {
     );
     calls.clear();
 
-    await tester.tap(find.text('Std·自动'));
+    await tester.tap(find.text('Compat'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
@@ -317,7 +304,8 @@ void main() {
     await pumpScreen(tester);
     await pushState(tester, stateEvent(legacy: false, legacySource: 'auto'));
 
-    expect(find.textContaining('Std'), findsOneWidget);
+    // 三档滑块上线后页面上有多个含 Std 的文本（档位标签/说明），
+    // 这里只断言「值·来源」标签本身，不再用宽泛的 textContaining。
     expect(find.text('Std·自动'), findsOneWidget,
         reason: 'legacy 的来历取自原生 legacySource，不是条目级 source');
     expect(find.text('Std·手动'), findsNothing);

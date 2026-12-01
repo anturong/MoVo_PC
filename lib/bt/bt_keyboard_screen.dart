@@ -178,29 +178,37 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     return _state['state'] == 'connected' ? _lastAddress : '';
   }
 
-  /// 手动切 Compat：写「当前这台设备」的记忆（原生按地址落表，来源记 manual）。
+  /// 主机兼容三档（0=自动 / 1=Std 手动 / 2=Compat 手动）。
   ///
+  /// 自动 = 清掉当前设备的手动记忆，回到「有档案按档案、没档案 Std」；
+  /// Std/Compat = 写「当前这台设备」的 manual 记忆（原生按地址落表）。
   /// 没连主机时没有可归属的地址 —— 原生只改内存态、不落表，这里如实提示，
   /// 不能假装记住了（否则换台设备还以为带着 Compat）。
-  Future<void> _toggleLegacy() async {
-    final bool next = !_legacyHost;
+  Future<void> _setLegacyMode(int index) async {
+    if (index == 0) {
+      // 自动：复用现有清除逻辑（删条目 + 复位 Std + 重新匹配档案）。
+      await _clearCurrentOverride();
+      return;
+    }
+    final ({bool legacy, bool manual}) mode = legacyModeForIndex(index);
     final String address = _currentAddress;
     try {
-      await _hid.setLegacy(next, source: HostOverride.kSourceManual);
+      await _hid.setLegacy(mode.legacy, source: HostOverride.kSourceManual);
     } catch (_) {}
     if (!mounted) return;
     setState(() {
-      _legacyHost = next;
-      _legacySource = HostOverride.kSourceManual;
+      _legacyHost = mode.legacy;
+      _legacySource =
+          mode.manual ? HostOverride.kSourceManual : HostOverride.kSourceAuto;
       if (address.isNotEmpty) {
         _override = (_override ?? HostOverride(address: address)).copyWith(
-          legacy: next,
+          legacy: mode.legacy,
           source: HostOverride.kSourceManual,
         );
       }
     });
     if (address.isEmpty) {
-      _toast('未连接主机：Compat 只对本次生效，连上后按那台设备自己的记忆');
+      _toast('未连接主机：只对本次生效，连上后按那台设备自己的记忆');
     }
   }
 
@@ -902,8 +910,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   Widget _buildTopBar(double s) {
     final String st = _state['state']?.toString() ?? 'idle';
-    final String device = _state['device']?.toString() ?? '';
-    final bool connected = st == 'connected';
+    // PC / 飞行只有 WSS 链路（2146 起 PC 也固定 WSS）：连接态必须看
+    // PadBridge 的 WSS 通道，不能再看蓝牙 HID 状态，否则顶栏永远「未连接设备」。
+    final bool wssOnline = PadBridge.I.connected;
+    final String device = _wssOnly
+        ? (wssOnline ? 'MoVo PC' : '未连接设备')
+        : (_state['device']?.toString() ?? '');
+    final bool connected = _wssOnly ? wssOnline : st == 'connected';
     final bool caps = _state['caps'] == true;
     final bool num = _state['num'] == true;
     final bool scr = _state['scroll'] == true;
@@ -1199,29 +1212,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                   ),
                   // 主机兼容 / 机型适配档案都是 TV 宿主专属（2026-11-16 用户
                   // 定稿：PC 与飞行面板没有可导入的 TV 档案，不摆这两行）。
-                  if (_mode == InputMode.tvKeyboard)
-                  ListTile(
-                    dense: true,
-                    title: const Text(
-                      '主机兼容',
-                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
-                    ),
-                    // 改手动后回自动：长按本行 → 面板里「清除当前设备」。
-                    subtitle: const Text(
-                      '点按切换 · 长按清除手动回自动',
-                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
-                    ),
-                    trailing: Text(
-                      '${_legacyHost ? 'Compat' : 'Std'}·'
-                          '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
-                      style: TextStyle(color: _accent, fontSize: 13),
-                    ),
-                    onTap: _toggleLegacy,
-                    // 长按 = 兼容覆盖面板（原顶栏 chip 的长按语义，测试 B4 依赖）。
-                    onLongPress: () {
-                      _showHostOverrideSheet();
-                    },
-                  ),
+                  if (_mode == InputMode.tvKeyboard) _legacyModeBlock(),
                   // 2026-11-25 用户定稿：PC 键盘只有 WSS 模式，固定说明、不摆蓝牙档。
                   if (_mode == InputMode.pcKeyboard)
                     _linkTile('连接链路', 'WSS 桥接（固定）· 数据经电脑端桥接'),
@@ -1362,28 +1353,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       ],
                     ),
                   ),
-                  ListTile(
-                    dense: true,
-                    title: const Text(
-                      '主机兼容',
-                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
-                    ),
-                    // 改手动后回自动：长按本行 → 面板里「清除当前设备」。
-                    subtitle: const Text(
-                      '点按切换 · 长按清除手动回自动',
-                      style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
-                    ),
-                    trailing: Text(
-                      '${_legacyHost ? 'Compat' : 'Std'}·'
-                          '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}',
-                      style: TextStyle(color: _accent, fontSize: 13),
-                    ),
-                    onTap: _toggleLegacy,
-                    // 长按 = 兼容覆盖面板（原顶栏 chip 的长按语义，测试 B4 依赖）。
-                    onLongPress: () {
-                      _showHostOverrideSheet();
-                    },
-                  ),
+                  _legacyModeBlock(),
                   if (_mode == InputMode.tvKeyboard)
                   ListTile(
                     dense: true,
@@ -1826,90 +1796,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                           ),
                         ),
                     ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-    );
-  }
-
-  /// B4：长按 Compat chip 弹出的设备级设置面板。
-  ///
-  /// 显示「当前这台上次记了什么 + 来源」，并提供「清除本机手动设置 / 恢复自动」。
-  /// 清除 = 删掉原生表里这条地址的条目：有档案回到档案匹配值，没档案回到 Std。
-  void _showHostOverrideSheet() {
-    final String address = _currentAddress;
-    final String device = _state['device']?.toString() ?? '';
-    final HostOverride? entry = _override;
-    final bool canClear = entry != null && address.isNotEmpty;
-    final String sourceLabel =
-        _legacySource == HostOverride.kSourceManual ? '手动' : '自动';
-    const TextStyle kTitle = TextStyle(fontSize: 13, color: Colors.white);
-    const TextStyle kCaption = TextStyle(
-      fontSize: 11,
-      color: Color(0xFF8B959D),
-      height: 1.4,
-    );
-
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: const Color(0xFF1B2229),
-      builder:
-          (BuildContext ctx) => SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                ListTile(
-                  dense: true,
-                  leading: Icon(Icons.memory, size: 18, color: _accent),
-                  title: Text(
-                    device.isEmpty ? '未连接主机' : device,
-                    style: kTitle,
-                  ),
-                  subtitle: Text(
-                    address.isEmpty
-                        ? '没有地址：改 Compat 只对本次生效，不记入设备记忆'
-                        : '$address · ${_legacyHost ? 'Compat' : 'Std'} · 来源：$sourceLabel',
-                    style: kCaption,
-                  ),
-                ),
-                const Divider(height: 1, color: Color(0xFF2A333B)),
-                ListTile(
-                  dense: true,
-                  enabled: canClear,
-                  leading: Icon(
-                    Icons.settings_backup_restore,
-                    size: 18,
-                    color: canClear ? _accent : const Color(0xFF59646D),
-                  ),
-                  title: Text(
-                    '清除本机手动设置',
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: canClear ? Colors.white : const Color(0xFF6F7A83),
-                    ),
-                  ),
-                  subtitle: Text(
-                    canClear
-                        ? '恢复自动：有档案按档案匹配值，没档案回到 Std'
-                        : (address.isEmpty ? '先连一台主机再设置' : '这台设备还没有记忆，当前就是自动值'),
-                    style: kCaption,
-                  ),
-                  onTap:
-                      canClear
-                          ? () {
-                            Navigator.of(ctx).pop();
-                            _clearCurrentOverride();
-                          }
-                          : null,
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
-                  child: Text(
-                    '兼容开关按蓝牙地址记忆，换一台主机各自独立。'
-                    'Compat 会把键盘报文改写成 2 字节 —— 在 PC 上一个字都打不出来时请切回 Std。',
-                    style: kCaption,
                   ),
                 ),
               ],
@@ -2857,6 +2743,42 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         ),
       );
 
+  /// 主机兼容三档滑块（手柄抽屉 / 键盘抽屉共用）。
+  /// 2026-11-25 用户定稿：切换就是三档切换，不再用长按藏入口。
+  Widget _legacyModeBlock() {
+    final int index =
+        legacyModeIndexOf(legacyHost: _legacyHost, source: _legacySource);
+    final String value = '${_legacyHost ? 'Compat' : 'Std'}·'
+        '${_legacySource == HostOverride.kSourceManual ? '手动' : '自动'}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Text('主机兼容',
+                  style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14)),
+              const Spacer(),
+              Text(value, style: TextStyle(color: _accent, fontSize: 13)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          TriSwitch(
+            labels: const <String>['自动', 'Std', 'Compat'],
+            index: index,
+            onIndexChanged: _setLegacyMode,
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '按蓝牙地址记忆，换主机各自独立；Compat 会把报文改成 2 字节，PC 上打不出字就切回 Std',
+            style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// 主机位点击：一律就地弹小卡排（2026-11-16 用户要求——自动档的
   /// 「零点击直连」在进页面时做，点主机位就是切档/换设备的入口）。
   void _onHostChipTap() {
@@ -2984,15 +2906,32 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       sheetCtx,
       icon: Icons.lan_outlined,
       title: 'MoVo PC',
-      subtitle: online ? '桥接在线' : '未在线',
+      subtitle: online ? '桥接在线 · 点按刷新' : '未在线 · 点按重连',
       highlight: online,
       onTap: () {
         Navigator.of(sheetCtx).pop();
-        // 双链路一起刷：蓝牙 _reconnect + WSS 桥接重连（原主机位语义）。
+        // PC / 飞行只有 WSS 链路（2146 起 PC 固定 WSS）：只刷桥接，
+        // 不碰蓝牙 _reconnect——PC 模式没有蓝牙地址，会误跳完整配对页。
+        if (_wssOnly) {
+          _toast('正在重连 MoVo PC…');
+          PadBridge.I.onReconnectRequest?.call();
+          // 握手是异步的，1.5s 后按桥接实际状态给结果；顺手 setState
+          // 让顶栏的连接态/标签立刻跟着刷新。
+          Future<void>.delayed(const Duration(milliseconds: 1500), () {
+            if (!mounted) return;
+            final bool nowOnline = PadBridge.I.connected;
+            _toast(nowOnline
+                ? '已连接 MoVo PC'
+                : 'MoVo PC 未在线：先在电脑上启动 MoVo PC');
+            setState(() {});
+          });
+          return;
+        }
+        // 手柄双链路一起刷：蓝牙 _reconnect + WSS 桥接重连（原主机位语义）。
         _reconnect();
         PadBridge.I.onReconnectRequest?.call();
         if (!online) {
-          setState(() => _message = 'MoVo PC 未在线，已切回蓝牙连接');
+          _toast('MoVo PC 未在线，已切回蓝牙连接');
         }
       },
     );

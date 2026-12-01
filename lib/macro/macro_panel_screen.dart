@@ -2624,6 +2624,28 @@ class _SettingsSheetState extends State<_SettingsSheet>
                           },
                         ),
                       ),
+                    // ── 视频壁纸（2026-11-25 用户要求：归到皮肤页）──
+                    // 壁纸是「这一页长什么样」的一部分，跟皮肤同级，不属显示参数。
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          _sectionSub('视频壁纸', hint: 'MP4/WebM 全局循环静音播放；软拟态自动切玻璃，移除后恢复'),
+                          Row(
+                            children: <Widget>[
+                              Expanded(child: _optionTile(false, '＋ 选择视频', () => widget.onPickWallpaper())),
+                              if (widget.hasWallpaper) ...<Widget>[
+                                const SizedBox(width: 8),
+                                Expanded(child: _optionTile(false, '清除壁纸', () => widget.onClearWallpaper())),
+                              ],
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16),
                   ],
                 ),
                 // ── 显示页：浮起 / 外框 / 圆角 / 阴影 / 壁纸 ──
@@ -2810,8 +2832,7 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       ),
                     ),
                     _sectionSub('阴影浮起',
-                        hint: '参照 PS 投影：角度可调（0°=右、90°=正下方）、扩展 0'),
-                    SwitchListTile(
+                        hint: '参照 PS 投影：角度可调（0°=右、90°=正下方）、扩展 0'),                    SwitchListTile(
                       contentPadding: EdgeInsets.zero,
                       activeColor: const Color(0xFF4ECCA3),
                       title: const Text('阴影浮空', style: TextStyle(color: Colors.white70, fontSize: 13)),
@@ -2831,16 +2852,8 @@ class _SettingsSheetState extends State<_SettingsSheet>
                       _sliderRow('浓度', _shadowOpacity, 0, 100, '%',
                         (double v) { setState(() => _shadowOpacity = v); _pushShadow(); }),
                     ],
-                    _sectionSub('视频壁纸', hint: 'MP4/WebM 全局循环静音播放；软拟态自动切玻璃，移除后恢复'),
-                    Row(
-                      children: <Widget>[
-                        Expanded(child: _optionTile(false, '＋ 选择视频', () => widget.onPickWallpaper())),
-                        if (widget.hasWallpaper) ...<Widget>[
-                          const SizedBox(width: 8),
-                          Expanded(child: _optionTile(false, '清除壁纸', () => widget.onClearWallpaper())),
-                        ],
-                      ],
-                    ),
+                    // 视频壁纸已挪到皮肤页（2026-11-25 用户要求：
+                    //「清除壁纸 ＋选择视频 这些不应当放在皮肤下边？」）。
                     const SizedBox(height: 16),
                   ],
                 ),
