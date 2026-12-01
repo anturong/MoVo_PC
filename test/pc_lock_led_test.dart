@@ -172,4 +172,42 @@ void main() {
         reason: 'TV 以主机为准：超时未回必须回落，不能用本地值假装亮着');
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('PC 点 CAPS 亮 → 切到 TV：TV 不继承 PC 的本地亮态',
+      (WidgetTester tester) async {
+    await pumpScreen(tester);
+    final Color dark = capLabelColor(tester);
+    await tester.tap(find.text('CAPS'));
+    await tester.pump();
+    expect(capLabelColor(tester), isNot(dark));
+
+    // PC → TV（_cycleMode 顺序：PC 的下一个是 TV）。
+    await tester.tap(find.text('PC'));
+    await tester.pumpAndSettle();
+    expect(find.text('Caps Lock'), findsOneWidget, reason: '已切到 TV 布局');
+    expect(capLabelColor(tester), dark,
+        reason: '切模式必须重置 _localCaps，TV 不能继承 PC 的亮态');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV 按 Caps Lock（pending）→ 切到 PC：PC 不继承 TV 的半亮/pending',
+      (WidgetTester tester) async {
+    await pumpScreen(tester, mode: InputMode.tvKeyboard);
+    final Color dark = capLabelColor(tester);
+    await tester.tap(find.text('Caps Lock'));
+    await tester.pump();
+    expect(capLabelColor(tester).a, closeTo(0.8, 0.02));
+
+    // TV → PAD → STK → PC（_cycleMode 顺序）。
+    await tester.tap(find.text('TV'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PAD'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('STK'));
+    await tester.pumpAndSettle();
+    expect(find.text('PC'), findsOneWidget, reason: '已切到 PC 模式');
+    expect(capLabelColor(tester), dark,
+        reason: '切模式必须清 pending 与本地灯，PC 不能继承 TV 的半亮');
+    expect(tester.takeException(), isNull);
+  });
 }

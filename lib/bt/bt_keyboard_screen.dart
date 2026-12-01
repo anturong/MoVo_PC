@@ -1819,6 +1819,17 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   void _applyMode(InputMode next) {
     setState(() {
       _mode = next;
+      // 锁灯两套数据源隔离：切模式必须清掉 PC 的本地锁灯，否则 PC 的亮态
+      // 会被 TV 继承（用户反馈「改 PC 又把 TV 带歪」）。null = 从 _state 起步。
+      _localCaps = null;
+      _localNum = null;
+      _localScroll = null;
+      // TV 的 pending 也不能跨模式残留，否则 PC 页会短暂半亮。
+      for (final Timer t in _pendingLockTimers.values) {
+        t.cancel();
+      }
+      _pendingLockTimers.clear();
+      _pendingLocks.clear();
       if (next == InputMode.tvKeyboard) _layout = kLayoutFull;
       if (next == InputMode.pcKeyboard) {
         _layout = kLayoutPc75;
