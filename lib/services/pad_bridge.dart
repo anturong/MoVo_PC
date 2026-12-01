@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -41,6 +43,56 @@ class PadBridge {
   String form = 'gamepad';
 
   bool get _ready => enabled && _channel != null;
+
+  /// 键盘出口（2148）：PC 键盘固定 WSS 后没有蓝牙 HID，按键必须走这条。
+  ///
+  /// 复用同一条 WSS 通道，发 PC 端 server.py 的 `key` 协议：
+  /// `{"type":"key","key":"a","mods":["ctrl"]}` → input_ops.combo_for +
+  /// send_combo。**不看 [enabled]**——那个开关是手柄桥接语义，键盘始终可用。
+  /// 未 attach 通道时返回 false，调用方据此提示用户连 PC。
+  bool sendKey(String key, List<String> mods) {
+    final WebSocketChannel? ch = _channel;
+    if (ch == null || key.isEmpty) return false;
+    try {
+      ch.sink.add(jsonEncode(<String, dynamic>{
+        'type': 'key',
+        'key': key,
+        'mods': mods,
+      }));
+      return true;
+    } catch (e) {
+      debugPrint('PadBridge sendKey 失败: $e');
+      return false;
+    }
+  }
+
+  /// 鼠标出口（2148）：PC 模式没有蓝牙 HID，触控板/滚轮/按键必须走 WSS。
+  ///
+  /// PC 端 server.py `mouse` 协议：`{"type":"mouse","dx":float,"dy":float,
+  /// "wheel":int,"buttons":int}`（buttons 位 1=左 2=右 4=中）。
+  /// 未 attach 通道时返回 false，调用方据此提示用户连 PC。
+  bool sendMouse({
+    double dx = 0,
+    double dy = 0,
+    int wheel = 0,
+    int buttons = 0,
+  }) {
+    final WebSocketChannel? ch = _channel;
+    if (ch == null) return false;
+    try {
+      ch.sink.add(jsonEncode(<String, dynamic>{
+        'type': 'mouse',
+        'dx': dx,
+        'dy': dy,
+        'wheel': wheel,
+        'buttons': buttons,
+      }));
+      return true;
+    } catch (e) {
+      debugPrint('PadBridge sendMouse 失败: $e');
+      return false;
+    }
+  }
 
   /// 手柄面板 Report 4（14 字节）出口。
   /// 未启用/未连接时静默丢弃（返回 false，调用方自行走蓝牙原生路径）。

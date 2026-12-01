@@ -17,6 +17,7 @@ import 'hid_protocol.dart';
 import 'host_capability.dart';
 import 'host_override.dart';
 import 'key_layouts.dart';
+import 'pc_keys.dart';
 import 'input_mode.dart';
 import 'key_sound.dart';
 import 'mouse_throttle.dart';
@@ -673,7 +674,19 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   /// 发报文。[quiet] = 失败时不弹错误提示：锁键（Caps/Num/Scroll）点击走这条，
   /// 未连接时用户只想看到灯在本地翻一下，弹「还没连上主机」属于噪音。
-  Future<void> _send(int id, List<int> bytes, {bool quiet = false}) async {
+  ///
+  /// 2148：PC / 飞行固定 WSS 后没有蓝牙 HID，键盘报文必须走 PadBridge 的
+  /// `key` 协议（[key] 指定键帽，[pcKey] 给触控板导航这类没有 KeyDef 的调用）。
+  /// 一次按键只发一条完整组合，[release] 在 WSS 下直接忽略（PC 端
+  /// press_and_release 自带抬手），避免同一个字符发两遍。
+  Future<void> _send(
+    int id,
+    List<int> bytes, {
+    bool quiet = false,
+    KeyDef? key,
+    String? pcKey,
+    bool release = false,
+  }) async {
     // 诊断文本只局部刷新；报文本身立刻往下发，绝不等 UI 节流。
     _noteReport('ID=$id  ${hexOf(bytes)}');
     try {
@@ -682,6 +695,44 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       if (id == kReportGamepad && PadBridge.I.enabled &&
           PadBridge.I.sendReport4(bytes)) {
         return;
+      }
+      if (_wssOnly) {
+        if (release) return;
+        if (id == kReportMouse) {
+          // 触控板/滚轮走 WSS：报文 [buttons, dx, dy, wheel]，后三字节 int8。
+          if (bytes.length >= 4) {
+            final bool ok = PadBridge.I.sendMouse(
+              dx: int8Of(bytes[1]).toDouble(),
+              dy: int8Of(bytes[2]).toDouble(),
+              wheel: int8Of(bytes[3]),
+              buttons: bytes[0],
+            );
+            if (!ok && mounted && !quiet) {
+              _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
+            }
+          }
+          return;
+        }
+        final String? name = pcKey ??
+            pcKeyNameOfAction(key == null ? null : _actionOf(key)) ??
+            (key == null ? null : pcKeyNameOf(key));
+        if (name != null) {
+          final bool ok = PadBridge.I.sendKey(
+            name,
+            modsOf(_modifier | (key?.action?.modifier ?? 0)),
+          );
+          if (!ok && mounted && !quiet) {
+            _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
+          }
+          return;
+        }
+        // 键盘类报文映射不到键名：跳过，绝不回落到蓝牙（PC 模式没有蓝牙链路）。
+        if (id == kReportKeyboard || id == kReportConsumer) {
+          if (!quiet && mounted) {
+            _sendToast('这个键在 MoVo PC 模式下没有对应键位');
+          }
+          return;
+        }
       }
       final bool ok = await _hid.sendReport(id, bytes);
       if (!ok && mounted && !quiet) {
@@ -776,6 +827,15 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           return;
         }
         // 先当成单独按键：电脑立刻弹开始菜单（不牺牲手感）。
+        if (_wssOnly) {
+          // PC 走 WSS：直接发 windows 单键（server.py combo_for 认这个键名）。
+          final bool ok = PadBridge.I.sendKey(
+            'windows',
+            modsOf(_modifier & ~kModLWin),
+          );
+          if (!ok && mounted) _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
+          return;
+        }
         _send(kReportKeyboard, keyboardReport(modifier: m));
         Future<void>.delayed(const Duration(milliseconds: 30), () {
           if (!mounted) return;
@@ -806,6 +866,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             keys: <int>[a.code],
           )
           : pressReport(a),
+      key: k,
     );
   }
 
@@ -820,6 +881,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       a.report == kReportKeyboard
           ? keyboardReport(modifier: _modifier)
           : consumerReport(0),
+      key: k,
+      release: true,
     );
   }
 
@@ -829,9 +892,11 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   Future<void> _tapNav(String role) async {
     final HidAction? a = _capability.actionFor(role);
     if (a == null) return;
-    await _send(a.report, pressReport(a));
+    // PC/飞行走 WSS：触控板导航没有 KeyDef，直接把角色翻成 PC 键名。
+    final String? pcKey = _wssOnly ? pcKeyNameOfRole(role) : null;
+    await _send(a.report, pressReport(a), pcKey: pcKey);
     await Future<void>.delayed(const Duration(milliseconds: 45));
-    await _send(a.report, releaseReport(a.report));
+    await _send(a.report, releaseReport(a.report), release: true);
   }
 
   @override
@@ -1353,7 +1418,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       ],
                     ),
                   ),
-                  _legacyModeBlock(),
+                  // 主机兼容是蓝牙 HID 的兼容开关（老电视把报文改成 2 字节），
+                  // PC 键盘固定 WSS 时毫无意义 —— 只在 TV 键盘设置里显示。
+                  if (_mode == InputMode.tvKeyboard) _legacyModeBlock(),
                   if (_mode == InputMode.tvKeyboard)
                   ListTile(
                     dense: true,
@@ -1610,6 +1677,21 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 「报文未送出：还没连上主机」这类报错（点了没反应比弹错更像正常行为）。
   Future<void> _tapLock(int code) async {
     KeySound.tap();
+    if (_wssOnly) {
+      // PC/飞行走 WSS：发 caps/num/scroll lock 键，并本地乐观翻灯
+      // （PC 端不会回传 LED，若不本地翻转点了像没反应）。
+      final String? name = pcKeyNameOfLockCode(code);
+      final String? stateKey = lockStateKeyOf(code);
+      if (name == null || stateKey == null) return;
+      final bool ok = PadBridge.I.sendKey(name, const <String>[]);
+      if (!ok && mounted) {
+        _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _state[stateKey] = !(_state[stateKey] == true));
+      return;
+    }
     _markLockPending(code);
     await _send(
       kReportKeyboard,
@@ -2771,7 +2853,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           ),
           const SizedBox(height: 6),
           const Text(
-            '按蓝牙地址记忆，换主机各自独立；Compat 会把报文改成 2 字节，PC 上打不出字就切回 Std',
+            '按电视/蓝牙主机的蓝牙地址记忆，换主机各自独立；Compat 会把报文改成 2 字节，PC 上打不出字就切回 Std',
             style: TextStyle(color: Color(0xFF6F7A83), fontSize: 11),
           ),
         ],
@@ -2931,7 +3013,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
         _reconnect();
         PadBridge.I.onReconnectRequest?.call();
         if (!online) {
-          _toast('MoVo PC 未在线，已切回蓝牙连接');
+          _toast('MoVo PC 未在线：先在电脑上启动 MoVo PC');
         }
       },
     );
