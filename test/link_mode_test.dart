@@ -6,51 +6,30 @@ import 'package:movo_input/services/pad_bridge.dart';
 import 'package:movo_input/widgets/tri_switch.dart';
 
 void main() {
-  group('连接链路（2026-11-25：TV=蓝牙，PC/飞行=WSS，手柄双链路）', () {
-    tearDown(() async {
-      await LinkModeStore.setPad(LinkKind.wss);
-    });
-
-    test('默认档：PC 键盘固定 WSS、手柄默认 WSS', () {
+  group('连接链路（2026-12：TV=蓝牙；PC/手柄/飞行=WSS，手柄蓝牙档已砍）', () {
+    test('四模式链路断言', () {
+      expect(LinkModeStore.forMode(InputMode.tvKeyboard), LinkKind.bt);
       expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
       expect(LinkModeStore.forMode(InputMode.gamepad), LinkKind.wss);
-    });
-
-    test('单链路面板固定：TV=蓝牙、飞行=WSS、PC=WSS', () {
-      expect(LinkModeStore.forMode(InputMode.tvKeyboard), LinkKind.bt);
       expect(LinkModeStore.forMode(InputMode.flightStick), LinkKind.wss);
-      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
     });
 
-    test('两档循环：蓝牙 ⇄ WSS（没有自动）', () {
+    test('桥接恒开：ensureLoaded 后 PadBridge.enabled=true', () async {
+      PadBridge.I.enabled = false;
+      await LinkModeStore.ensureLoaded();
+      expect(PadBridge.I.enabled, isTrue,
+          reason: 'PC/手柄/飞行都走 WSS，桥接不能再被手柄档位关掉');
+    });
+
+    test('两档枚举仍保留给 TV 文案，但不再有 setPad 入口', () {
       expect(LinkKind.values.length, 2);
       expect(LinkKind.bt.next, LinkKind.wss);
       expect(LinkKind.wss.next, LinkKind.bt);
     });
-
-    test('桥接开关只由手柄档位推导', () async {
-      await LinkModeStore.setPad(LinkKind.bt);
-      expect(PadBridge.I.enabled, isFalse);
-      await LinkModeStore.setPad(LinkKind.wss);
-      expect(PadBridge.I.enabled, isTrue);
-      // 手柄切蓝牙不影响 PC 键盘：PC 始终固定 WSS。
-      await LinkModeStore.setPad(LinkKind.bt);
-      expect(PadBridge.I.enabled, isFalse);
-      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
-    });
-
-    test('手柄档位不影响 PC 固定 WSS', () async {
-      await LinkModeStore.setPad(LinkKind.bt);
-      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
-      expect(LinkModeStore.forMode(InputMode.gamepad), LinkKind.bt);
-      await LinkModeStore.setPad(LinkKind.wss);
-      expect(LinkModeStore.forMode(InputMode.pcKeyboard), LinkKind.wss);
-      expect(LinkModeStore.forMode(InputMode.gamepad), LinkKind.wss);
-    });
   });
 
-  group('TriSwitch 三档滑块', () {
-    testWidgets('渲染三档标签，点按切档回调', (WidgetTester tester) async {
+  group('TriSwitch 多档滑块', () {
+    testWidgets('渲染两档标签，点按切档回调', (WidgetTester tester) async {
       int idx = 0;
       await tester.pumpWidget(
         MaterialApp(
@@ -67,11 +46,9 @@ void main() {
       );
       expect(find.text('蓝牙'), findsOneWidget);
       expect(find.text('WSS'), findsOneWidget);
-      // 点最右档
       await tester.tap(find.text('WSS'));
       await tester.pumpAndSettle();
       expect(idx, 1);
-      // 点最左档
       await tester.tap(find.text('蓝牙'));
       await tester.pumpAndSettle();
       expect(idx, 0);

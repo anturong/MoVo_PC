@@ -5,12 +5,10 @@ import 'package:flutter/material.dart';
 import '../bt/hid_channel.dart';
 import '../bt/keyboard_theme.dart';
 import '../services/orientation.dart';
-import '../services/link_mode.dart';
 import '../services/settings.dart';
 import '../version.dart';
 import '../widgets/lcd_panel.dart';
 import '../widgets/theme_picker.dart';
-import '../widgets/tri_switch.dart';
 import 'debug_screen.dart';
 
 /// 设置页：点阵样式调参 + 自动发送延时。
@@ -171,24 +169,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ListTile(
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.sports_esports, color: Colors.white54),
-            title: const Text('手柄',
+            title: const Text('手柄 / 飞行',
                 style: TextStyle(color: Colors.white70, fontSize: 14)),
-            subtitle: const Text(
-                'WSS=经电脑桥接虚拟 X360（默认，需 ViGEmBus）· 蓝牙=HID 直连',
+            subtitle: const Text('WSS 桥接（固定）· 经电脑虚拟 X360，手柄已砍掉蓝牙档',
                 style: TextStyle(fontSize: 12, color: Color(0xFF757575))),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: ValueListenableBuilder<LinkKind>(
-              valueListenable: LinkModeStore.padLink,
-              builder: (BuildContext ctx, LinkKind m, Widget? _) => TriSwitch(
-                labels: const <String>['蓝牙', 'WSS'],
-                index: m.index,
-                height: 36,
-                onIndexChanged: (int i) =>
-                    LinkModeStore.setPad(i == 1 ? LinkKind.wss : LinkKind.bt),
-              ),
-            ),
+            trailing: const Text('WSS',
+                style: TextStyle(fontSize: 12, color: Color(0xFF4ECCA3))),
           ),
 
           // ── 键盘常驻（覆盖安装 / 开机后自动恢复，原生默认开）──

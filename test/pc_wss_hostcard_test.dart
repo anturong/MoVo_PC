@@ -76,6 +76,9 @@ void main() {
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));
+    // 让 initState 的 _boot（异步 start + 自动重连）先跑完，避免它的
+    // onReconnectRequest 落在用例 calls.clear() 之后造成计数竞态。
+    await tester.pump(const Duration(milliseconds: 1000));
     expect(tester.takeException(), isNull);
   }
 
@@ -96,6 +99,7 @@ void main() {
     expect(find.text('未在线 · 点按重连'), findsOneWidget);
 
     calls.clear();
+    reconnectRequests = 0;
     await tester.tap(find.text('MoVo PC'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 20));

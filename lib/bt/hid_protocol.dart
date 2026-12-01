@@ -174,6 +174,25 @@ List<int> gamepadReport({
   return out;
 }
 
+/// 飞行 CH1–CH10 → Report 4 Mode 2 四轴（PC 端只读 axes[0..3]）。
+///
+///   leftX = CH4 偏航、leftY = CH3 油门（0..1 → -1..1）、
+///   rightX = CH1 横滚、rightY = CH2 俯仰；CH5 解锁 → A 位（bit0）。
+/// 不传 [gamepadReport] 的 `throttle`（第 5 轴会被 virtual_pad 丢弃）。
+List<int> flightChannelsReport(Map<String, int> ch) {
+  double axis(String key) => (((ch[key] ?? 1500) - 1500) / 500).clamp(-1.0, 1.0);
+  final double throttle =
+      ((((ch['CH3'] ?? 1000) - 1000) / 1000).clamp(0.0, 1.0)) * 2 - 1;
+  final int mask = (ch['CH5'] ?? 1000) >= 1500 ? 1 : 0; // bit0 = kPadA
+  return gamepadReport(
+    leftX: axis('CH4'),
+    leftY: throttle,
+    rightX: axis('CH1'),
+    rightY: axis('CH2'),
+    buttonMask: mask,
+  );
+}
+
 /// 松开按键必须补发一个全 0 报文，否则主机会认为键一直按着。
 List<int> releaseReport(int reportId) {
   if (reportId == kReportConsumer) return consumerReport(0);

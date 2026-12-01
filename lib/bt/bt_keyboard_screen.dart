@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'flight_stick_panel.dart';
@@ -123,9 +124,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// Win 键上一次单击时间（双击判定 ≤320ms：双击 = 一次性锁定组合）。
   DateTime _lastWinTapAt = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// 当前面板的链路（2026-11-25 定稿：TV 固定蓝牙，PC/飞行固定 WSS，
-  /// 仅手柄双链路、默认 WSS，档位按面板存一份）。
-  LinkKind _link = LinkKind.bt;
+  /// 当前面板的链路（2026-12 定稿：TV 固定蓝牙；PC/手柄/飞行固定 WSS。
+  /// 手柄蓝牙档已砍掉，不再有任何可切换档位）。
+  LinkKind get _link =>
+      _mode == InputMode.tvKeyboard ? LinkKind.bt : LinkKind.wss;
 
   List<Map<String, String>> _devices = <Map<String, String>>[];
   String _lastAddress = '';
@@ -251,6 +253,22 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   Size _padSize = Size.zero;
   double _padTravel = 0;
   int _padButtons = 0;
+
+  // 仅测试用：切模式后核对状态是否清零（私有 State 不能在测试里强转类型）。
+  @visibleForTesting
+  int get debugModifier => _modifier;
+  @visibleForTesting
+  bool get debugFnLatch => _fnLatch;
+  @visibleForTesting
+  int get debugPadButtons => _padButtons;
+  @visibleForTesting
+  bool get debugPadOpen => _padOpen;
+  @visibleForTesting
+  bool get debugPadPointer => _padPointer;
+  @visibleForTesting
+  double get debugDx => _dx;
+  @visibleForTesting
+  double get debugDy => _dy;
   bool _padWheeled = false;
   DateTime _padDownAt = DateTime.now();
   double _dx = 0;
@@ -308,10 +326,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _themeCtl.load();
     // 顶栏那几颗手柄设置项读的是同一份 controller，状态一变要跟着重建。
     _pad.addListener(_onPadChanged);
-    // 链路档位（蓝牙/自动/WSS）全局单一来源：设置页或弹卡切档都通知到这里，
-    // 顶栏主机位图标与文案跟着变。
-    LinkModeStore.padLink.addListener(_onLinkChanged);
-    _link = LinkModeStore.forMode(_mode);
+    // 桥接恒开（手柄蓝牙档已砍掉，PC/手柄/飞行都走 WSS）。
     LinkModeStore.ensureLoaded();
     _padOpen = widget.initialPadOpen;
     // 入口类别卡片选定的模式直接落位（1.30.0-①）： initState 里 setState
@@ -627,11 +642,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     });
   }
 
-  void _onLinkChanged() {
-    if (!mounted) return;
-    setState(() => _link = LinkModeStore.forMode(_mode));
-  }
-
   void _onPadChanged() {
     if (mounted) setState(() {});
   }
@@ -647,7 +657,6 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _hid.stop();
     _themeCtl.removeListener(_onThemeChanged);
     _pad.removeListener(_onPadChanged);
-    LinkModeStore.padLink.removeListener(_onLinkChanged);
     _pad.dispose();
     _addrCtrl.dispose();
     _reportUiTimer?.cancel();
@@ -700,10 +709,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     // 诊断文本只局部刷新；报文本身立刻往下发，绝不等 UI 节流。
     _noteReport('ID=$id  ${hexOf(bytes)}');
     try {
-      // 手柄桥接：Report 4 走 WSS 发给 PC 的 ViGEm 虚拟手柄（计划 1）；
-      // 桥接未开启/未连接时走蓝牙原生，行为不变。
-      if (id == kReportGamepad && PadBridge.I.enabled &&
-          PadBridge.I.sendReport4(bytes)) {
+      // 手柄/飞行固定 WSS：Report 4 只走桥接，离线 toast，绝不回落蓝牙 HID。
+      if (id == kReportGamepad && _wssOnly) {
+        if (PadBridge.I.sendReport4(bytes)) return;
+        if (!quiet && mounted) {
+          _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
+        }
         return;
       }
       if (_wssOnly) {
@@ -965,6 +976,22 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   /// 按当前模式换主体。四种模式共用同一份描述符、同一次注册，
   /// 所以这里只是换「画什么、发什么报文」，不重启蓝牙也不重配。
+  /// 飞行 CH1–CH10 → Report 4 Mode 2 四轴。
+  ///
+  /// PC 端 `virtual_pad.py` 只取 axes[0..3] 映射左右摇杆，第 5 轴会被丢弃，
+  /// 所以油门不能写 `throttle`（axes[4]），改放左摇杆 Y：
+  ///   leftX=CH4 偏航、leftY=CH3 油门（0..1 → -1..1）、
+  ///   rightX=CH1 横滚、rightY=CH2 俯仰；CH5 解锁 → A 位。
+  void _onFlightChannels(Map<String, int> ch) {
+    // 四轴映射抽到 hid_protocol.flightChannelsReport，便于单测边界值。
+    final List<int> bytes = flightChannelsReport(ch);
+    // form 只随 JSON 发给 PC，server.py 不把它传给 virtual_pad；这里仅记录。
+    PadBridge.I.form = 'flight';
+    if (!PadBridge.I.sendReport4(bytes) && mounted) {
+      _sendToast('MoVo PC 未连接：先在电脑上启动 MoVo PC');
+    }
+  }
+
   Widget _modeBody(double s) {
     switch (_mode) {
       case InputMode.gamepad:
@@ -984,7 +1011,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
           // 飞行面板也跟皮肤走（2026-11-16 用户要求：飞行也能换皮）。
           theme: _theme,
           deviceName: _state['device']?.toString() ?? '',
-          // onChannels 暂不接：描述符里还没有 Joystick 集合（Report 5）。
+          // CH1–CH10 → Report 4 四轴（Mode 2，PC 端 virtual_pad 只读 axes[0..3]）。
+          onChannels: _onFlightChannels,
         );
       case InputMode.tvKeyboard:
       case InputMode.pcKeyboard:
@@ -1190,24 +1218,16 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   /// 连接方式指示（手柄页顶栏，替代被删的皮肤 chip，2026-11-16 用户要求）：
   /// WSS·桥接 = 手柄报文走电脑的 ViGEm 虚拟 Xbox 360；蓝牙 = 直连 HID。
   Widget _connChip(double s) {
-    // 2026-11-16 用户定稿：chip 身份跟着**手柄自己的档位**走——
-    // WSS 档显示「WSS·已连接/未连接」，蓝牙档显示「蓝牙」（不再永远挂着 WSS）。
-    final bool wss = _link == LinkKind.wss;
-    final bool up = wss && PadBridge.I.connected;
-    final bool btUp = !wss && _state['state'] == 'connected';
-    final Color st = wss
-        ? (up ? const Color(0xFF4CAF50) : const Color(0xFFFFB74D))
-        : (btUp ? const Color(0xFF4CAF50) : const Color(0xFFB8C2CB));
+    // 手柄已砍掉蓝牙档：只显示 WSS 连接态。
+    final bool up = PadBridge.I.connected;
+    final Color st = up ? const Color(0xFF4CAF50) : const Color(0xFFFFB74D);
     return _chip(
       s,
-      icon: wss ? Icons.cable : Icons.bluetooth,
-      label: wss ? (up ? 'WSS·已连接' : 'WSS·未连接') : '蓝牙',
+      icon: Icons.cable,
+      label: up ? 'WSS·已连接' : 'WSS·未连接',
       dot: st,
       tintOverride: st,
       onLongPress: _showDebug,
-      // 2026-11-16 用户反馈「这里逻辑有问题」：以前点击只弹一句
-      // 「回主页连接电脑」，既不连也不给选择。现在点击 = 就地弹主机卡排
-      // （自动/WSS 档里就是 WSS 卡 + 三档滑块，选完立刻连）。
       onTap: _onHostChipTap,
     );
   }
@@ -1283,72 +1303,63 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       ],
                     ),
                   ),
-                  row('D-pad 输出档位', _dpadMode.label, () {
-                    final GamepadDpadMode next = _dpadMode.next();
-                    _dpadMode = next;
-                    // 记进当前设备的记忆（B2 的 dpad 字段），换设备不互相覆盖。
-                    _persistDpadMode(next);
-                  }),
-                  row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
-                  // 手柄形态预设（1.30.0-③）：只换键位映射与轴分配，
-                  // Report 4 结构不变。桥接模式下 PC 端按形态路由轴位。
-                  ListTile(
-                    dense: true,
-                    title: const Text(
-                      '手柄形态',
-                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
-                    ),
-                    subtitle: Text(
-                      _pad.form.desc,
-                      style: const TextStyle(
-                          color: Color(0xFF6F7A83), fontSize: 11),
-                    ),
-                    trailing: Text(
-                      _pad.form.label,
-                      style: TextStyle(color: _accent, fontSize: 13),
-                    ),
-                    onTap: () => _pad.setForm(_pad.form.next),
-                  ),
-                  // 连接链路两档（2026-11-16 定稿：没有「自动」；手柄默认 WSS）。
-                  _linkTile('连接链路', '蓝牙=手柄走 HID 直连 · WSS=经电脑桥接虚拟手柄'),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: TriSwitch(
-                      labels: const <String>['蓝牙', 'WSS'],
-                      index: _link.index,
-                      onIndexChanged: _onLinkPicked,
-                    ),
-                  ),
-                  // 主机兼容 / 机型适配档案都是 TV 宿主专属（2026-11-16 用户
-                  // 定稿：PC 与飞行面板没有可导入的 TV 档案，不摆这两行）。
-                  if (_mode == InputMode.tvKeyboard) _legacyModeBlock(),
-                  // 2026-11-25 用户定稿：PC 键盘只有 WSS 模式，固定说明、不摆蓝牙档。
-                  if (_mode == InputMode.pcKeyboard)
-                    _linkTile('连接链路', 'WSS 桥接（固定）· 数据经电脑端桥接'),
-                  row(
-                    '按键音',
-                    '${KeySound.packLabel}${_soundOn ? '' : ' · 关'}',
-                    _cycleSoundPack,
-                  ),
-                  row('震动', _pad.vibration ? '开' : '关', _pad.toggleVibration),
-                  // 配对面板收进设置抽屉（2026-11-16 用户要求）
-                  ListTile(
-                    dense: true,
-                    title: const Text(
-                      '配对 / 连接主机',
-                      style: TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
-                    ),
-                    trailing: Icon(Icons.chevron_right,
-                        size: 18, color: _accent),
-                    onTap: () {
-                      Navigator.of(ctx).pop();
-                      _showPairing();
-                    },
-                  ),
-                  if (_pad.edit)
-                    row('布局', _pad.modified ? '已修改 · 点此重置' : '默认', () {
-                      if (_pad.modified) _pad.resetLayout();
+                  if (_mode == InputMode.gamepad) ...<Widget>[
+                    row('D-pad 输出档位', _dpadMode.label, () {
+                      final GamepadDpadMode next = _dpadMode.next();
+                      _dpadMode = next;
+                      // 记进当前设备的记忆（B2 的 dpad 字段），换设备不互相覆盖。
+                      _persistDpadMode(next);
                     }),
+                    row('手柄皮肤', _pad.consoleName, _pad.cycleConsole),
+                    // 手柄形态预设（1.30.0-③）：只换键位映射与轴分配，
+                    // Report 4 结构不变。
+                    ListTile(
+                      dense: true,
+                      title: const Text(
+                        '手柄形态',
+                        style:
+                            TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        _pad.form.desc,
+                        style: const TextStyle(
+                            color: Color(0xFF6F7A83), fontSize: 11),
+                      ),
+                      trailing: Text(
+                        _pad.form.label,
+                        style: TextStyle(color: _accent, fontSize: 13),
+                      ),
+                      onTap: () => _pad.setForm(_pad.form.next),
+                    ),
+                    row(
+                      '按键音',
+                      '${KeySound.packLabel}${_soundOn ? '' : ' · 关'}',
+                      _cycleSoundPack,
+                    ),
+                    row('震动', _pad.vibration ? '开' : '关', _pad.toggleVibration),
+                    if (_pad.edit)
+                      row('布局', _pad.modified ? '已修改 · 点此重置' : '默认', () {
+                        if (_pad.modified) _pad.resetLayout();
+                      }),
+                  ] else ...<Widget>[
+                    // 飞行抽屉：只留皮肤与通道说明（链路固定 WSS）。
+                    row('飞行皮肤', _pad.consoleName, _pad.cycleConsole),
+                    const ListTile(
+                      dense: true,
+                      title: Text(
+                        '通道映射（Mode 2 四轴）',
+                        style:
+                            TextStyle(color: Color(0xFFE7EBEF), fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        'CH1 横滚 → 右摇杆 X　CH2 俯仰 → 右摇杆 Y\n'
+                        'CH3 油门 → 左摇杆 Y　CH4 偏航 → 左摇杆 X\n'
+                        'CH5 解锁 → A 键；固定 WSS，经 PC 虚拟 X360',
+                        style: TextStyle(
+                            color: Color(0xFF6F7A83), fontSize: 11, height: 1.5),
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                 ],
               ),
@@ -1462,6 +1473,13 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       ],
                     ),
                   ),
+                  if (_mode == InputMode.pcKeyboard) ...<Widget>[
+                    _linkTile('连接链路', 'WSS 桥接（固定）· 数据经电脑端桥接'),
+                    _linkTile('Fn 媒体键',
+                        'Fn 打开后 F1–F6 = 静音 / 音量± / 上下一曲 / 播放暂停'),
+                    _linkTile('触控板（鼠标）',
+                        '点左侧竖条展开：指针移动、滚轮、左中右键，走 WSS 鼠标通道'),
+                  ],
                   // 主机兼容是蓝牙 HID 的兼容开关（老电视把报文改成 2 字节），
                   // PC 键盘固定 WSS 时毫无意义 —— 只在 TV 键盘设置里显示。
                   if (_mode == InputMode.tvKeyboard) _legacyModeBlock(),
@@ -1486,6 +1504,8 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                       _showProfileCards();
                     },
                   ),
+                  if (_mode == InputMode.tvKeyboard)
+                    _linkTile('触控板', '点左侧竖条展开：方向键降级 / 指针按主机能力自动选'),
                   row(
                     '按键音',
                     '${KeySound.packLabel}${_soundOn ? '' : ' · 关'}',
@@ -1780,6 +1800,14 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
   );
 
   void _toast(String text) {
+    // 面板 dispose / build 阶段树被锁，此时 showSnackBar 会抛
+    // 「setState called when widget tree was locked」；离线切模式时手柄
+    // 回中报文会触发这条路径，直接丢弃提示即可。
+    if (!mounted ||
+        WidgetsBinding.instance.schedulerPhase ==
+            SchedulerPhase.persistentCallbacks) {
+      return;
+    }
     final ScaffoldMessengerState m = ScaffoldMessenger.of(context);
     m.hideCurrentSnackBar();
     m.showSnackBar(
@@ -1830,12 +1858,27 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       }
       _pendingLockTimers.clear();
       _pendingLocks.clear();
-      if (next == InputMode.tvKeyboard) _layout = kLayoutFull;
+      // 四模式状态完全独立：切模式不继承按键/修饰键/Fn/指针/消息/摇杆余量。
+      _fnLatch = false;
+      _padButtons = 0;
+      _modifier = 0;
+      _pressedKey = null;
+      _activeAction = null;
+      _message = '';
+      _padOpen = false;
+      _dx = 0;
+      _dy = 0;
+      // 默认：TV 键盘类布局 + 触控板不进入指针；PC 75% + 指针；
+      // 手柄/飞行不套键盘布局（_layout 保持原值，面板不使用）。
+      if (next == InputMode.tvKeyboard) {
+        _layout = kLayoutFull;
+        _padPointer = false;
+      }
       if (next == InputMode.pcKeyboard) {
         _layout = kLayoutPc75;
-        // PC 面板触控板默认指针（2026-11-16 用户要求；TV 不动）。
         _padPointer = true;
       }
+      PadBridge.I.form = next == InputMode.flightStick ? 'flight' : 'gamepad';
     });
   }
 
@@ -2862,38 +2905,14 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
 
   // ---------------- 主机位：链路图标 + 就地小卡排（1.30.0 计划 ②③⑦） ----------------
 
-  /// 面板是否双链路（只有手柄：蓝牙 + WSS 都能走，弹两档滑块）。
-  /// TV 键盘 = 只有蓝牙（遥控语义只在蓝牙 HID 上）；
-  /// PC 键盘 = 只有 WSS（2026-11-25 用户定稿：pc 只有 WSS 模式）；
-  /// 飞行手柄 = 只有 WSS（2026-11-16 用户定稿：飞行是桥接语义，不走蓝牙）。
-  bool get _dualLink => _mode == InputMode.gamepad;
+  /// TV 键盘 = 只有蓝牙（遥控语义只在 HID 上）；PC/手柄/飞行 = 固定 WSS。
+  /// 手柄蓝牙档已砍掉，不再有「双链路」概念。
+  bool get _wssOnly => _mode != InputMode.tvKeyboard;
 
-  bool get _wssOnly =>
-      _mode == InputMode.flightStick || _mode == InputMode.pcKeyboard;
+  IconData _linkIconForPanel() =>
+      _mode == InputMode.tvKeyboard ? Icons.bluetooth : Icons.lan_outlined;
 
-  IconData _linkIconForPanel() {
-    if (_wssOnly) return Icons.lan_outlined;
-    if (!_dualLink) return Icons.bluetooth;
-    // 手柄双链路：已连上时以**实际链路**为准（蓝牙连上 = 蓝牙图标）。
-    final bool btConnected = _state['state'] == 'connected';
-    if (_link == LinkKind.wss) return Icons.lan_outlined;
-    return btConnected || _link == LinkKind.bt ? Icons.bluetooth : Icons.lan_outlined;
-  }
-
-  /// 写入当前面板的链路档位（只有手柄可切：setPad），并刷新本地值。
-  Future<void> _applyLink(LinkKind k) async {
-    if (_mode == InputMode.gamepad) {
-      await LinkModeStore.setPad(k);
-    }
-    if (!mounted) return;
-    setState(() => _link = k);
-  }
-
-  /// 滑块回调（0 = 蓝牙，1 = WSS）。
-  Future<void> _onLinkPicked(int i) =>
-      _applyLink(i == 1 ? LinkKind.wss : LinkKind.bt);
-
-  /// 设置面板里的「连接链路」标题行（两个抽屉共用同一份样式）。
+  /// 设置面板里的「连接链路」标题行（PC 抽屉固定说明用）。
   Widget _linkTile(String title, String sub) => ListTile(
         dense: true,
         title: Text(
@@ -2959,12 +2978,9 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
       builder: (BuildContext ctx) {
         return StatefulBuilder(
           builder: (BuildContext ctx, StateSetter setSheet) {
-            final LinkKind mode = _link;
-            // TV=只蓝牙；PC/飞行=只 WSS；手柄=按档位。
-            final bool showBt = _mode == InputMode.tvKeyboard ||
-                (_dualLink && mode != LinkKind.wss);
-            final bool showWss =
-                _wssOnly || (_dualLink && mode == LinkKind.wss);
+            // TV=只蓝牙；PC/手柄/飞行=只 WSS（手柄蓝牙档已砍掉）。
+            final bool showBt = _mode == InputMode.tvKeyboard;
+            final bool showWss = _wssOnly;
             final List<Widget> cards = <Widget>[
               if (showWss) _hostCardWss(ctx),
               if (showBt) ..._devices.map((Map<String, String> d) => _hostCardBt(ctx, d)),
@@ -2979,11 +2995,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                     Row(
                       children: <Widget>[
                         Text(
-                          _dualLink
-                              ? '连接主机 · ${mode.label}'
-                              : _wssOnly
-                                  ? '连接主机 · WSS'
-                                  : '连接主机 · 蓝牙',
+                          _wssOnly ? '连接主机 · WSS' : '连接主机 · 蓝牙',
                           style: const TextStyle(
                             color: Color(0xFFE7EBEF),
                             fontSize: 14,
@@ -3001,20 +3013,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
                         ),
                       ],
                     ),
-                    // 双链路面板：两档滑块（2026-11-16 定稿：没有「自动」）。
-                    if (_dualLink) ...<Widget>[
-                      TriSwitch(
-                        labels: const <String>['蓝牙', 'WSS'],
-                        index: mode.index,
-                        onIndexChanged: (int i) async {
-                          final LinkKind next =
-                              i == 1 ? LinkKind.wss : LinkKind.bt;
-                          await _applyLink(next);
-                          setSheet(() {});
-                        },
-                      ),
-                      const SizedBox(height: 10),
-                    ],
+                    // 手柄/飞行/PC 固定 WSS，不再摆链路滑块。
                     if (cards.isEmpty)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 22),
