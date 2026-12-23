@@ -174,10 +174,16 @@ List<int> gamepadReport({
   return out;
 }
 
-/// 飞行 CH1–CH10 → Report 4 Mode 2 四轴（PC 端只读 axes[0..3]）。
+/// 飞行 CH1–CH7 → Report 4 Mode 2 四轴（PC 端只读 axes[0..3]）。
 ///
 ///   leftX = CH4 偏航、leftY = CH3 油门（0..1 → -1..1）、
 ///   rightX = CH1 横滚、rightY = CH2 俯仰；CH5 解锁 → A 位（bit0）。
+///
+/// **Y 轴符号**：HID 摇杆 Y 轴「数值小 = 向上」，与 XInput 相反（PC 端
+/// `virtual_pad.py` 再取反一次）。游戏手柄面板向上推发的是负值，这里保持同一约定：
+/// 屏幕上向上推（加油门 / 抬头）→ 写负值，PC 端虚拟摇杆才是「向上」。
+/// 2026-12-23 修正：此前油门满、抬头都写成了正值，到 PC 端方向是反的。
+///
 /// 不传 [gamepadReport] 的 `throttle`（第 5 轴会被 virtual_pad 丢弃）。
 List<int> flightChannelsReport(Map<String, int> ch) {
   double axis(String key) => (((ch[key] ?? 1500) - 1500) / 500).clamp(-1.0, 1.0);
@@ -186,9 +192,9 @@ List<int> flightChannelsReport(Map<String, int> ch) {
   final int mask = (ch['CH5'] ?? 1000) >= 1500 ? 1 : 0; // bit0 = kPadA
   return gamepadReport(
     leftX: axis('CH4'),
-    leftY: throttle,
+    leftY: -throttle,
     rightX: axis('CH1'),
-    rightY: axis('CH2'),
+    rightY: -axis('CH2'),
     buttonMask: mask,
   );
 }
