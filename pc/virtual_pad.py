@@ -125,6 +125,24 @@ class VirtualPadBackend:
 
     # ---- 数据入口 -------------------------------------------------------
 
+    # 全中位 Report4：按钮 0、Hat 回中 0x0F、五轴中值 32767。
+    # 手机断线 / App 被杀 / 换机重连时喂这一帧，避免虚拟手柄一直保持最后一帧。
+    NEUTRAL_REPORT = [
+        0x00, 0x00, 0x00, 0x0F,
+        0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF, 0x7F,
+    ]
+
+    def neutral(self) -> None:
+        """立即归中（离线兜底）：按钮全松、摇杆回中、扳机 0。
+
+        走与 [update] 相同的 latest-wins 队列，由后台线程下一帧应用；
+        标准形态（form=gamepad）下 axes 全中值 → 扳机 0、双摇杆居中。
+        """
+        if not self.available:
+            return
+        with self._lock:
+            self._latest = (list(self.NEUTRAL_REPORT), "gamepad")
+
     def update(self, bytes_list, form="gamepad") -> bool:
         """收一帧 Report 4（14 字节 list[int]）+ 手柄形态。非阻塞，只换最新帧。
 

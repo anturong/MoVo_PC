@@ -22,6 +22,7 @@ import clip_history
 import virtual_pad
 
 _last_pad_log = [0.0]  # pad_state 诊断日志限频时间戳（模块级）
+_last_mouse_log = [0.0]  # mouse 诊断日志限频时间戳（模块级，1s 一条）
 import input_ops
 
 try:
@@ -420,7 +421,8 @@ class TextServer:
     # ── WebSocket ──
 
     async def _handle_ws(self, request):
-        ws = web.WebSocketResponse(heartbeat=20)
+        hb = 20  # WS 心跳秒数（aiohttp WebSocketResponse 没有 .heartbeat 属性，日志用它）
+        ws = web.WebSocketResponse(heartbeat=hb)
         peer = request.remote or "?"
         t_conn = time.monotonic()
         await ws.prepare(request)
@@ -449,6 +451,18 @@ class TextServer:
                 self._ws = None
             self._clip_stop.set()
             self._set_mic(False)
+            # 触控板兜底：手机在按住左键时断线（切后台/关屏）会留下一直按着的
+            # 左键，桌面变成拖拽选中。断开即松开所有鼠标键。
+            try:
+                input_ops.release_all_buttons()
+            except Exception:
+                pass
+            # 虚拟手柄兜底：手机断线时最后一帧可能还按着摇杆 / 按钮
+            # （飞行油门推杆、云台、A 键解锁等），不归中就一直按着不放。
+            try:
+                virtual_pad.backend.neutral()
+            except Exception:
+                pass
             try:
                 code = ws.close_code
             except Exception:
@@ -463,7 +477,7 @@ class TextServer:
             why = f"{type(exc).__name__}: {exc}" if exc else "无异常"
             self._log(
                 f"📱 手机已断开（close_code={code}，在线 {dur:.1f}s，{why}，"
-                f"心跳={ws.heartbeat}s）"
+                f"心跳={hb}s）"
             )
         return ws
 
@@ -494,6 +508,30 @@ class TextServer:
                 self._log(f"⌨️ 按键: {combo}")
             except Exception as e:
                 self._log(f"❌ 按键失败: {combo}: {e}")
+        elif t == "mouse":
+            # 触控板：PC 模式没有蓝牙 HID，指针/滚轮/左右中键走这条 WSS 通道。
+            # 协议固定 {"type":"mouse","dx":float,"dy":float,"wheel":int,
+            # "buttons":int}（buttons 位 1=左 2=右 4=中）。
+            # 高频消息，异常只写日志绝不让 WS 断开（同 pad_state 的教训）。
+            try:
+                dx = float(data.get("dx") or 0)
+                dy = float(data.get("dy") or 0)
+                wheel = int(data.get("wheel") or 0)
+                buttons = int(data.get("buttons") or 0)
+            except (TypeError, ValueError):
+                return
+            _now = time.monotonic()
+            if _now - _last_mouse_log[0] > 1.0:
+                _last_mouse_log[0] = _now
+                self._log(
+                    f"🖱 mouse dx={dx:+.1f} dy={dy:+.1f} "
+                    f"wheel={wheel} buttons={buttons}")
+            try:
+                await loop.run_in_executor(
+                    None, input_ops.mouse_event_payload,
+                    dx, dy, wheel, buttons)
+            except Exception as e:
+                self._log(f"❌ 鼠标处理异常: {type(e).__name__}: {e}")
         elif t == "launch":
             # MacroDeck launch-application：手机面板上的「启动程序」键。
             # 手机端只负责把 MacroDeck 里存的本机路径发过来，能不能启动由 PC 判定；
