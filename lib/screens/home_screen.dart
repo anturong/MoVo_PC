@@ -853,13 +853,15 @@ class _HomeScreenState extends State<HomeScreen> {
         preview: const _MiniKeysPreview(pc: true),
         badge: null,
       ),
-      (
-        mode: InputMode.gamepad,
-        title: '游戏手柄',
-        desc: 'Xbox 布局；PC 在线走 WSS 桥接（虚拟 X360）',
-        preview: const _MiniPadPreview(),
-        badge: '测试中',
-      ),
+      // 游戏手柄入口隐藏（uiVisible=false）：卡片不显示，代码保留可恢复。
+      if (InputMode.gamepad.uiVisible)
+        (
+          mode: InputMode.gamepad,
+          title: '游戏手柄',
+          desc: 'Xbox 布局；PC 在线走 WSS 桥接（虚拟 X360）',
+          preview: const _MiniPadPreview(),
+          badge: '测试中',
+        ),
       (
         mode: InputMode.flightStick,
         title: '飞行手柄',

@@ -48,4 +48,15 @@ enum InputMode {
       this == InputMode.tvKeyboard ||
       this == InputMode.gamepad ||
       this == InputMode.pcKeyboard;
+
+  /// 界面入口是否显示（2026-12-23 用户要求：隐藏「游戏手柄」）。
+  ///
+  /// 飞行手柄已按美式双云台重做，旧游戏手柄面板从全部入口撤下：
+  /// 首页「连接主机」分类卡、顶栏模式循环、长按模式面板都不再出现。
+  /// 枚举值、GamepadPanel 与报文代码保留，把这里改回 true 即可恢复。
+  bool get uiVisible => this != InputMode.gamepad;
+
+  /// 界面上可进入的模式（被隐藏的不参与顶栏循环与模式面板）。
+  static List<InputMode> get visibleModes =>
+      InputMode.values.where((InputMode m) => m.uiVisible).toList();
 }

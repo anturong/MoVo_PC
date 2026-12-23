@@ -331,7 +331,10 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     _padOpen = widget.initialPadOpen;
     // 入口类别卡片选定的模式直接落位（1.30.0-①）： initState 里 setState
     // 是合法的——只标脏本 State，_applyMode 会同步绑定 TV/PC 键盘布局。
-    if (widget.initialMode != null && widget.initialMode != _mode) {
+    // 被隐藏的模式（游戏手柄）不接受作为初始模式，直接忽略。
+    if (widget.initialMode != null &&
+        widget.initialMode!.uiVisible &&
+        widget.initialMode != _mode) {
       _applyMode(widget.initialMode!);
     }
     // PC 面板触控板默认指针模式（TV 不动）。
@@ -1826,11 +1829,12 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
     );
   }
 
-  /// 四模式循环。界面没做的模式只提示、不切走 —— 宁可让用户看到边界，
-  /// 也不要给一个「切过去什么都不动」的空壳。
+  /// 模式循环（跳过被隐藏的模式）。界面没做的模式只提示、不切走 ——
+  /// 宁可让用户看到边界，也不要给一个「切过去什么都不动」的空壳。
   void _cycleMode() {
-    final int i = InputMode.values.indexOf(_mode);
-    final InputMode next = InputMode.values[(i + 1) % InputMode.values.length];
+    final List<InputMode> modes = InputMode.visibleModes;
+    final int i = modes.indexOf(_mode);
+    final InputMode next = modes[(i + 1) % modes.length];
     if (!next.uiReady) {
       _toast('${next.description}：下一版');
       return;
@@ -1891,7 +1895,7 @@ class _BtKeyboardScreenState extends State<BtKeyboardScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                for (final InputMode m in InputMode.values)
+                for (final InputMode m in InputMode.visibleModes)
                   ListTile(
                     dense: true,
                     leading: Icon(

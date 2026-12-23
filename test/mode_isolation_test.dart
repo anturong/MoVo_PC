@@ -88,9 +88,7 @@ void main() {
     await tester.pump();
     expect(st.debugFnLatch, isTrue);
 
-    await tester.tap(find.text('TV')); // TV → PAD
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('PAD')); // PAD → STK（飞行）
+    await tester.tap(find.text('TV')); // TV → STK（游戏手柄已隐藏，跳过 PAD）
     await tester.pumpAndSettle();
     expect(find.text('STK'), findsOneWidget);
     expect(st.debugFnLatch, isFalse, reason: 'Fn 不能跨模式继承');

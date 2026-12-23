@@ -198,10 +198,8 @@ void main() {
     await tester.pump();
     expect(capLabelColor(tester).a, closeTo(0.8, 0.02));
 
-    // TV → PAD → STK → PC（_cycleMode 顺序）。
+    // TV → STK → PC（_cycleMode 顺序；游戏手柄已隐藏，不再经过 PAD）。
     await tester.tap(find.text('TV'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('PAD'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('STK'));
     await tester.pumpAndSettle();
